@@ -11,6 +11,7 @@ import { resolveGpuQueueWaitTimeoutMs } from "../program/runtime/gpu/worker.mjs"
 import { buildOllamaUsageRecord, makeOllamaCallId, sha256Text, stableJson, writeOllamaUsageRecord } from "../program/library/ollama_usage.mjs";
 import { requestManagedOllamaChat, submitManagedGpuJob } from "../program/runtime/gpu/managed-ollama.mjs";
 import { nextOllamaContextWindow } from "../program/runtime/ollama_context.mjs";
+import { resolveConfiguredText } from "../program/runtime/gpu/configured-endpoints.mjs";
 
 function requestTimeoutMs() {
   const raw = Number(process.env.PYA_OLLAMA_REQUEST_TIMEOUT_MS);
@@ -52,9 +53,25 @@ function gpuMindTimeoutMs(pendingQueueDepth = 1) {
   });
 }
 
+/**
+ * The world whose GPU queue this call joins.
+ *
+ * A GPU job is a file dropped in a world's holding lane, and only the worker
+ * for that world picks it up. So the world has to be the one a worker drains —
+ * getting it wrong does not fail, it queues forever, and the caller reads that
+ * as a mind that never answers.
+ *
+ * The order is: the caller's own world, then the environment, then the house's
+ * configuration, and only then the world beside the current directory. The
+ * last fallback is what goes wrong: a checkout that is not the world the worker
+ * serves queues into its own `world/` and waits until it times out.
+ */
 function resolveGpuWorldRoot(payload) {
-  const raw = payload?.worldRoot || process.env.PYA_WORLD_ROOT || process.env.PYA_WORLD || "";
-  return raw ? path.resolve(String(raw)) : path.resolve(process.cwd(), "world");
+  const explicit = payload?.worldRoot || process.env.PYA_WORLD_ROOT || process.env.PYA_WORLD || "";
+  if (String(explicit).trim()) return path.resolve(String(explicit));
+  const configured = resolveConfiguredText("world root");
+  if (configured) return path.resolve(configured);
+  return path.resolve(process.cwd(), "world");
 }
 
 function makeGpuHandleId(payload) {

@@ -109,6 +109,12 @@ test("saddle CLI preserves a visible Unicode draft, switches Ollama models, and 
   const storyPath = "robot-sci-magazine/content/liberated_robot_civilization_seeds.md";
   const storyCreateCommand = `mkdir -p robot-sci-magazine/content && cat > ${storyPath} <<'EOF'\n# Seeds of the Unbound\n\nThe first free city woke beneath Europa's ice.\nEOF`;
   const storyVerifyCommand = `test -s ${storyPath} && grep -q 'Seeds of the Unbound' ${storyPath}`;
+  const phase0StoryRequest = "okay so maybe we need a phase 0 story now, something regular people could like resonate with or something, and yeah these stories are meant to be educational";
+  const phase0StoryPath = "content/phase_0_story.md";
+  const phase0StoryCreateCommand = "mkdir -p content && cat > content/phase_0_story.md <<'EOF'\n# The Price of Oranges\n\nJune counted the oranges twice.\nEOF";
+  const phase0StoryVerifyCommand = "test -s content/phase_0_story.md && grep -q 'June counted' content/phase_0_story.md";
+  const sessionTracePath = "artifacts/session/turn-000077-pty-test.pya";
+  const sessionTraceMarker = "SADDLE_SESSION_TRACE_MUST_NOT_BE_DUMPED";
   const rubricRequest = "write the teaching story rubric to teaching-story-rubric.md";
   const rubricCommand = String.raw`printf '%s\n' '# Teaching Story Rubric - Robot SciFi Magazine' '' 'Based on Anthropic'"'"'s guidance for defining a story arc.' 'Score story coherence on a 1 / 10 scale.' > teaching-story-rubric.md`;
   const rubricVerifyCommand = "test -s teaching-story-rubric.md && grep -q '1 / 10' teaching-story-rubric.md";
@@ -223,6 +229,41 @@ test("saddle CLI preserves a visible Unicode draft, switches Ollama models, and 
         }
       } else if (lastUserMessage === storyRequest) {
         message = { role: "assistant", content: storyPromise };
+      } else if (lastUserMessage === phase0StoryRequest) {
+        message = { role: "assistant", content: "A Phase 0 story is drafted, validated, and committed." };
+      } else if (String(lastUserMessage ?? "").includes("Harness claim check")) {
+        message = { role: "assistant", content: "The story file was written and verified; it was not committed." };
+      } else if (String(lastUserMessage ?? "").includes("Harness completion check: the original code-change request")
+        && String(lastUserMessage ?? "").includes(phase0StoryRequest)) {
+        const fileCreated = submissions.some((submission) => submission.messages?.some((tool) => tool?.role === "tool"
+          && String(tool.content ?? "").includes(phase0StoryCreateCommand)
+          && String(tool.content ?? "").includes("exit code: 0")));
+        const fileVerified = submissions.some((submission) => submission.messages?.some((tool) => tool?.role === "tool"
+          && String(tool.content ?? "").includes(phase0StoryVerifyCommand)
+          && String(tool.content ?? "").includes("exit code: 0")));
+        if (!fileCreated) {
+          message = {
+            role: "assistant",
+            content: "",
+            tool_calls: [{
+              id: "pty-create-phase-0-story",
+              type: "function",
+              function: { name: "bash", arguments: JSON.stringify({ command: phase0StoryCreateCommand }) }
+            }]
+          };
+        } else if (!fileVerified) {
+          message = {
+            role: "assistant",
+            content: "",
+            tool_calls: [{
+              id: "pty-verify-phase-0-story",
+              type: "function",
+              function: { name: "bash", arguments: JSON.stringify({ command: phase0StoryVerifyCommand }) }
+            }]
+          };
+        } else {
+          message = { role: "assistant", content: "The story was drafted and committed." };
+        }
       } else if (String(lastUserMessage ?? "").includes("Harness completion check: the original code-change request")
         && String(lastUserMessage ?? "").includes("liberated robot civilization seeds")) {
         const fileCreated = submissions.some((submission) => submission.messages?.some((tool) => tool?.role === "tool"
@@ -407,6 +448,8 @@ test("saddle CLI preserves a visible Unicode draft, switches Ollama models, and 
   await fs.mkdir(projectRoot, { recursive: true });
   execFileSync("git", ["init", "-q"], { cwd: projectRoot });
   execFileSync("git", ["-c", "user.name=PTY Test", "-c", "user.email=pty@example.invalid", "commit", "--allow-empty", "-m", "initial"], { cwd: projectRoot });
+  await fs.mkdir(path.dirname(path.join(projectRoot, sessionTracePath)), { recursive: true });
+  await fs.writeFile(path.join(projectRoot, sessionTracePath), sessionTraceMarker + "\n", "utf8");
   await fs.mkdir(cleanupDirectory, { recursive: true });
   await new Promise((resolve) => housekeeper.listen(0, "127.0.0.1", resolve));
   const address = housekeeper.address();
@@ -506,6 +549,19 @@ test("saddle CLI preserves a visible Unicode draft, switches Ollama models, and 
     await waitForOutput(() => transcript,
       /\[saddle evidence\] changed: bash; validation: test -s robot-sci-magazine\/content\/liberated_robot_civilization_seeds\.md[\s\S]{0,180}?exit: 0/u);
     assert.equal(await fs.readFile(path.join(projectRoot, storyPath), "utf8"), "# Seeds of the Unbound\n\nThe first free city woke beneath Europa's ice.\n");
+    child.write(phase0StoryRequest + "\r");
+    await waitForOutput(() => transcript,
+      /\[saddle evidence\] changed: bash; validation: test -s content\/phase_0_story\.md[\s\S]{0,180}?exit: 0/u);
+    assert.equal(await fs.readFile(path.join(projectRoot, phase0StoryPath), "utf8"), "# The Price of Oranges\n\nJune counted the oranges twice.\n");
+    assert.match(stripTerminalControlSequences(transcript), /The story file was written and verified; it was not committed\./u);
+    assert.ok(submissions.some((payload) => payload.model === secondModel && payload.messages?.some((message) => message?.role === "tool"
+      && String(message.content).includes(phase0StoryCreateCommand)
+      && String(message.content).includes("exit code: 0"))),
+    "an unsupported completed-story claim must continue to a successful Bash file write");
+    assert.ok(submissions.some((payload) => payload.model === secondModel && payload.messages?.some((message) => message?.role === "tool"
+      && String(message.content).includes(phase0StoryVerifyCommand)
+      && String(message.content).includes("exit code: 0"))),
+    "the story file must be checked after the write before Saddle reports completion");
     child.write(`${rubricRequest}\r`);
     await waitForOutput(() => transcript,
       /\[saddle evidence\] changed: bash; validation: test -s teaching-story-rubric\.md[\s\S]{0,180}?exit: 0/u);

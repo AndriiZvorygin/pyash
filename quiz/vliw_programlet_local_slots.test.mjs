@@ -42,7 +42,8 @@ test("PyAC programlet keeps numeric variable markers and initializes each call f
     su: { name: "count" },
     ob: { num: 0 },
     as: { name: "variable" },
-    be: "number"
+    be: "number",
+    exists: true
   });
 
   const result = await executePyashProgramPack(compiled.pack);
@@ -467,16 +468,16 @@ test("PyAC nested bounded loops compose through a called ceremony", async () => 
   assert.deepEqual((await executePyashProgramPack(compiled.pack)).output, { num: 9 });
 });
 
-test("PyAC programlets forward case arguments through nested calls and ret", () => {
+test("PyAC programlets forward case arguments through nested calls and ret", async () => {
   const source = [
     "su name plus two ob num 0 to name num answer be ceremony def",
-    "exists su name count ob num of ob of this as name variable be number ya",
-    "ob num 2 to name num count be plus do",
-    "this ob name count ret",
+    "exists su name first ob num of ob of this as name variable be number ya",
+    "ob num 2 to name num first be plus do",
+    "this ob name first ret",
     "su name plus two be ceremony prah",
     "su name count twice ob num 0 to name num answer be ceremony def",
     "exists su name count ob num of ob of this as name variable be number ya",
-    "ob name count to name num count be plus two do",
+    "ob num of count to name num count be plus two do",
     "this ob name count ret",
     "su name count twice be ceremony prah"
   ].join("\n");
@@ -486,10 +487,12 @@ test("PyAC programlets forward case arguments through nested calls and ret", () 
   const decoded = decodePyashProgramPack(compiled.pack);
 
   assert.deepEqual(decoded[1].ob, { genitive: { chain: ["this", "ob", "num"] } });
-  assert.deepEqual(decoded[3].ob, { name: "count" });
+  assert.equal(decoded[1].exists, true, "VLIW decoding restores declaration sugar for the local slot");
+  assert.deepEqual(decoded[3].ob, { name: "first" });
   assert.equal(decoded[3].mood, "ret");
   assert.equal(decoded[7].be, "plus two");
-  assert.deepEqual(decoded[7].ob, { name: "count" });
+  assert.deepEqual(decoded[7].ob, { genitive: { chain: ["count", "num"] } });
+  assert.deepEqual((await executePyashProgramPack(compiled.pack)).output, { num: 7 });
 });
 
 test("PyAC programlets accept mutable boolean locals and typed boolean writes", async () => {

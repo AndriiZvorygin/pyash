@@ -775,6 +775,52 @@ test("coding saddle continues a promised Markdown file after announcing the edit
   assert.equal(turn.assessment.validation.command, verifyCommand);
 });
 
+test("coding saddle does not accept an unsupported completed-story claim", async () => {
+  const input = "okay so maybe we need a phase 0 story now, something regular people could like resonate with or something, and yeah these stories are meant to be educational";
+  const createCommand = "mkdir -p content && cat > content/phase_0_story.md <<'EOF'\n# The Price of Oranges\n\nJune counted the oranges twice.\nEOF";
+  const verifyCommand = "test -s content/phase_0_story.md && grep -q 'June counted' content/phase_0_story.md";
+  let calls = 0;
+  let followup = "";
+  let claimCorrection = "";
+  const turn = await runSaddleTurnWithEvidence({
+    input,
+    runTurn: async ({ input: turnInput, onToolCall }) => {
+      calls += 1;
+      if (calls === 1) {
+        return { ob: { text: "A Phase 0 story is drafted, validated, and committed." } };
+      }
+      if (calls === 2) followup = turnInput;
+      if (calls === 4) {
+        claimCorrection = turnInput;
+        assert.match(turnInput, /no successful git commit command/u);
+        return { ob: { text: "The story file was written and verified; it was not committed." } };
+      }
+      const command = calls === 2 ? createCommand : verifyCommand;
+      await onToolCall({
+        stage: "call",
+        toolName: "be_command_ob_text_to_name_text",
+        toolSentence: { be: "command", ob: { text: command } }
+      });
+      await onToolCall({
+        stage: "result",
+        toolName: "be_command_ob_text_to_name_text",
+        toolText: "exit=0",
+        commandOutcome: { exitCode: 0, signal: null, timedOut: false }
+      });
+      if (calls === 2) return { ob: { text: "Created the story." } };
+      return { ob: { text: "The story was drafted and committed." } };
+    }
+  });
+
+  assert.equal(calls, 4);
+  assert.match(followup, /Harness completion check/u);
+  assert.match(claimCorrection, /Do not run git commit just to support the claim/u);
+  assert.equal(turn.assessment.required, true);
+  assert.equal(turn.assessment.complete, true);
+  assert.equal(turn.assessment.validation.command, verifyCommand);
+  assert.match(turn.result.ob.text, /was not committed/u);
+});
+
 test("coding saddle does not turn an optional file offer into a required file edit", async () => {
   let calls = 0;
   const turn = await runSaddleTurnWithEvidence({
