@@ -6,6 +6,10 @@ Pyash models a compositional case as an axis in a context:
 
 The canonical contract is [`program/library/compositionalCases.mjs`](../program/library/compositionalCases.mjs). It owns the context order, axis order, 12×3 keyword grid, lexicon identities, parser keyword maps, formatter order, and reverse indexes.
 
+The coverage proposal for all 60 grammatical case suffixes, related possessive
+marking, current grid gaps, and candidate additional context rows is in the
+[compositional case coverage workbook](workbook/compositional-case-coverage.md).
+
 ## Canonical grid
 
 The contexts are ordered as follows:
