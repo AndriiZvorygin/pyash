@@ -58,6 +58,37 @@ test("draw runner preserves embedded LoadImage filenames in UI workflows", async
   assert.equal(prompt["97"], undefined);
 });
 
+test("draw runner recursively expands nested UI workflow subgraphs", () => {
+  const workflow = {
+    nodes: [{ id: 10, type: "outer-subgraph", mode: 0, inputs: [] }],
+    links: [],
+    definitions: {
+      subgraphs: [
+        {
+          id: "outer-subgraph",
+          nodes: [{ id: 7, type: "inner-subgraph", mode: 0, inputs: [] }],
+          links: []
+        },
+        {
+          id: "inner-subgraph",
+          nodes: [{
+            id: 1,
+            type: "CLIPTextEncode",
+            mode: 0,
+            inputs: [{ name: "text", widget: { name: "text" } }],
+            widgets_values: ["nested edit prompt"]
+          }],
+          links: []
+        }
+      ]
+    }
+  };
+  const prompt = normalizePromptObject(workflow);
+  assert.equal(prompt["10007001"]?.class_type, "CLIPTextEncode");
+  assert.equal(prompt["10007001"]?.inputs?.text, "nested edit prompt");
+  assert.equal(Object.values(prompt).some((node) => /subgraph/u.test(node.class_type)), false);
+});
+
 
 test("draw-zvorygin image-edit example keeps only scene paragraph swappable", async () => {
   const source = await fs.readFile("examples/pyash/draw-zvorygin-image-edit.pya", "utf8");

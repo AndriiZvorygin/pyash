@@ -134,6 +134,18 @@ function expandSubgraphWorkflow(workflow) {
   const subgraphs = Array.isArray(workflow?.definitions?.subgraphs) ? workflow.definitions.subgraphs : [];
   if (!subgraphs.length || !Array.isArray(workflow?.nodes)) return workflow;
   const subgraphById = new Map(subgraphs.map((subgraph) => [String(subgraph?.id ?? ""), subgraph]));
+  let expanded = workflow;
+  for (let depth = 0; depth < 16; depth += 1) {
+    const hasExpandableNode = expanded.nodes.some((node) =>
+      Number(node?.mode) !== 4 && subgraphById.has(String(node?.type ?? ""))
+    );
+    if (!hasExpandableNode) return expanded;
+    expanded = expandSubgraphWorkflowPass(expanded, subgraphById);
+  }
+  throw new Error("draw_comfyui_runner: workflow subgraphs exceed the 16-level expansion limit");
+}
+
+function expandSubgraphWorkflowPass(workflow, subgraphById) {
   const expandedNodes = [];
   const expandedLinks = [];
   const topLinks = Array.isArray(workflow?.links) ? workflow.links : [];
