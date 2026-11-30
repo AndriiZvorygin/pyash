@@ -28,22 +28,6 @@ export const COMPOSITIONAL_AXIS_ORDER = Object.freeze([
 export const CONTEXT_ORDER = COMPOSITIONAL_CONTEXT_ORDER;
 export const AXIS_ORDER = COMPOSITIONAL_AXIS_ORDER;
 
-const unassigned = (keyword, axis) => ({
-  axis,
-  keyword,
-  status: "unassigned",
-  case: null,
-  hnuc: null,
-  pya: null
-});
-
-const unassignedContext = name => ({
-  name,
-  status: "unassigned",
-  hnuc: null,
-  pya: null
-});
-
 export const compositionalGrid = {
   // Default context: if nothing is marked, assume "space".
   space: {
@@ -299,7 +283,7 @@ export const compositionalGrid = {
   },
 
   quantity: {
-    context: unassignedContext("quantity_context_"),
+    context: { name: "quantity_context_", hnuc: "0x5927", pya: "pweh" },
 
     source: {
       axis: "source",
@@ -312,14 +296,18 @@ export const compositionalGrid = {
     way: {
       axis: "way",
       case: "quantity_way_case_",
-      ...unassigned("by", "way"),
+      hnuc: "0x619F",
+      pya: "dwoh",
+      keyword: "by",
       // WAY + quantity (step/stride)
     },
 
     destination: {
       axis: "destination",
       case: "quantity_destination_case_",
-      ...unassigned("per", "destination"),
+      hnuc: "0x598F",
+      pya: "bweh",
+      keyword: "per",
       // DEST + quantity (per-unit target)
     },
   },

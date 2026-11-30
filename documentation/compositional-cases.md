@@ -6,7 +6,7 @@ Pyash models a compositional case as an axis in a context:
 
 The canonical contract is [`program/library/compositionalCases.mjs`](../program/library/compositionalCases.mjs). It owns the context order, axis order, 12×3 keyword grid, lexicon identities, parser keyword maps, formatter order, and reverse indexes.
 
-The coverage workbook for all 66 grammatical case suffixes, related possessive
+The coverage workbook for all 68 grammatical case suffixes, related possessive
 marking, current grid gaps, and candidate additional context rows is in the
 [compositional case coverage workbook](workbook/compositional-case-coverage.md).
 
@@ -39,13 +39,10 @@ Every cell parses in the form `from|via|to <context> num N`; `via` selects the `
 
 Assigned cells select a trailing-underscore grammatical lexeme from `program/library/pyashWords.json`. The validator requires exact agreement for its `case`, `hnuc`, and `pya` fields. `hnuc` must be an assigned 16-bit hexadecimal identity; `0x0000` is never valid.
 
-Two axis cells remain intentionally unassigned and are represented by `status: "unassigned"` with `case`, `hnuc`, and `pya` set to `null`:
-
-| Context | Unassigned cells |
-| --- | --- |
-| `quantity` | `way`, `destination` |
-
-The `quantity` context identity is also not allocated yet. The three known unassigned identities are deterministic warnings, not successful fabricated mappings. The `limit` and `sequence` context and axis identities are assigned through the grammar-word generator and recorded in `pyashWords.json`.
+All 12 context identities and all 36 context-axis cells are assigned. The
+`quantity`, `limit`, and `sequence` identities were generated through the
+grammar-word allocator and recorded in `pyashWords.json`; the validator reports
+no unassigned identities.
 
 ## Reverse lookup
 

@@ -1,27 +1,28 @@
 # Compositional Case Coverage Workbook
 
-Status: coverage audit with generated limit/sequence assignments. Candidate
+Status: coverage audit with generated quantity/limit/sequence assignments. Candidate
 rows elsewhere in this workbook remain proposals; this workbook does not by
 itself authorize parser behavior.
 
 ## Scope and current counts
 
 The source inventory contained 60 `*_case_` grammar entries in
-[`pyashWords.json`](../../program/library/pyashWords.json). Six generated case
-entries now fill the `limit` and `sequence` axes, bringing the inventory to 66.
+[`pyashWords.json`](../../program/library/pyashWords.json). Eight generated
+case entries now fill the `quantity`, `limit`, and `sequence` axes, bringing
+the inventory to 68.
 The audit also records
 `possessive_marker_` (`ye`, HNUC `0x2C7E`) separately because the current
 translation grammar uses it alongside genitive `ti`; it is a possessive
-marker, separate from the 66 case suffixes. Root-class words such as
+marker, separate from the 68 case suffixes. Root-class words such as
 `nominative_case` and `genitive_case` are names for case concepts, not these
 grammar suffix entries, so they are not counted.
 
 The canonical case matrix is
 [`compositionalCases.mjs`](../../program/library/compositionalCases.mjs): 12
-context rows by 3 columns (`source`, `way`, `destination`). It has 34 assigned
-cells and 2 intentionally unassigned cells. The 34 cells refer to 29 distinct
-case suffixes; 37 of the original inventory entries remain outside the matrix.
-Only the `quantity` context identity remains unassigned.
+context rows by 3 columns (`source`, `way`, `destination`). All 36 cells are
+assigned and refer to 31 distinct case suffixes. The 37 original inventory
+entries not used by the matrix remain outside it; no context or axis identity
+is unassigned.
 
 The exact inventory source provides identity but not a usable definition for
 every entry. The Leipzig Glossing Rules give a conventional set of grammar
@@ -36,8 +37,8 @@ its English surface alone.
 ## Full context × axis proposal
 
 This is the full matrix view. It accounts for the 60 original case suffixes and
-the six generated limit/sequence case entries. Existing assignments are marked
-**current**, generated limit/sequence entries are marked **assigned**, possible
+the eight generated quantity/limit/sequence case entries. Existing assignments
+are marked **current**, generated entries are marked **assigned**, possible
 placements are marked **candidate**, and suffixes that are structural,
 constructional, or still undefined are listed in the final column rather than
 forced into an axis. Other proposed placements remain review material, not
@@ -54,10 +55,10 @@ canonical parser mappings.
 | `person` (current) | `fromperson` — `source_case_` (`so`) | `with` — `comitative_case_` (`mwah`) | `for` — `dative_case_` (`yi`) | — |
 | `social` (current) | `fromgroup` — `source_case_` (`so`) | `among` — `associative_case_` (`sa7`) | `intogroup` — `benefactive_case_` (`pwah`) | — |
 | `discourse` (current) | `fromtext` — `source_case_` (`so`) | `accordingto` — `evidential_case_` (`nwah`) | `totext` — `quotative_case_` (`twoh`) | — |
-| `quantity` (current + candidate) | `times` — `multiplicative_case_` (`fromindex`, current) | `by` — `distributive_case_` (`de`, candidate; keyword cell itself is unassigned) | `per` — `partitive_case_` (`pxeh`, candidate; keyword cell itself is unassigned) | — |
+| `quantity` (`quantity_context_`, `pweh` / `0x5927`) | `times` — `multiplicative_case_` (`fromindex`, current) | `by` — `quantity_way_case_` (`dwoh` / `0x619F`, generated from `step`) — assigned step/stride | `per` — `quantity_destination_case_` (`bweh` / `0x598F`, generated from `unit`) — assigned per-unit target | — |
 | `limit` (`limit_context_`, `dzeh` / `0x5A9F`) | `atleast` — `limit_source_case_` (`kwuh` / `0x5117`, generated from `minimum`) — assigned lower bound | `exactly` — `limit_way_case_` (`pwuh` / `0x5127`, generated from `exact`) — assigned exact limit | `atmost` — `limit_destination_case_` (`fyuh` / `0x5067`, generated from `maximum`) — assigned upper bound | — |
 | `sequence` (`sequence_context_`, `kfuh` / `0x5417`) | `fromindex` — `sequence_source_case_` (`jlah` / `0x4BAF`, generated from `start`) — assigned start index | `atindex` — `sequence_way_case_` (`pwoh` / `0x6127`, generated from `position`) — assigned indexed position | `toindex` — `sequence_destination_case_` (`fwuh` / `0x5167`, generated from `end`) — assigned end/bound | — |
-| `possession` (proposed) | `genitive_case_` (`ti`, candidate possessor/source) | `possessive_marker_` (`ye`, related marker, not one of the 66 suffixes) | `possessed_case_` (`dzih`, candidate possessed referent; gloss needs checking) | — |
+| `possession` (proposed) | `genitive_case_` (`ti`, candidate possessor/source) | `possessive_marker_` (`ye`, related marker, not one of the 68 suffixes) | `possessed_case_` (`dzih`, candidate possessed referent; gloss needs checking) | — |
 | `discourse-topic` (proposed) | — | `topic_case_` (`ta`, candidate topic relation) | — | — |
 | `address` (proposed) | — | — | `vocative_case_` (`wu`, candidate addressee) | — |
 | `instrument` (proposed) | — | `instrumental_case_` (`yu`, candidate means/tool) | — | — |
@@ -66,21 +67,24 @@ canonical parser mappings.
 | `absence/avoidance` (proposed) | — | `abessive_case_` (`bvah`, absence/without), `evitative_case_` (`vwih`, meaning needs local confirmation) | — | — |
 | `clause roles`, construction labels, and unresolved cases | — | — | — | `nominative_case_` (`na`), `accusative_case_` (`ka`), `patient_case_` (`xwih`), `oblique_case_` (`rweh`), `agentive_case_` (`je`), `ergative_case_` (`gveh`), `absolutive_case_` (`bu`): structural roles/alignment; `adpositional_case_` (`da`) and `postpositional_case_` (`tsi2h`): marker construction labels; `pegative_case_` (`gvih`), `centric_case_` (`greh`), `exocentric_case_` (`zreh`), `superlative_case_` (`si7`): definition unresolved |
 
-The original inventory and the six generated entries are all represented above.
-The 37 original suffixes not currently assigned to a matrix cell remain
+The original inventory and the eight generated case entries are all represented
+above. The 37 original suffixes not currently assigned to a matrix cell remain
 accounted for; structural roles and marker-construction labels stay outside the
 source/way/destination relation grid until a semantic contract justifies
 placing them there.
 
 ### Generated grammar-word records
 
-These eight entries use the existing `vocab_grammar_suggest` allocator via
+These eleven entries use the existing `vocab_grammar_suggest` allocator via
 `buildGrammarWordProposal`. Source concepts name the phonetic evidence used by
 the generator; generated Pyash forms and HNUCs were checked against the current
 vocabulary and the earlier proposals in the same batch.
 
 | Grammar lexeme | Source concept | Generated Pyash / HNUC | Assigned role |
 | --- | --- | --- | --- |
+| `quantity_context_` | `quantity` | `pweh` / `0x5927` | Context identity |
+| `quantity_way_case_` | `step` | `dwoh` / `0x619F` | Quantity step/stride (`by`) |
+| `quantity_destination_case_` | `unit` | `bweh` / `0x598F` | Per-unit target (`per`) |
 | `limit_context_` | `limit` | `dzeh` / `0x5A9F` | Context identity |
 | `limit_source_case_` | `minimum` | `kwuh` / `0x5117` | Lower bound (`atleast`) |
 | `limit_way_case_` | `exact` | `pwuh` / `0x5127` | Exact bound (`exactly`) |
@@ -111,6 +115,8 @@ vocabulary and the earlier proposals in the same batch.
 | `quotative_case_` | `twoh` / `0x6157` | `discourse.destination` (`totext`) |
 | `evidential_case_` | `nwah` / `0x4937` | `discourse.way` (`accordingto`) |
 | `multiplicative_case_` | `fromindex` / `0x6357` | `quantity.source` (`times`) |
+| `quantity_way_case_` | `dwoh` / `0x619F` | `quantity.way` (`by`, step/stride) |
+| `quantity_destination_case_` | `bweh` / `0x598F` | `quantity.destination` (`per`, per-unit target) |
 | `sublative_case_` | `sweh` / `0x594F` | `surface.destination` (`onto`) |
 | `exessive_case_` | `txih` / `0x4757` | `state.source` (`fromstate`) |
 | `to_case_` | `kxeh` / `0x5F17` | `state.destination` (`become`) |
@@ -163,7 +169,7 @@ rectangular.
 | `instrument` | instrumental | way = means/tool used for the event | Are there supported source and destination relations, or should those cells remain unassigned? |
 | `cause` | causal; possibly initiative after its gloss is recovered | source = cause/reason | Is `initiative_case_` temporal onset, purpose, or a separate relation? |
 | `manner` | modal, adverbial | way = manner or capacity/state of the event | Are modal/adverbial distinct relations, or is one a derivational/syntactic label rather than case meaning? |
-| `quantity` (existing row) | multiplicative plus distributive and partitive; also fill the canonical `by` and `per` cells if approved | retain `times` as source; define `by` as way and `per` as destination; evaluate distribution/portion against these cells | The same English `by` is already mapped to agentive `je` for passive agents. Which sense belongs in each context? |
+| `quantity` (assigned row) | multiplicative plus generated step/stride and per-unit cases; distributive and partitive remain candidates | `times` is source, `by` is step/stride, and `per` is per-unit destination | Should `distributive_case_` or `partitive_case_` describe another quantity relation, or remain outside this grid? Keep quantity `by` distinct from passive-agent `by`. |
 | `spatial-location` / `path` (candidate split) | location, inessive, adessive, superessive, allative, lative, vialis, prosecutive, prolative, locative-directional | distinguish static location, destination, and traversal instead of relying on surface prepositions | Which of these refine existing space/interior/surface/under rows, and which need independent contexts? |
 | `absence` / `avoidance` | abessive and evitative, if source definitions support grouping | way = without/avoiding relation | Are these equivalent enough to share a row, and what would the other two axes mean? |
 
@@ -180,8 +186,8 @@ express a required distinction.
 already gives useful sense-level evidence:
 
 - Passive-agent `by` maps to `agentive_case_` (`je`), while `quantity.way`
-  also uses the English keyword `by` but its case identity is unassigned. Keep
-  those English senses distinct.
+  uses `quantity_way_case_` (`dwoh`) for step/stride. Keep those English senses
+  distinct.
 - `for` maps to `benefactive_case_` (`pwah`) in the translation table, while
   the matrix uses `dative_case_` (`yi`) for `person.destination` and
   `benefactive_case_` for `social.destination`. Review recipient vs. beneficiary

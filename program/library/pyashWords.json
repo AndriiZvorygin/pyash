@@ -7846,4 +7846,7 @@
 {"en":"sequence_source_case_", "hnuc":"0x4BAF", "pya":"jlah"},
 {"en":"sequence_way_case_", "hnuc":"0x6127", "pya":"pwoh"},
 {"en":"sequence_destination_case_", "hnuc":"0x5167", "pya":"fwuh"},
+{"en":"quantity_context_", "hnuc":"0x5927", "pya":"pweh"},
+{"en":"quantity_way_case_", "hnuc":"0x619F", "pya":"dwoh"},
+{"en":"quantity_destination_case_", "hnuc":"0x598F", "pya":"bweh"},
 {"en":"brain", "hnuc":"0xA2A", "pya":"twum"}]
