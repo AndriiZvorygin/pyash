@@ -1,26 +1,27 @@
 # Compositional Case Coverage Workbook
 
-Status: proposal for review. This workbook audits the grammar case inventory
-and suggests context rows; it does not change the canonical grid, allocate
-HNUCs, or authorize parser behavior.
+Status: coverage audit with generated limit/sequence assignments. Candidate
+rows elsewhere in this workbook remain proposals; this workbook does not by
+itself authorize parser behavior.
 
 ## Scope and current counts
 
-The audit covers all 60 `*_case_` grammar entries in
-[`pyashWords.json`](../../program/library/pyashWords.json). It also records
+The source inventory contained 60 `*_case_` grammar entries in
+[`pyashWords.json`](../../program/library/pyashWords.json). Six generated case
+entries now fill the `limit` and `sequence` axes, bringing the inventory to 66.
+The audit also records
 `possessive_marker_` (`ye`, HNUC `0x2C7E`) separately because the current
 translation grammar uses it alongside genitive `ti`; it is a possessive
-marker, not one of the 60 case suffixes. Root-class words such as
+marker, separate from the 66 case suffixes. Root-class words such as
 `nominative_case` and `genitive_case` are names for case concepts, not these
 grammar suffix entries, so they are not counted.
 
 The canonical case matrix is
 [`compositionalCases.mjs`](../../program/library/compositionalCases.mjs): 12
-context rows by 3 columns (`source`, `way`, `destination`). It has 28 assigned
-cells and 8 intentionally unassigned cells. Those 28 cells refer to 23
-distinct case suffixes; the other 37 catalogued suffixes are not yet referenced
-by the matrix. The `quantity`, `limit`, and `sequence` context identities also
-remain unassigned.
+context rows by 3 columns (`source`, `way`, `destination`). It has 34 assigned
+cells and 2 intentionally unassigned cells. The 34 cells refer to 29 distinct
+case suffixes; 37 of the original inventory entries remain outside the matrix.
+Only the `quantity` context identity remains unassigned.
 
 The exact inventory source provides identity but not a usable definition for
 every entry. The Leipzig Glossing Rules give a conventional set of grammar
@@ -31,6 +32,63 @@ See the [Leipzig Glossing Rules](https://www.eva.mpg.de/lingua/resources/glossin
 and [SIL's abessive-case definition](https://glossary.sil.org/term/abessive-case)
 for examples of why a case label should be grounded in its meaning rather than
 its English surface alone.
+
+## Full context × axis proposal
+
+This is the full matrix view. It accounts for the 60 original case suffixes and
+the six generated limit/sequence case entries. Existing assignments are marked
+**current**, generated limit/sequence entries are marked **assigned**, possible
+placements are marked **candidate**, and suffixes that are structural,
+constructional, or still undefined are listed in the final column rather than
+forced into an axis. Other proposed placements remain review material, not
+canonical parser mappings.
+
+| Context row | Source axis | Way axis | Destination axis | Case suffixes outside these relation axes |
+| --- | --- | --- | --- | --- |
+| `space` (current + candidates) | `from` — `source_case_` (`so`, current) | `at` — `way_case_` (`ga`, current); static/path candidates: `location_case_` (`te`), `locative_case_` (`lwoh`), `vialis_case_` (`we`), `prosecutive_case_` (`ryoh`), `prolative_case_` (`pxoh`) | `to` — `destination_case_` (`ma`, current); motion/direction candidates: `allative_case_` (`lweh`), `lative_case_` (`gvah`), `locative_directional_case_` (`ta7`) | — |
+| `interior` (current + candidate) | `outof` — `elative_case_` (`twah`, current) | `in` — `perlative_case_` (`lwah`, current); static-inside candidate: `inessive_case_` (`nweh`) | `into` — `illative_case_` (`twih`, current) | — |
+| `surface` (current + candidates) | `offof` — `delative_case_` (`lwih`, current) | `on` — `perlative_case_` (`lwah`, current); static-surface candidates: `adessive_case_` (`dvah`), `superessive_case_` (`psuh`) | `onto` — `sublative_case_` (`sweh`, current) | — |
+| `under` (current) | `fromunder` — `ablative_case_` (`pwih`) | `under` — `perlative_case_` (`lwah`) | `beneath` — `subessive_case_` (`bveh`) | — |
+| `time` (current + candidate) | `since` — `antessive_case_` (`tsi7h`, current); onset candidate: `initiative_case_` (`nyeh`, gloss needs checking) | `during` — `temporal_case_` (`myah`, current) | `until` — `terminative_case_` (`tweh`, current) | — |
+| `state` (current) | `fromstate` — `exessive_case_` (`txih`) | `as` — `essive_case_` (`swih`) | `become` — `to_case_` (`kxeh`) | — |
+| `person` (current) | `fromperson` — `source_case_` (`so`) | `with` — `comitative_case_` (`mwah`) | `for` — `dative_case_` (`yi`) | — |
+| `social` (current) | `fromgroup` — `source_case_` (`so`) | `among` — `associative_case_` (`sa7`) | `intogroup` — `benefactive_case_` (`pwah`) | — |
+| `discourse` (current) | `fromtext` — `source_case_` (`so`) | `accordingto` — `evidential_case_` (`nwah`) | `totext` — `quotative_case_` (`twoh`) | — |
+| `quantity` (current + candidate) | `times` — `multiplicative_case_` (`fromindex`, current) | `by` — `distributive_case_` (`de`, candidate; keyword cell itself is unassigned) | `per` — `partitive_case_` (`pxeh`, candidate; keyword cell itself is unassigned) | — |
+| `limit` (`limit_context_`, `dzeh` / `0x5A9F`) | `atleast` — `limit_source_case_` (`kwuh` / `0x5117`, generated from `minimum`) — assigned lower bound | `exactly` — `limit_way_case_` (`pwuh` / `0x5127`, generated from `exact`) — assigned exact limit | `atmost` — `limit_destination_case_` (`fyuh` / `0x5067`, generated from `maximum`) — assigned upper bound | — |
+| `sequence` (`sequence_context_`, `kfuh` / `0x5417`) | `fromindex` — `sequence_source_case_` (`jlah` / `0x4BAF`, generated from `start`) — assigned start index | `atindex` — `sequence_way_case_` (`pwoh` / `0x6127`, generated from `position`) — assigned indexed position | `toindex` — `sequence_destination_case_` (`fwuh` / `0x5167`, generated from `end`) — assigned end/bound | — |
+| `possession` (proposed) | `genitive_case_` (`ti`, candidate possessor/source) | `possessive_marker_` (`ye`, related marker, not one of the 66 suffixes) | `possessed_case_` (`dzih`, candidate possessed referent; gloss needs checking) | — |
+| `discourse-topic` (proposed) | — | `topic_case_` (`ta`, candidate topic relation) | — | — |
+| `address` (proposed) | — | — | `vocative_case_` (`wu`, candidate addressee) | — |
+| `instrument` (proposed) | — | `instrumental_case_` (`yu`, candidate means/tool) | — | — |
+| `cause` (proposed) | `causal_case_` (`ksih`, candidate cause/source) | — | — | — |
+| `manner` (proposed) | — | `modal_case_` (`dxoh`), `adverbial_case_` (`vyah`, token collision with sentence modifier) | — | — |
+| `absence/avoidance` (proposed) | — | `abessive_case_` (`bvah`, absence/without), `evitative_case_` (`vwih`, meaning needs local confirmation) | — | — |
+| `clause roles`, construction labels, and unresolved cases | — | — | — | `nominative_case_` (`na`), `accusative_case_` (`ka`), `patient_case_` (`xwih`), `oblique_case_` (`rweh`), `agentive_case_` (`je`), `ergative_case_` (`gveh`), `absolutive_case_` (`bu`): structural roles/alignment; `adpositional_case_` (`da`) and `postpositional_case_` (`tsi2h`): marker construction labels; `pegative_case_` (`gvih`), `centric_case_` (`greh`), `exocentric_case_` (`zreh`), `superlative_case_` (`si7`): definition unresolved |
+
+The original inventory and the six generated entries are all represented above.
+The 37 original suffixes not currently assigned to a matrix cell remain
+accounted for; structural roles and marker-construction labels stay outside the
+source/way/destination relation grid until a semantic contract justifies
+placing them there.
+
+### Generated grammar-word records
+
+These eight entries use the existing `vocab_grammar_suggest` allocator via
+`buildGrammarWordProposal`. Source concepts name the phonetic evidence used by
+the generator; generated Pyash forms and HNUCs were checked against the current
+vocabulary and the earlier proposals in the same batch.
+
+| Grammar lexeme | Source concept | Generated Pyash / HNUC | Assigned role |
+| --- | --- | --- | --- |
+| `limit_context_` | `limit` | `dzeh` / `0x5A9F` | Context identity |
+| `limit_source_case_` | `minimum` | `kwuh` / `0x5117` | Lower bound (`atleast`) |
+| `limit_way_case_` | `exact` | `pwuh` / `0x5127` | Exact bound (`exactly`) |
+| `limit_destination_case_` | `maximum` | `fyuh` / `0x5067` | Upper bound (`atmost`) |
+| `sequence_context_` | `sequence` | `kfuh` / `0x5417` | Context identity |
+| `sequence_source_case_` | `start` | `jlah` / `0x4BAF` | Start index (`fromindex`) |
+| `sequence_way_case_` | `position` | `pwoh` / `0x6127` | Indexed position (`atindex`) |
+| `sequence_destination_case_` | `end` | `fwuh` / `0x5167` | End/bound (`toindex`) |
 
 ## Suffixes already present in the matrix
 
@@ -59,6 +117,12 @@ its English surface alone.
 | `subessive_case_` | `bveh` / `0x5C8F` | `under.destination` (`beneath`) |
 | `antessive_case_` | `tsi7h` / `0x8257` | `time.source` (`since`) |
 | `associative_case_` | `sa7` / `0x453E` | `social.way` (`among`) |
+| `limit_source_case_` | `kwuh` / `0x5117` | `limit.source` (`atleast`) |
+| `limit_way_case_` | `pwuh` / `0x5127` | `limit.way` (`exactly`) |
+| `limit_destination_case_` | `fyuh` / `0x5067` | `limit.destination` (`atmost`) |
+| `sequence_source_case_` | `jlah` / `0x4BAF` | `sequence.source` (`fromindex`) |
+| `sequence_way_case_` | `pwoh` / `0x6127` | `sequence.way` (`atindex`) |
+| `sequence_destination_case_` | `fwuh` / `0x5167` | `sequence.destination` (`toindex`) |
 
 Repeated use is intentional in the current contract only when the cells share
 the same case lexeme. The audit should still review whether the English
@@ -68,7 +132,8 @@ covers `in`, `on`, and `under`, while the catalog separately contains
 
 ## All remaining suffix entries and audit dispositions
 
-Each of the 37 entries below is absent from the current matrix. The family is a
+Each of the 37 unassigned entries from the original inventory below is absent
+from the current matrix. The family is a
 working classification, not a final semantic definition. “Candidate” means
 review whether a new context row can express the relation with the existing
 three columns; it does not mean the current token is already valid Pyash
@@ -103,7 +168,7 @@ rectangular.
 | `absence` / `avoidance` | abessive and evitative, if source definitions support grouping | way = without/avoiding relation | Are these equivalent enough to share a row, and what would the other two axes mean? |
 
 Do not propose a new row for `nominative`, `accusative`, `ergative`, or
-`absolutive` solely to make the count equal 60. Their current category is
+`absolutive` solely to make every catalog entry fit the matrix. Their current category is
 clause-role/alignment marking, while the matrix describes contextual
 source/way/destination relations. The audit records them all and may recommend
 a distinct role representation if the existing `su`/`ob` grammar does not

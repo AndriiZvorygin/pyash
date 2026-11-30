@@ -77,22 +77,14 @@ test("canonical validation succeeds with deterministic warnings for known unassi
   assert.equal(result.errors.length, 0);
   assert.equal(result.summary.contexts, 12);
   assert.equal(result.summary.mappings, 36);
-  assert.equal(result.summary.assignedCodes, 37);
-  assert.equal(result.summary.knownUnassigned, 11);
+  assert.equal(result.summary.assignedCodes, 45);
+  assert.equal(result.summary.knownUnassigned, 3);
   assert.deepEqual(
     result.warnings.map(issue => issue.path),
     [
       "quantity.context",
       "quantity.way",
-      "quantity.destination",
-      "limit.context",
-      "limit.source",
-      "limit.way",
-      "limit.destination",
-      "sequence.context",
-      "sequence.source",
-      "sequence.way",
-      "sequence.destination"
+      "quantity.destination"
     ]
   );
   assert.match(
@@ -105,7 +97,7 @@ test("verify hnuc grammar is a zero-argument vocabulary-valid built-in", () => {
   const sentence = parse("be verify hnuc grammar do");
   assert.deepEqual(deriveSignatureFromCall(sentence), ["be", "verify hnuc grammar"]);
   const result = verifyHnucGrammar(sentence);
-  assert.match(result.ob.text, /^hnuc grammar verified: contexts=12 mappings=36 assigned codes=37 known unassigned codes=11 warnings=11/mu);
+  assert.match(result.ob.text, /^hnuc grammar verified: contexts=12 mappings=36 assigned codes=45 known unassigned codes=3 warnings=3/mu);
 });
 
 test("validation catches missing context and missing axis", () => {
