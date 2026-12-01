@@ -49,26 +49,46 @@ Pyac:  ... ka ... pwah ...
 
 ## 3. Compositional case table (axis x context)
 
-Compositional cases are built from `axis x context` and emitted as single keywords.
+Compositional cases are built from `axis × context` and emitted as single
+keywords. Each assigned cell names its case lexeme and Pyash word. The 60
+pre-existing case suffixes are all accounted for below; eight additional case
+lexemes were generated to complete the quantity, limit, and sequence rows, so
+the current case-suffix inventory contains 68 entries. `candidate` entries are
+review suggestions, not canonical grid assignments. The canonical assignments
+live in `program/library/compositionalCases.mjs` and are validated against
+`program/library/pyashWords.json`.
 
-| Context | Source axis | Way axis | Destination axis |
-| --- | --- | --- | --- |
-| `space` | `from` | `at` | `to` |
-| `interior` | `outof` | `in` | `into` |
-| `surface` | `offof` | `on` | `onto` |
-| `under` | `fromunder` | `under` | `beneath` |
-| `time` | `since` | `during` | `until` |
-| `state` | `fromstate` | `as` | `become` |
-| `person` | `fromperson` | `with` | `for` |
-| `social` | `fromgroup` | `among` | `intogroup` |
-| `discourse` | `fromtext` | `accordingto` | `totext` |
-| `quantity` | `times` | `by` | `per` |
-| `limit` | `atleast` | `exactly` | `atmost` |
-| `sequence` | `fromindex` | `atindex` | `toindex` |
+| Context (context word) | Source axis | Way axis | Destination axis | Other original case suffixes |
+| --- | --- | --- | --- | --- |
+| `space` (`to`) | `from` → `source_case_` (`so`) | `at` → `way_case_` (`ga`); candidates: `location_case_` (`te`), `locative_case_` (`lwoh`), `vialis_case_` (`we`), `prosecutive_case_` (`ryoh`), `prolative_case_` (`pxoh`) | `to` → `destination_case_` (`ma`); candidates: `allative_case_` (`lweh`), `lative_case_` (`gvah`), `locative_directional_case_` (`ta7`) | — |
+| `interior` (`nu`) | `outof` → `elative_case_` (`twah`) | `in` → `perlative_case_` (`lwah`); candidate: `inessive_case_` (`nweh`) | `into` → `illative_case_` (`twih`) | — |
+| `surface` (`pi`) | `offof` → `delative_case_` (`lwih`) | `on` → `perlative_case_` (`lwah`); candidates: `adessive_case_` (`dvah`), `superessive_case_` (`psuh`) | `onto` → `sublative_case_` (`sweh`) | — |
+| `under` (`ce`) | `fromunder` → `ablative_case_` (`pwih`) | `under` → `perlative_case_` (`lwah`) | `beneath` → `subessive_case_` (`bveh`) | — |
+| `time` (`se`) | `since` → `antessive_case_` (`tsi7h`); candidate: `initiative_case_` (`nyeh`) | `during` → `temporal_case_` (`myah`) | `until` → `terminative_case_` (`tweh`) | — |
+| `state` (`ro`) | `fromstate` → `exessive_case_` (`txih`) | `as` → `essive_case_` (`swih`) | `become` → `to_case_` (`kxeh`) | — |
+| `person` (`pa`) | `fromperson` → `source_case_` (`so`) | `with` → `comitative_case_` (`mwah`) | `for` → `dative_case_` (`yi`) | — |
+| `social` (`co`) | `fromgroup` → `source_case_` (`so`) | `among` → `associative_case_` (`sa7`) | `intogroup` → `benefactive_case_` (`pwah`) | — |
+| `discourse` (`xa`) | `fromtext` → `source_case_` (`so`) | `accordingto` → `evidential_case_` (`nwah`) | `totext` → `quotative_case_` (`twoh`) | — |
+| `quantity` (`pweh`) | `times` → `multiplicative_case_` (`fromindex`) | `by` → `quantity_way_case_` (`dwoh`, generated; step/stride) | `per` → `quantity_destination_case_` (`bweh`, generated; per-unit target) | candidates: `distributive_case_` (`de`), `partitive_case_` (`pxeh`) |
+| `limit` (`dzeh`) | `atleast` → `limit_source_case_` (`kwuh`, generated; lower bound) | `exactly` → `limit_way_case_` (`pwuh`, generated; exact limit) | `atmost` → `limit_destination_case_` (`fyuh`, generated; upper bound) | — |
+| `sequence` (`kfuh`) | `fromindex` → `sequence_source_case_` (`jlah`, generated; start index) | `atindex` → `sequence_way_case_` (`pwoh`, generated; indexed position) | `toindex` → `sequence_destination_case_` (`fwuh`, generated; end/bound) | — |
+| `possession` (candidate context) | candidate: `genitive_case_` (`ti`) | related marker `possessive_marker_` (`ye`, not a case suffix) | candidate: `possessed_case_` (`dzih`) | — |
+| `discourse-topic` (candidate context) | — | candidate: `topic_case_` (`ta`) | — | — |
+| `address` (candidate context) | — | — | candidate: `vocative_case_` (`wu`) | — |
+| `instrument` (candidate context) | — | candidate: `instrumental_case_` (`yu`) | — | — |
+| `cause` (candidate context) | candidate: `causal_case_` (`ksih`) | — | — | — |
+| `manner` (candidate context) | — | candidates: `modal_case_` (`dxoh`), `adverbial_case_` (`vyah`, also a sentence modifier) | — | — |
+| `absence/avoidance` (candidate context) | — | candidates: `abessive_case_` (`bvah`), `evitative_case_` (`vwih`) | — | — |
+| `clause roles`, construction labels, unresolved | — | — | — | `nominative_case_` (`na`), `accusative_case_` (`ka`), `patient_case_` (`xwih`), `oblique_case_` (`rweh`), `agentive_case_` (`je`), `ergative_case_` (`gveh`), `absolutive_case_` (`bu`): clause roles/alignment; `adpositional_case_` (`da`), `postpositional_case_` (`tsi2h`): construction labels; `pegative_case_` (`gvih`), `centric_case_` (`greh`), `exocentric_case_` (`zreh`), `superlative_case_` (`si7`): unresolved definitions |
 
 Alias notes:
 - `inside` aliases to `in`
 - `along` aliases to `on`
+
+The table lists all 60 original case suffixes plus the eight generated
+quantity/limit/sequence case lexemes. In the original 60, 23 are assigned to
+existing cells, 24 are shown as candidates, and 13 are structural,
+constructional, or unresolved. The 36 canonical cells are now all assigned.
 
 Common non-compositional/high-frequency cases:
 - `su`, `ob`, `be`, `vyah`, `accordingto`

@@ -28,22 +28,6 @@ export const COMPOSITIONAL_AXIS_ORDER = Object.freeze([
 export const CONTEXT_ORDER = COMPOSITIONAL_CONTEXT_ORDER;
 export const AXIS_ORDER = COMPOSITIONAL_AXIS_ORDER;
 
-const unassigned = (keyword, axis) => ({
-  axis,
-  keyword,
-  status: "unassigned",
-  case: null,
-  hnuc: null,
-  pya: null
-});
-
-const unassignedContext = name => ({
-  name,
-  status: "unassigned",
-  hnuc: null,
-  pya: null
-});
-
 export const compositionalGrid = {
   // Default context: if nothing is marked, assume "space".
   space: {
@@ -299,7 +283,7 @@ export const compositionalGrid = {
   },
 
   quantity: {
-    context: unassignedContext("quantity_context_"),
+    context: { name: "quantity_context_", hnuc: "0x5927", pya: "pweh" },
 
     source: {
       axis: "source",
@@ -312,49 +296,79 @@ export const compositionalGrid = {
     way: {
       axis: "way",
       case: "quantity_way_case_",
-      ...unassigned("by", "way"),
+      hnuc: "0x619F",
+      pya: "dwoh",
+      keyword: "by",
       // WAY + quantity (step/stride)
     },
 
     destination: {
       axis: "destination",
       case: "quantity_destination_case_",
-      ...unassigned("per", "destination"),
+      hnuc: "0x598F",
+      pya: "bweh",
+      keyword: "per",
       // DEST + quantity (per-unit target)
     },
   },
 
   limit: {
-    context: unassignedContext("limit_context_"),
+    context: { name: "limit_context_", hnuc: "0x5A9F", pya: "dzeh" },
 
     source: {
       axis: "source",
       case: "limit_source_case_",
-      ...unassigned("atleast", "source"),
+      hnuc: "0x5117",
+      pya: "kwuh",
+      keyword: "atleast",
       // SOURCE + limit (lower bound)
     },
 
     way: {
       axis: "way",
       case: "limit_way_case_",
-      ...unassigned("exactly", "way"),
+      hnuc: "0x5127",
+      pya: "pwuh",
+      keyword: "exactly",
       // WAY + limit (exact match)
     },
 
     destination: {
       axis: "destination",
       case: "limit_destination_case_",
-      ...unassigned("atmost", "destination"),
+      hnuc: "0x5067",
+      pya: "fyuh",
+      keyword: "atmost",
       // DEST + limit (upper bound)
     },
   },
 
   sequence: {
-    context: unassignedContext("sequence_context_"),
+    context: { name: "sequence_context_", hnuc: "0x5417", pya: "kfuh" },
 
-    source: unassigned("fromindex", "source"),
-    way: unassigned("atindex", "way"),
-    destination: unassigned("toindex", "destination"),
+    source: {
+      axis: "source",
+      case: "sequence_source_case_",
+      hnuc: "0x4BAF",
+      pya: "jlah",
+      keyword: "fromindex",
+    },
+
+    way: {
+      axis: "way",
+      case: "sequence_way_case_",
+      hnuc: "0x6127",
+      pya: "pwoh",
+      keyword: "atindex",
+    },
+
+    destination: {
+      axis: "destination",
+      case: "sequence_destination_case_",
+      hnuc: "0x5167",
+      pya: "fwuh",
+      keyword: "toindex",
+    },
   },
 };
 

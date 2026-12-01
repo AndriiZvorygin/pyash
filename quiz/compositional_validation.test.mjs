@@ -70,42 +70,24 @@ test("every grid cell parses from/via/to context and derives its canonical num s
   }
 });
 
-test("canonical validation succeeds with deterministic warnings for known unassigned identities", () => {
+test("canonical validation succeeds with every context and axis identity assigned", () => {
   const result = validateCompositionalCases();
 
   assert.equal(result.ok, true);
   assert.equal(result.errors.length, 0);
   assert.equal(result.summary.contexts, 12);
   assert.equal(result.summary.mappings, 36);
-  assert.equal(result.summary.assignedCodes, 37);
-  assert.equal(result.summary.knownUnassigned, 11);
-  assert.deepEqual(
-    result.warnings.map(issue => issue.path),
-    [
-      "quantity.context",
-      "quantity.way",
-      "quantity.destination",
-      "limit.context",
-      "limit.source",
-      "limit.way",
-      "limit.destination",
-      "sequence.context",
-      "sequence.source",
-      "sequence.way",
-      "sequence.destination"
-    ]
-  );
-  assert.match(
-    formatCompositionalValidationReport(result),
-    /WARNING UNASSIGNED_HNUC quantity\.way:.*not allocated/u
-  );
+  assert.equal(result.summary.assignedCodes, 48);
+  assert.equal(result.summary.knownUnassigned, 0);
+  assert.deepEqual(result.warnings, []);
+  assert.equal(formatCompositionalValidationReport(result), "SUMMARY contexts=12 mappings=36 assignedCodes=48 knownUnassigned=0 errors=0 warnings=0");
 });
 
 test("verify hnuc grammar is a zero-argument vocabulary-valid built-in", () => {
   const sentence = parse("be verify hnuc grammar do");
   assert.deepEqual(deriveSignatureFromCall(sentence), ["be", "verify hnuc grammar"]);
   const result = verifyHnucGrammar(sentence);
-  assert.match(result.ob.text, /^hnuc grammar verified: contexts=12 mappings=36 assigned codes=37 known unassigned codes=11 warnings=11/mu);
+  assert.match(result.ob.text, /^hnuc grammar verified: contexts=12 mappings=36 assigned codes=48 known unassigned codes=0 warnings=0/mu);
 });
 
 test("validation catches missing context and missing axis", () => {
