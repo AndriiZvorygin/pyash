@@ -35,12 +35,25 @@ test("reused case HNUCs remain distinct context-specific registers", () => {
   assert.equal(new Set(sourceRegisters.map(({ index }) => index)).size, 4);
 });
 
-test("unassigned grid cells reserve virtual slots without inventing HNUCs", () => {
-  for (const keyword of ["by", "per", "atleast", "exactly", "atmost", "fromindex", "atindex", "toindex"]) {
+test("newly assigned grid cells retain their allocated identities in virtual slots", () => {
+  const allocatedCells = {
+    by: { case: "quantity_way_case_", hnuc: "0x619F", pya: "dwoh" },
+    per: { case: "quantity_destination_case_", hnuc: "0x598F", pya: "bweh" },
+    atleast: { case: "limit_source_case_", hnuc: "0x5117", pya: "kwuh" },
+    exactly: { case: "limit_way_case_", hnuc: "0x5127", pya: "pwuh" },
+    atmost: { case: "limit_destination_case_", hnuc: "0x5067", pya: "fyuh" },
+    fromindex: { case: "sequence_source_case_", hnuc: "0x4BAF", pya: "jlah" },
+    atindex: { case: "sequence_way_case_", hnuc: "0x6127", pya: "pwoh" },
+    toindex: { case: "sequence_destination_case_", hnuc: "0x5167", pya: "fwuh" }
+  };
+
+  for (const [keyword, expected] of Object.entries(allocatedCells)) {
     const register = syshCaseRegisterForKeyword(keyword);
     assert.ok(register, `${keyword} has a virtual register slot`);
-    assert.equal(register.encodable, false);
-    assert.equal(register.hnuc, null);
+    assert.equal(register.encodable, true);
+    assert.equal(register.case, expected.case);
+    assert.equal(register.hnuc, expected.hnuc);
+    assert.equal(register.pya, expected.pya);
   }
 });
 
