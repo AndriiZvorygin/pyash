@@ -181,6 +181,7 @@ export function validateCompositionalCases({ grid = compositionalGrid, lexicon =
   const byEnglish = lexiconMap(lexicon);
   const seenKeywords = new Map();
   const seenHnucs = new Map();
+  const seenCases = new Map();
   let mappings = 0;
   let assignedCodes = 0;
   let knownUnassigned = 0;
@@ -252,11 +253,19 @@ export function validateCompositionalCases({ grid = compositionalGrid, lexicon =
       assignedCodes += 1;
       const lexeme = validateLexeme(info, path, byEnglish, errors);
       if (lexeme) {
+        const previousCase = seenCases.get(lexeme.en);
+        if (previousCase) {
+          addError(errors, "DUPLICATE_CASE_IDENTITY", path, `case ${lexeme.en} is already used at ${previousCase}`);
+        } else {
+          seenCases.set(lexeme.en, path);
+        }
         const existing = seenHnucs.get(info.hnuc.toLowerCase());
         const identity = `${lexeme.en}\u0000${lexeme.pya}`;
         if (existing && existing.identity !== identity) {
           addError(errors, "HNUC_REUSE_CONFLICT", path, `HNUC ${info.hnuc} conflicts with ${existing.path} (${existing.identity.replace("\u0000", " / ")})`);
-        } else if (!existing) {
+        } else if (existing) {
+          addError(errors, "DUPLICATE_HNUC", path, `HNUC ${info.hnuc} is already used at ${existing.path}`);
+        } else {
           seenHnucs.set(info.hnuc.toLowerCase(), { identity, path });
         }
       }

@@ -7849,4 +7849,7 @@
 {"en":"quantity_context_", "hnuc":"0x5927", "pya":"pweh"},
 {"en":"quantity_way_case_", "hnuc":"0x619F", "pya":"dwoh"},
 {"en":"quantity_destination_case_", "hnuc":"0x598F", "pya":"bweh"},
+{"en":"person_source_case_", "hnuc":"0x6667", "pya":"froh"},
+{"en":"social_source_case_", "hnuc":"0x6367", "pya":"floh"},
+{"en":"discourse_source_case_", "hnuc":"0x5867", "pya":"fyeh"},
 {"en":"brain", "hnuc":"0xA2A", "pya":"twum"}]
