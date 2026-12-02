@@ -71,9 +71,9 @@ export const compositionalGrid = {
 
     way: {
       axis: "way",
-      case: "perlative_case_",
-      hnuc: "0x495F",
-      pya: "lwah",
+      case: "inessive_case_",
+      hnuc: "0x5937",
+      pya: "nweh",
       keyword: "in", // WAY + interior
     },
 
@@ -99,9 +99,9 @@ export const compositionalGrid = {
 
     way: {
       axis: "way",
-      case: "perlative_case_",
-      hnuc: "0x495F",
-      pya: "lwah",
+      case: "superessive_case_",
+      hnuc: "0x5227",
+      pya: "psuh",
       keyword: "on", // WAY + surface
     },
 
@@ -127,17 +127,17 @@ export const compositionalGrid = {
 
     way: {
       axis: "way",
-      case: "perlative_case_",
-      hnuc: "0x495F",
-      pya: "lwah",
+      case: "subessive_case_",
+      hnuc: "0x5C8F",
+      pya: "bveh",
       keyword: "under",     // WAY + under
     },
 
     destination: {
       axis: "destination",
-      case: "subessive_case_",
-      hnuc: "0x5C8F",
-      pya: "bveh",
+      case: "lative_case_",
+      hnuc: "0x4C97",
+      pya: "gvah",
       keyword: "beneath",   // DEST + under
     },
   },
@@ -203,9 +203,9 @@ export const compositionalGrid = {
 
     source: {
       axis: "source",
-      case: "source_case_",
-      hnuc: "0x313E",
-      pya: "so",
+      case: "person_source_case_",
+      hnuc: "0x6667",
+      pya: "froh",
       keyword: "fromperson", // SOURCE + person
     },
 
@@ -231,9 +231,9 @@ export const compositionalGrid = {
 
     source: {
       axis: "source",
-      case: "source_case_",
-      hnuc: "0x313E",
-      pya: "so",
+      case: "social_source_case_",
+      hnuc: "0x6367",
+      pya: "floh",
       keyword: "fromgroup", // SOURCE + social
     },
 
@@ -259,9 +259,9 @@ export const compositionalGrid = {
 
     source: {
       axis: "source",
-      case: "source_case_",
-      hnuc: "0x313E",
-      pya: "so",
+      case: "discourse_source_case_",
+      hnuc: "0x5867",
+      pya: "fyeh",
       keyword: "fromtext",   // SOURCE + discourse (from this text/source)
     },
 
@@ -401,8 +401,8 @@ export const contextKeywords = Object.fromEntries(
   })
 );
 
-// Reverse lookup is one-to-many: a reused morpheme identifies the grammatical
-// morpheme, but not the context in which the grid used it.
+// Each case identity belongs to exactly one context-axis cell, so HNUC lookup
+// returns that cell directly.
 export const compositionalByHnuc = Object.fromEntries(
   COMPOSITIONAL_CONTEXT_ORDER.reduce((entries, context) => {
     for (const axis of COMPOSITIONAL_AXIS_ORDER) {
@@ -417,9 +417,7 @@ export const compositionalByHnuc = Object.fromEntries(
         keyword: info.keyword,
         prep: info.keyword
       };
-      const current = entries.get(key) ?? [];
-      current.push(mapping);
-      entries.set(key, current);
+      entries.set(key, mapping);
     }
     return entries;
   }, new Map())

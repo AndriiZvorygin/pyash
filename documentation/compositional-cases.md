@@ -6,8 +6,8 @@ Pyash models a compositional case as an axis in a context:
 
 The canonical contract is [`program/library/compositionalCases.mjs`](../program/library/compositionalCases.mjs). It owns the context order, axis order, 12×3 keyword grid, lexicon identities, parser keyword maps, formatter order, and reverse indexes.
 
-The coverage workbook for all 68 grammatical case suffixes, related possessive
-marking, current grid gaps, and candidate additional context rows is in the
+The coverage workbook for all 71 grammatical case suffixes, related possessive
+marking, and candidate additional context rows is in the
 [compositional case coverage workbook](workbook/compositional-case-coverage.md).
 
 ## Canonical grid
@@ -40,15 +40,18 @@ Every cell parses in the form `from|via|to <context> num N`; `via` selects the `
 Assigned cells select a trailing-underscore grammatical lexeme from `program/library/pyashWords.json`. The validator requires exact agreement for its `case`, `hnuc`, and `pya` fields. `hnuc` must be an assigned 16-bit hexadecimal identity; `0x0000` is never valid.
 
 All 12 context identities and all 36 context-axis cells are assigned. The
-`quantity`, `limit`, and `sequence` identities were generated through the
-grammar-word allocator and recorded in `pyashWords.json`; the validator reports
-no unassigned identities.
+`quantity`, `limit`, `sequence`, and three context-specific source identities
+were generated through the grammar-word allocator and recorded in
+`pyashWords.json`; the validator reports no unassigned identities.
+
+Every case lexeme, Pyash word, and HNUC belongs to exactly one of the 36 cells.
+The validator rejects a reused case identity or HNUC.
 
 ## Reverse lookup
 
-`compositionalByHnuc` maps a lowercase HNUC to an array of mappings. A grammatical morpheme may be reused: for example, `0x313E` / `source_case_` occurs in the `space`, `person`, `social`, and `discourse` source cells, while `0x495F` / `perlative_case_` occurs in the `interior`, `surface`, and `under` way cells.
-
-The array is intentional. A HNUC identifies the grammatical morpheme, but a reused morpheme cannot uniquely recover the context. Reuse is accepted only when all mappings identify the same lexicon morpheme; conflicting lexicon identities are validation errors.
+`compositionalByHnuc` maps each lowercase HNUC to one mapping. For example,
+`0x313E` / `source_case_` identifies only `space.source`; `person.source`,
+`social.source`, and `discourse.source` have distinct generated identities.
 
 ## Validation and operator workflow
 
@@ -62,4 +65,4 @@ be verify hnuc grammar do
 
 It returns deterministic counts and the known unassigned list on success. If a contract or lexicon defect is found, it raises the sentence-shaped `hnuc grammar defective` error with the readable report. The runnable example is [`examples/pyash/verify-hnuc-grammar.pya`](../examples/pyash/verify-hnuc-grammar.pya).
 
-Conformance requires the canonical grid to cover all 12 contexts and all three axes, every cell keyword to parse and derive signatures deterministically, and the validator to reject missing/invalid mappings, malformed or zero HNUCs, absent lexemes, and lexicon mismatches. This is a parser/signature guard; it does not allocate missing HNUCs or alter `pyashWords.json`.
+Conformance requires the canonical grid to cover all 12 contexts and all three axes, every cell keyword to parse and derive signatures deterministically, every case identity and HNUC to be unique, and the validator to reject missing/invalid mappings, malformed or zero HNUCs, absent lexemes, and lexicon mismatches. This is a parser/signature guard; it does not allocate missing HNUCs or alter `pyashWords.json`.

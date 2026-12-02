@@ -232,20 +232,29 @@ test("defective grammar surfaces a sentence-shaped operator error", () => {
   );
 });
 
-test("shared HNUCs are accepted only for the same lexicon morpheme", () => {
+test("case lexemes and HNUCs are unique across the canonical matrix", () => {
   const accepted = validateCompositionalCases();
-  assert.equal(accepted.errors.some(issue => issue.code === "HNUC_REUSE_CONFLICT"), false);
-  assert.deepEqual(
-    compositionalByHnuc["0x313e"].map(mapping => `${mapping.context}.${mapping.axis}`),
-    ["space.source", "person.source", "social.source", "discourse.source"]
+  assert.equal(accepted.errors.some(issue => issue.code === "DUPLICATE_CASE_IDENTITY"), false);
+  assert.equal(accepted.errors.some(issue => issue.code === "DUPLICATE_HNUC"), false);
+  const cells = COMPOSITIONAL_CONTEXT_ORDER.flatMap(context =>
+    COMPOSITIONAL_AXIS_ORDER.map(axis => compositionalGrid[context][axis])
   );
+  assert.equal(new Set(cells.map(cell => cell.case)).size, cells.length);
+  assert.equal(new Set(cells.map(cell => cell.hnuc.toLowerCase())).size, cells.length);
+  assert.deepEqual(compositionalByHnuc["0x313e"], {
+    context: "space",
+    axis: "source",
+    case: "source_case_",
+    pya: "so",
+    keyword: "from",
+    prep: "from"
+  });
 
   const grid = cloneGrid();
-  grid.person.source.hnuc = grid.space.source.hnuc;
-  grid.person.source.case = "way_case_";
-  grid.person.source.pya = "ga";
+  grid.person.source = structuredClone(grid.space.source);
   const rejected = validateCompositionalCases({ grid });
-  assert.ok(issueCodes(rejected).includes("HNUC_REUSE_CONFLICT"));
+  assert.ok(issueCodes(rejected).includes("DUPLICATE_CASE_IDENTITY"));
+  assert.ok(issueCodes(rejected).includes("DUPLICATE_HNUC"));
 });
 
 test("malformed injected grid has stable operator-readable ordering", () => {
