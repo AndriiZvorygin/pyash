@@ -54,6 +54,17 @@ test("Pyac decoder restores phrase-final location cases", () => {
   assert.equal(result.pyash, "ya su I be walked into houses.");
   assert.equal(result.structural, "su name mi na ob name hcas pu twih be pfin ki ya");
   assert.equal(result.english, "I walked into houses.");
+
+  for (const [pya, preposition] of [
+    ["nweh", "within"],
+    ["psuh", "on"],
+    ["bveh", "under"],
+    ["gvah", "beneath"],
+    ["lwah", "through"]
+  ]) {
+    const result = decodePyacSentence(`mina hcaspu${pya} pfinkiya`);
+    assert.equal(result.english, `I walked ${preposition} houses.`, pya);
+  }
 });
 
 test("Pyac decoder derives English roles and prepositions from VLIW grammar", () => {
@@ -117,7 +128,7 @@ test("relative clauses precede their head-final parent phrase", () => {
 
 test("passive relative clauses render their agent before the action", () => {
   const lowered = lowerPhraseVliw({
-    tokens: "pcah la nros nyit pu dlih pyan ti je txak pyoh tseh ba ryik ryak pu na twum dlih lwah syi7h".split(/\\s+/u)
+    tokens: "pcah la nros nyit pu dlih pyan ti je txak pyoh tseh ba ryik ryak pu na twum dlih nweh syi7h".split(/\\s+/u)
   });
   const result = renderEnglishFromVliw(lowered.vectors);
   assert.equal(
@@ -169,7 +180,7 @@ test("head-final genitive phrases render many sorts of love", () => {
 
 test("VLIW back-translation preserves a factorized existential list", () => {
   const result = decodePyacSentence(
-    "fyifyi ba pyat fluhga pxa7n pyantlihyi ba hramlwah ba hfacma ba tlanpuma ba ba hciktlihma pyannatsehsyi7h"
+    "fyifyi ba pyat fluhga pxa7n pyantlihyi ba hramnweh ba hfacma ba tlanpuma ba ba hciktlihma pyannatsehsyi7h"
   );
 
   assert.equal(

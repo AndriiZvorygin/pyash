@@ -49,8 +49,8 @@ test("vocab_suggest reports grammar and lexical root forms for inside", async ()
   assert.equal(result.exitCode, 0);
   assert.equal(result.missing, 0);
   const output = lines.join("\n");
-  assert.match(output, /inside: root -> lwak \(English30k rank 1583\)/u);
-  assert.match(output, /inside: grammar -> lwah \(English30k rank 1583\)/u);
+  assert.match(output, /inside: root -> nwik \(English30k rank 1583\)/u);
+  assert.match(output, /inside: grammar -> nweh \(English30k rank 1583\)/u);
   assert.doesNotMatch(output, /^inside: ok$/mu);
 });
 

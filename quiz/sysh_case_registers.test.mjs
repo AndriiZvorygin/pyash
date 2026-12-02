@@ -27,11 +27,11 @@ test("Sysh assigns stable virtual registers to grid cells and core cases", () =>
   assert.equal(syshCaseRegisterForKeyword("ob").pya, "ka");
 });
 
-test("reused case HNUCs remain distinct context-specific registers", () => {
+test("context-specific source cases have distinct HNUCs and registers", () => {
   const sourceRegisters = ["from", "fromperson", "fromgroup", "fromtext"]
     .map(syshCaseRegisterForKeyword);
 
-  assert.equal(new Set(sourceRegisters.map(({ hnuc }) => hnuc)).size, 1);
+  assert.equal(new Set(sourceRegisters.map(({ hnuc }) => hnuc)).size, 4);
   assert.equal(new Set(sourceRegisters.map(({ index }) => index)).size, 4);
 });
 

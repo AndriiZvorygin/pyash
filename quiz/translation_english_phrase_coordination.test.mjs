@@ -79,7 +79,7 @@ test("shared head factors repeated nominal heads and case-led ellipsis generical
   const records = [
     word("self-love", ["love", "reflexive"], { lemma: "self-love" }),
     word("love", ["love"]), caseWord("toward"), word("a", ["indefinite"]), word("friend", ["friend"]),
-    word("love", ["love"]), caseWord("in", "lwah"), word("romance", ["romance"]),
+    word("love", ["love"]), caseWord("in", "nweh"), word("romance", ["romance"]),
     caseWord("toward"), word("family", ["family"])
   ];
   const list = segmentEnglishPhraseList({
@@ -102,10 +102,10 @@ test("shared-head factoring does not depend on the love vocabulary", () => {
   const source = "respect in art, respect in work, in life";
   const records = [
     word("respect", ["respect"], { lemma: "respect" }),
-    caseWord("in", "lwah"), word("art", ["art"]),
+    caseWord("in", "nweh"), word("art", ["art"]),
     word("respect", ["respect"], { lemma: "respect" }),
-    caseWord("in", "lwah"), word("work", ["work"]),
-    caseWord("in", "lwah"), word("life", ["life"])
+    caseWord("in", "nweh"), word("work", ["work"]),
+    caseWord("in", "nweh"), word("life", ["life"])
   ];
   const list = segmentEnglishPhraseList({ source, records, startIndex: 0, endIndex: records.length });
   const factored = findSharedPhraseHead(list, records);
@@ -118,7 +118,7 @@ test("shared-head factoring distinguishes source words with the same Pyash seque
   const source = "love toward a friend, love in romance, or toward an object or idea";
   const records = [
     word("love", ["pyan"]), caseWord("toward"), word("a", ["tlih"], { grammar: { kind: "number-marker" } }), word("friend", ["pyat"]),
-    word("love", ["pyan"]), caseWord("in", "lwah"), word("romance", ["hram"]),
+    word("love", ["pyan"]), caseWord("in", "nweh"), word("romance", ["hram"]),
     conjunction("or"), caseWord("toward"), word("an", ["tlih"], { grammar: { kind: "number-marker" } }),
     word("object", ["pyan"], { lemma: "love", sourceLemma: "object" }),
     conjunction("or"), word("idea", ["tli"])

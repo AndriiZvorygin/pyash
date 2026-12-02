@@ -191,7 +191,7 @@ test("English surface grammar resolves pro-forms, demonstratives, and within as 
 
   const within = await analyzeDefaultEnglishSentence("I walked within houses");
   assert.equal(within.status, "resolved");
-  assert.equal(within.pyash, "su name mi na ob name hcas pu lwah be pfin ki ya");
+  assert.equal(within.pyash, "su name mi na ob name hcas pu nweh be pfin ki ya");
 });
 
 test("head-initial noun phrases place number grammar after the noun head", async () => {
@@ -478,12 +478,12 @@ test("English case surfaces cover the canonical grid and common aliases", async 
     ["from", "so"],
     ["at", "ga"],
     ["to", "ma"],
-    ["in", "lwah"],
+    ["in", "nweh"],
     ["into", "twih"],
-    ["on", "lwah"],
+    ["on", "psuh"],
     ["onto", "sweh"],
-    ["under", "lwah"],
-    ["beneath", "bveh"],
+    ["under", "bveh"],
+    ["beneath", "gvah"],
     ["since", "tsi7h"],
     ["during", "myah"],
     ["until", "tweh"],
@@ -491,12 +491,12 @@ test("English case surfaces cover the canonical grid and common aliases", async 
     ["with", "mwah"],
     ["for", "pwah"],
     ["among", "sa7"],
-    ["inside", "lwah"],
+    ["inside", "nweh"],
     ["through", "lwah"],
     ["before", "tsi7h"],
     ["after", "tweh"],
     ["below", "bveh"],
-    ["upon", "lwah"]
+    ["upon", "psuh"]
   ];
   for (const [surface, pya] of cases) {
     const result = await analyzeDefaultEnglishSentence(`I walked ${surface} houses`);
@@ -650,7 +650,7 @@ test("there are also is an additive existential clause", async () => {
   assert.equal(resolved.sentence.mood, "syi7h");
   assert.equal(
     resolved.sentence.su.name,
-    "pcah nros ci nyit pu dlih pyan ti je txak pyoh tseh ba ryik ci ryak pu na twum dlih lwah"
+    "pcah nros ci nyit pu dlih pyan ti je txak pyoh tseh ba ryik ci ryak pu na twum dlih nweh"
   );
   assert.deepEqual(resolved.relativeClauses[0].pyashSequence, [
     "nros", "ci", "nyit", "pu", "dlih", "pyan", "ti", "je", "txak", "pyoh", "tseh", "ba"
@@ -658,7 +658,7 @@ test("there are also is an additive existential clause", async () => {
   const lowered = lowerPhraseVliw({ tokens: [
     "pcah",
     ...resolved.relativeClauses[0].pyashSequence,
-    "ryik", "ryak", "pu", "lwah", "twum", "dlih", "na", "syi7h"
+    "ryik", "ryak", "pu", "nweh", "twum", "dlih", "na", "syi7h"
   ] });
   assert.deepEqual(lowered.tokens.slice(0, 12), [
     "pcah", "nros", "ci", "nyit", "pu", "dlih", "pyan", "ti", "je", "txak", "pyoh", "tseh"
@@ -1074,12 +1074,12 @@ test("queued phrase-list decision factors one shared head and applies target-rol
   assert.deepEqual(resolved.phraseCoordination.items.map((item) => item.pyashSequence), [
     ["fyif", "yi"],
     ["pyat", "tlih", "yi"],
-    ["hram", "lwah"],
+    ["hram", "nweh"],
     ["hfac", "pwah"]
   ]);
   assert.deepEqual(resolved.phraseCoordination.sharedHeadSequence, ["pyan", "na"]);
   assert.deepEqual(resolved.sentence.su.name.split(/\s+/u), [
-    "fyif", "yi", "ba", "pyat", "tlih", "yi", "ba", "hram", "lwah", "ba", "hfac", "pwah", "pyan", "na", "tseh"
+    "fyif", "yi", "ba", "pyat", "tlih", "yi", "ba", "hram", "nweh", "ba", "hfac", "pwah", "pyan", "na", "tseh"
   ]);
   assert.equal(resolved.sentence.mood, "syi7h");
   assert.equal(resolved.phraseCoordination.items[0].pyashSequence.includes("fyoh"), false);
