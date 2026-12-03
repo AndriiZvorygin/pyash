@@ -43206,4 +43206,7 @@ su text "sense-lemma:v:90011761-v:1" ob text "brick" ya
 su text "n:07285306-n" ob name "identifier" as text "n" with text "contextual" via text "vocabulary-entry-review:vocabulary-review-a688ce01c93a2d7d9d5e3e94; The identifier is an identity tag: the symbol establishes the identity of the person or thing bearing it. The compound is head-final, identity + tag." ya
 su text "sense-gloss:n:07285306-n" ob text "a symbol that establishes the identity of the one bearing it" ya
 su text "sense-lemma:n:07285306-n:1" ob text "identifier" ya
+su text "n:00684109-n" ob name "laparotomy" as text "n" with text "contextual" via text "vocabulary-entry-review:vocabulary-review-19d19143ac871f69bfea5ae8; Curated reassignment of n:00684109-n from dissection + cutting (drec krot) to stomach + cutting (hwet krot), at the user's direction. The exact WordNet gloss is retained as the interim definition." ya
+su text "sense-gloss:n:00684109-n" ob text "surgical incision into the abdominal wall" ya
+su text "sense-lemma:n:00684109-n:1" ob text "laparotomy" ya
 prah

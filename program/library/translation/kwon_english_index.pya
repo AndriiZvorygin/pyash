@@ -1,9 +1,9 @@
 su name kwon english lookup index be map def
 su text "format" ob text "pyash-kwon-lookup-index-v4" ya
 su text "kind" ob text "english" ya
-su text "source hashes" ob text "{\"program/library/translation/english_grammar.pya\":\"fea14b41569bc1436c255a7b2105e78062f83ca377c0ad59a4f6209405663945\",\"program/library/translation/english_lemmas.pya\":\"3038cc7527832cdcb84ee30c89ac46ce2e6cb6f95e2230935384e38fd9af2c69\",\"program/library/translation/english_wordnet_bridges.pya\":\"ac515dfe54610cf50b08684a88ccc3ef0acd3bf3ddaaadff598fb57666b45855\",\"program/library/translation/english_wordnet.pya\":\"216ebb1d3098f28dec89dc2c157f7d3c9b60bf1abcbfa74ff06fb03d1c73d4bb\",\"program/library/translation/english_wordnet_compound_glosses.pya\":\"edcadb5d06c9b92babbf6a60b73b971feaa382e314cab92b76196f9954c8ba63\",\"program/library/translation/compound_coverage_wordnet_verified.pya\":\"0891ef8506c0517f5ff6ef5c88cdd577666e5c921be31958a9947202b5220ed9\",\"program/library/translation/compound_coverage_curated.pya\":\"3084fcebf6bf6e073f83de38d3d42dac86c46df87e071b0d06be9fb210d9e26c\",\"program/library/pyashWords.json\":\"b03105bfd241a7ba632e09465bb7892a8c03c1723c711f857c654fd623f68657\",\"caterer/pyac/lyac/kwon_en.json\":\"9b81b9108a83006177dd8a6b382b03873340882e67de4da64ce51e06cae359e8\",\"caterer/pyac/lyac/pyashWords.json\":\"ca4b9c07ac92da6521daf98304bbe784f5b512bc75d05dafbd7a59039f01bc03\",\"caterer/pyac/lyac/pyackwon.json\":\"9c4a4b216387a0b505e0ed3a4a9647240e0d8ee39bf769bcce7a818d780be259\",\"caterer/pyac/lyac/dictionary_en.json\":\"8640f366dc69376b4b96a94133054daeda05665abf4267c18ab301af5ea2c93d\"}" ya
+su text "source hashes" ob text "{\"program/library/translation/english_grammar.pya\":\"f7c4af7ae3f240bde5aa250a3c4f64238550601db7e54e68ad7933e9f6e8434b\",\"program/library/translation/english_lemmas.pya\":\"3038cc7527832cdcb84ee30c89ac46ce2e6cb6f95e2230935384e38fd9af2c69\",\"program/library/translation/english_wordnet_bridges.pya\":\"f99664bcfd21e1e00b6742479765d1ab7cefb7b3038897dd6550c80c6a37f4f5\",\"program/library/translation/english_wordnet.pya\":\"216ebb1d3098f28dec89dc2c157f7d3c9b60bf1abcbfa74ff06fb03d1c73d4bb\",\"program/library/translation/english_wordnet_compound_glosses.pya\":\"edcadb5d06c9b92babbf6a60b73b971feaa382e314cab92b76196f9954c8ba63\",\"program/library/translation/compound_coverage_wordnet_verified.pya\":\"0891ef8506c0517f5ff6ef5c88cdd577666e5c921be31958a9947202b5220ed9\",\"program/library/translation/compound_coverage_curated.pya\":\"2b736d1ce9932edcc323a489df0f3d3917711d122f6b65a9d6400c85241d7d2f\",\"program/library/pyashWords.json\":\"1101b7fd8668ecf75e6a269e1d4f9019a4ee935f10924afb6d8b1327514c7249\",\"caterer/pyac/lyac/kwon_en.json\":\"9b81b9108a83006177dd8a6b382b03873340882e67de4da64ce51e06cae359e8\",\"caterer/pyac/lyac/pyashWords.json\":\"ca4b9c07ac92da6521daf98304bbe784f5b512bc75d05dafbd7a59039f01bc03\",\"caterer/pyac/lyac/pyackwon.json\":\"9c4a4b216387a0b505e0ed3a4a9647240e0d8ee39bf769bcce7a818d780be259\",\"caterer/pyac/lyac/dictionary_en.json\":\"8640f366dc69376b4b96a94133054daeda05665abf4267c18ab301af5ea2c93d\"}" ya
 su text "source ids" ob text "[\"caterer/pyac/lyac/dictionary_en.json\",\"caterer/pyac/lyac/kwon_en.json\",\"caterer/pyac/lyac/pyackwon.json\",\"caterer/pyac/lyac/pyashWords.json\",\"program/library/pyashWords.json\",\"program/library/translation/compound_coverage_curated.pya\",\"program/library/translation/compound_coverage_wordnet_verified.pya\",\"program/library/translation/english_grammar.pya\",\"program/library/translation/english_lemmas.pya\",\"program/library/translation/english_wordnet.pya\",\"program/library/translation/english_wordnet_bridges.pya\",\"program/library/translation/english_wordnet_compound_glosses.pya\"]" ya
-su text "entry count" ob num 100915 ya
+su text "entry count" ob num 100932 ya
 su text "index entries begin" ob text "begin" ya
 su text "kwon-entry:'cause" ob text "[[1,0,\"blacklist:X'cause\",\"account, because, causation\"]]" ya
 su text "kwon-entry:'cos" ob text "[[1,0,\"blacklist:X'cos\",\"because\"]]" ya
@@ -288,7 +288,7 @@ su text "kwon-entry:_ware" ob text "[[1,0,\"blacklist:X_ware\",\"shed, revenge\"
 su text "kwon-entry:_y" ob text "[[1,0,\"blacklist:X_y\",\"and\"]]" ya
 su text "kwon-entry:_z" ob text "[[2,4,6136,\"hze7c:_z\",\"hze7c\",\"_z\",\"0xF3A0\"],[2,3,6136,\"hze7c:_z\",\"hze7c\",\"_z\",\"0xF3A0\"]]" ya
 su text "kwon-entry:_z_" ob text "[[2,4,7824,\"ze:_z_\",\"ze\",\"_z_\",\"0x2E9E\"],[2,3,7824,\"ze:_z_\",\"ze\",\"_z_\",\"0x2E9E\"]]" ya
-su text "kwon-entry:a" ob text "[[0,7,12399,45,\"a\"],[0,7,38856,111,\"chinese-character-link:990d40c3d628\"],[0,10,3007278,22953,\"sense-lemma:n:13658855-n:1\"],[1,0,\"blacklist:Xa\",\"elective_quantifier_, one, behind\"]]" ya
+su text "kwon-entry:a" ob text "[[0,7,12431,45,\"a\"],[0,7,39451,112,\"chinese-character-link:990d40c3d628\"],[0,10,3007278,22953,\"sense-lemma:n:13658855-n:1\"],[1,0,\"blacklist:Xa\",\"elective_quantifier_, one, behind\"]]" ya
 su text "kwon-entry:a bit" ob text "[[0,11,16079412,44832,\"sense-compound-e99292378be8e2b17f8776ca\"],[0,6,55181024,45683,\"r:00034050-r\"]]" ya
 su text "kwon-entry:a bomb" ob text "[[0,11,3648203,10332,\"sense-compound-de33d9ee488dbd6165cd57d1\"],[0,6,12607264,10467,\"n:02756049-n\"]]" ya
 su text "kwon-entry:a couple of" ob text "[[0,11,17597925,49435,\"sense-compound-d0d763f6725c36b01175a7d7\"],[0,6,60730381,50336,\"s:01557697-s\"]]" ya
@@ -2319,7 +2319,7 @@ su text "kwon-entry:afroasiatic" ob text "[[0,6,30271022,25110,\"n:06999218-n\"]
 su text "kwon-entry:afroasiatic language" ob text "[[0,6,30271022,25110,\"n:06999218-n\"]]" ya
 su text "kwon-entry:afspc" ob text "[[0,11,10247426,28758,\"sense-compound-2f24c4278569a484edb6bda3\"],[0,6,35441710,29406,\"n:08213832-n\"]]" ya
 su text "kwon-entry:aft" ob text "[[0,10,118998,828,\"sense-lemma:a:01037053-a:1\"],[1,0,\"blacklist:Xaft\",\"behind\"]]" ya
-su text "kwon-entry:after" ob text "[[0,7,21195,78,\"after\"],[2,4,88,\"hcap:after\",\"hcap\",\"after\",\"0x4968\"],[2,1,88,\"hcap:after\",\"hcap\",\"after\",\"0x4968\"],[2,1,7425,\"cwah:after\",\"cwah\",\"after\",\"0x496F\"],[2,3,88,\"hcap:after\",\"hcap\",\"after\",\"0x4968\"]]" ya
+su text "kwon-entry:after" ob text "[[0,7,21742,79,\"after\"],[2,4,88,\"hcap:after\",\"hcap\",\"after\",\"0x4968\"],[2,1,88,\"hcap:after\",\"hcap\",\"after\",\"0x4968\"],[2,1,7425,\"cwah:after\",\"cwah\",\"after\",\"0x496F\"],[2,3,88,\"hcap:after\",\"hcap\",\"after\",\"0x4968\"]]" ya
 su text "kwon-entry:after a fashion" ob text "[[0,11,16181683,45148,\"sense-compound-b4af7a7adbf6bfad0a5c23b4\"],[0,6,55557958,46000,\"r:00152098-r\"]]" ya
 su text "kwon-entry:after all" ob text "[[0,11,16181995,45149,\"sense-compound-ca1d52d33509697fd304a092\"],[0,11,16182318,45150,\"sense-compound-73f695e12a84a78176046c33\"],[0,6,55559191,46001,\"r:00152207-r\"],[0,6,55560335,46002,\"r:00152363-r\"]]" ya
 su text "kwon-entry:after hours" ob text "[[0,11,16182628,45151,\"sense-compound-a1be27e884846a10e0661a27\"],[0,6,55561479,46003,\"r:00152484-r\"]]" ya
@@ -3057,7 +3057,7 @@ su text "kwon-entry:alkylating agent" ob text "[[0,11,3578176,10139,\"sense-comp
 su text "kwon-entry:alkylbenzenesulfonate" ob text "[[0,11,15362258,42828,\"sense-compound-e78a3a163e72e54b163adfff\"],[0,6,52735648,43667,\"n:14737408-n\"]]" ya
 su text "kwon-entry:alkylic" ob text "[[0,11,597433,1797,\"sense-compound-32decbe2e93b1c8fc95f19ee\"],[0,6,2158070,1823,\"a:02622601-a\"]]" ya
 su text "kwon-entry:alkyne" ob text "[[0,10,3224858,24669,\"sense-lemma:n:14624920-n:2\"]]" ya
-su text "kwon-entry:all" ob text "[[0,7,14306,51,\"all\"],[2,4,52,\"hsut:all\",\"hsut\",\"all\",\"0xAA48\"],[2,1,52,\"hsut:all\",\"hsut\",\"all\",\"0xAA48\"],[2,3,52,\"hsut:all\",\"hsut\",\"all\",\"0xAA48\"]]" ya
+su text "kwon-entry:all" ob text "[[0,7,14338,51,\"all\"],[2,4,52,\"hsut:all\",\"hsut\",\"all\",\"0xAA48\"],[2,1,52,\"hsut:all\",\"hsut\",\"all\",\"0xAA48\"],[2,3,52,\"hsut:all\",\"hsut\",\"all\",\"0xAA48\"]]" ya
 su text "kwon-entry:all along" ob text "[[0,11,16105170,44910,\"sense-compound-b3572e7ac68b376bf360dd68\"],[0,6,55273735,45761,\"r:00068615-r\"]]" ya
 su text "kwon-entry:all around" ob text "[[0,10,3823905,29353,\"sense-lemma:s:00528718-s:1\"]]" ya
 su text "kwon-entry:all at once" ob text "[[0,11,16183669,45154,\"sense-compound-66b763077e21b520e9aefcfc\"],[0,6,55565223,46006,\"r:00153015-r\"],[0,6,56488368,46779,\"r:00464132-r\"]]" ya
@@ -3329,7 +3329,7 @@ su text "kwon-entry:aloft" ob text "[[0,11,16460637,46018,\"sense-compound-c99fb
 su text "kwon-entry:aloha" ob text "[[0,11,8444571,23677,\"sense-compound-2e6bb5a7e6b2902be23fd36f\"],[0,6,28915343,23989,\"n:06644428-n\"],[1,0,\"blacklist:Xaloha\",\"salute\"]]" ya
 su text "kwon-entry:alone" ob text "[[0,10,3492433,26642,\"r:00009062-r\"],[0,10,3492985,26644,\"sense-lemma:r:00009062-r:1\"],[0,10,3816821,29292,\"sense-lemma:s:00507765-s:1\"],[0,10,4217587,32607,\"sense-lemma:s:01868647-s:1\"],[0,10,4388744,34036,\"s:02257510-s\"],[0,10,4389137,34038,\"sense-lemma:s:02257510-s:1\"],[0,10,4389578,34041,\"sense-lemma:s:02258956-s:1\"],[0,11,16062165,44779,\"sense-compound-ee2188f6a7cc4a10cbf03f5c\"],[0,6,55117847,45629,\"r:00009062-r\"],[1,0,\"blacklist:Xalone\",\"lonely, girl, only, isolation, unattended\"]]" ya
 su text "kwon-entry:aloneness" ob text "[[0,10,1499599,11143,\"sense-lemma:n:04629772-n:1\"],[1,0,\"blacklist:Xaloneness\",\"lonely\"]]" ya
-su text "kwon-entry:along" ob text "[[1,0,\"blacklist:Xalong\",\"together, attaching, long, plus\"]]" ya
+su text "kwon-entry:along" ob text "[[0,7,21209,77,\"along\"],[1,0,\"blacklist:Xalong\",\"together, attaching, long, plus\"]]" ya
 su text "kwon-entry:alongside" ob text "[[0,6,55863095,46256,\"r:00251525-r\"],[1,0,\"blacklist:Xalongside\",\"parallel, next_to, together, plus\"]]" ya
 su text "kwon-entry:aloof" ob text "[[0,10,4261408,32968,\"sense-lemma:s:01994728-s:1\"],[0,11,16158454,45075,\"sense-compound-53b48810b8ec1fe69099af97\"],[0,6,55469678,45926,\"r:00123700-r\"],[1,0,\"blacklist:Xaloof\",\"aside, distant\"]]" ya
 su text "kwon-entry:aloofness" ob text "[[0,11,9485842,26601,\"sense-compound-ad7a9aefde27d98c894e8ce8\"],[0,6,32540126,27003,\"n:07521110-n\"],[1,0,\"blacklist:Xaloofness\",\"estrangement, indifference\"]]" ya
@@ -3790,7 +3790,7 @@ su text "kwon-entry:amoebiosis" ob text "[[0,6,50601023,41902,\"n:14198647-n\"]]
 su text "kwon-entry:amoeboid" ob text "[[0,6,2179661,1841,\"a:02626897-a\"]]" ya
 su text "kwon-entry:amoebous" ob text "[[0,6,3555021,2988,\"a:03052488-a\"]]" ya
 su text "kwon-entry:amok" ob text "[[0,11,16292218,45492,\"sense-compound-f55df2c8ce990265bf31ebac\"],[0,11,16542500,46267,\"sense-compound-5dd057fbd387e93e1f2734f4\"],[0,6,55969168,46345,\"r:00274737-r\"],[0,6,56901131,47125,\"s:00086117-s\"],[1,0,\"blacklist:Xamok\",\"violently\"]]" ya
-su text "kwon-entry:among" ob text "[[0,7,20187,74,\"among\"],[0,7,42853,116,\"chinese-character-link:cbe90832fa60\"],[1,0,\"blacklist:Xamong\",\"between\"]]" ya
+su text "kwon-entry:among" ob text "[[0,7,20423,74,\"among\"],[0,7,43448,117,\"chinese-character-link:cbe90832fa60\"],[1,0,\"blacklist:Xamong\",\"between\"]]" ya
 su text "kwon-entry:amongst" ob text "[[1,0,\"blacklist:Xamongst\",\"between\"]]" ya
 su text "kwon-entry:amoral" ob text "[[1,0,\"blacklist:Xamoral\",\"immoral, immorality, discipline\"]]" ya
 su text "kwon-entry:amorist" ob text "[[0,11,11141849,31264,\"sense-compound-f7d55ac50b92113217c427ff\"],[0,6,38481926,31935,\"n:09808745-n\"],[1,0,\"blacklist:Xamorist\",\"soulmate\"]]" ya
@@ -3908,7 +3908,7 @@ su text "kwon-entry:amyotrophia" ob text "[[0,11,14705036,41001,\"sense-compound
 su text "kwon-entry:amyotrophic lateral sclerosis" ob text "[[0,6,50466730,41794,\"n:14129219-n\"]]" ya
 su text "kwon-entry:amyotrophy" ob text "[[0,6,50465535,41793,\"n:14129111-n\"]]" ya
 su text "kwon-entry:amyxia" ob text "[[0,11,14932402,41621,\"sense-compound-4b4c8728b47ebb2c7444e2ba\"],[0,6,51265111,42448,\"n:14362253-n\"]]" ya
-su text "kwon-entry:an" ob text "[[0,7,12717,46,\"an\"],[1,0,\"blacklist:Xan\",\"one, only, singulative_number_\"]]" ya
+su text "kwon-entry:an" ob text "[[0,7,12749,46,\"an\"],[1,0,\"blacklist:Xan\",\"one, only, singulative_number_\"]]" ya
 su text "kwon-entry:an'" ob text "[[1,0,\"blacklist:Xan'\",\"one\"]]" ya
 su text "kwon-entry:an't" ob text "[[1,0,\"blacklist:Xan't\",\"ant\"]]" ya
 su text "kwon-entry:an_" ob text "[[1,0,\"blacklist:Xan_\",\"one\"]]" ya
@@ -4092,7 +4092,7 @@ su text "kwon-entry:ancona" ob text "[[1,0,\"blacklist:Xancona\",\"\"]]" ya
 su text "kwon-entry:anconeous muscle" ob text "[[0,11,6912625,19526,\"sense-compound-a9b3b9f648d14570f533a84f\"],[0,6,23789241,19774,\"n:05300355-n\"]]" ya
 su text "kwon-entry:ancylose" ob text "[[0,11,18459289,52017,\"sense-compound-1626ce198e62ea11509b4570\"],[0,11,18459603,52018,\"sense-compound-b04bd373e6b7cb16f98a31fa\"],[0,6,63841788,52949,\"v:00096018-v\"],[0,6,63842994,52950,\"v:00096150-v\"]]" ya
 su text "kwon-entry:ancylus fluviatilis" ob text "[[0,11,3062333,8733,\"sense-compound-e605c988948ddae7e6466595\"],[0,6,10640016,8853,\"n:01952614-n\"]]" ya
-su text "kwon-entry:and" ob text "[[0,7,3848,16,\"and\"],[0,7,26635,95,\"chinese-character-link:efee0d0601a0\"],[2,4,14,\"hwan:and\",\"hwan\",\"and\",\"0x6928\"],[2,1,14,\"hwan:and\",\"hwan\",\"and\",\"0x6928\"],[2,1,7363,\"wa:and\",\"wa\",\"and\",\"0x24BE\"],[2,3,14,\"hwan:and\",\"hwan\",\"and\",\"0x6928\"]]" ya
+su text "kwon-entry:and" ob text "[[0,7,3848,16,\"and\"],[0,7,27230,96,\"chinese-character-link:efee0d0601a0\"],[2,4,14,\"hwan:and\",\"hwan\",\"and\",\"0x6928\"],[2,1,14,\"hwan:and\",\"hwan\",\"and\",\"0x6928\"],[2,1,7363,\"wa:and\",\"wa\",\"and\",\"0x24BE\"],[2,3,14,\"hwan:and\",\"hwan\",\"and\",\"0x6928\"]]" ya
 su text "kwon-entry:and circuit" ob text "[[0,11,3592482,10178,\"sense-compound-ad8ec6dec9d49378d170c8b3\"],[0,6,12418653,10312,\"n:02712767-n\"]]" ya
 su text "kwon-entry:and gate" ob text "[[0,6,12418653,10312,\"n:02712767-n\"]]" ya
 su text "kwon-entry:and so" ob text "[[0,11,16153725,45061,\"sense-compound-8f3093a3c106495c2c21dade\"],[0,6,55452614,45912,\"r:00118527-r\"]]" ya
@@ -4543,7 +4543,7 @@ su text "kwon-entry:anorthopia" ob text "[[0,11,14691116,40965,\"sense-compound-
 su text "kwon-entry:anosmatic" ob text "[[0,11,615261,1849,\"sense-compound-a7b8238f1479d0795903b465\"],[0,6,2220193,1875,\"a:02638029-a\"]]" ya
 su text "kwon-entry:anosmia" ob text "[[0,11,15201522,42379,\"sense-compound-7728f8a389411afc8bd04fde\"],[0,6,52191668,43214,\"n:14576069-n\"]]" ya
 su text "kwon-entry:anosmic" ob text "[[0,11,17398811,48836,\"sense-compound-311aa7d333f55e722d2ab84e\"],[0,6,2220193,1875,\"a:02638029-a\"],[0,6,60006663,49727,\"s:01277634-s\"]]" ya
-su text "kwon-entry:another" ob text "[[0,7,25489,93,\"another\"],[1,0,\"blacklist:Xanother\",\"one_another, other, second\"]]" ya
+su text "kwon-entry:another" ob text "[[0,7,26084,94,\"another\"],[1,0,\"blacklist:Xanother\",\"one_another, other, second\"]]" ya
 su text "kwon-entry:anovulant" ob text "[[0,11,5235894,14795,\"sense-compound-c40214526940cd091990f4a0\"],[0,6,18044626,14992,\"n:03943171-n\"]]" ya
 su text "kwon-entry:anovulation" ob text "[[0,11,13923211,38831,\"sense-compound-881d39006bbbc9d436713d94\"],[0,6,47802371,39591,\"n:13453616-n\"]]" ya
 su text "kwon-entry:anovulatory drug" ob text "[[0,6,18044626,14992,\"n:03943171-n\"]]" ya
@@ -4934,15 +4934,15 @@ su text "kwon-entry:anxiolytic drug" ob text "[[0,6,17283432,14362,\"n:03776976-
 su text "kwon-entry:anxious" ob text "[[0,10,3907850,30024,\"sense-lemma:s:00814817-s:1\"],[0,11,18264213,51423,\"sense-compound-57c9548a49a4c26c9a6bf1e4\"],[0,6,63133395,52350,\"s:02465209-s\"],[1,0,\"blacklist:Xanxious\",\"apprehensive, interest\"]]" ya
 su text "kwon-entry:anxiously" ob text "[[0,11,16218797,45262,\"sense-compound-337ae151dccbca19a93f75c8\"],[0,6,55694376,46114,\"r:00187482-r\"],[1,0,\"blacklist:Xanxiously\",\"mightily, apprehensive\"]]" ya
 su text "kwon-entry:anxiousness" ob text "[[0,6,51437330,42590,\"n:14397837-n\"]]" ya
-su text "kwon-entry:any" ob text "[[0,7,13983,50,\"any\"],[0,7,40426,113,\"chinese-character-link:ddbbc6f9a29f\"],[0,10,4392627,34066,\"sense-lemma:s:02275443-s:1\"],[1,0,\"blacklist:Xany\",\"elective_quantifier_, namely, all\"]]" ya
+su text "kwon-entry:any" ob text "[[0,7,14015,50,\"any\"],[0,7,41021,114,\"chinese-character-link:ddbbc6f9a29f\"],[0,10,4392627,34066,\"sense-lemma:s:02275443-s:1\"],[1,0,\"blacklist:Xany\",\"elective_quantifier_, namely, all\"]]" ya
 su text "kwon-entry:any and all bid" ob text "[[0,11,2033602,5910,\"sense-compound-7c70101e7cb68712f1e00374\"],[0,6,7172779,6001,\"n:00792338-n\"]]" ya
 su text "kwon-entry:any longer" ob text "[[0,11,16077821,44827,\"sense-compound-480b96a19768416b19af9cd0\"],[0,6,55175168,45678,\"r:00032002-r\"]]" ya
-su text "kwon-entry:anybody" ob text "[[0,7,22864,84,\"anybody\"],[1,0,\"blacklist:Xanybody\",\"anyone, elective_quantifier_, person_context_\"]]" ya
+su text "kwon-entry:anybody" ob text "[[0,7,23459,85,\"anybody\"],[1,0,\"blacklist:Xanybody\",\"anyone, elective_quantifier_, person_context_\"]]" ya
 su text "kwon-entry:anyhow" ob text "[[0,10,3504830,26734,\"sense-lemma:r:00026948-r:1\"],[0,6,55157675,45663,\"r:00027635-r\"],[1,0,\"blacklist:Xanyhow\",\"equally\"]]" ya
 su text "kwon-entry:anymore" ob text "[[0,6,55175168,45678,\"r:00032002-r\"],[1,0,\"blacklist:Xanymore\",\"henceforward, already\"]]" ya
-su text "kwon-entry:anyone" ob text "[[0,7,22540,83,\"anyone\"],[2,4,499,\"nwac:anyone\",\"nwac\",\"anyone\",\"0xE926\"],[2,1,499,\"nwac:anyone\",\"nwac\",\"anyone\",\"0xE926\"],[2,3,499,\"nwac:anyone\",\"nwac\",\"anyone\",\"0xE926\"]]" ya
+su text "kwon-entry:anyone" ob text "[[0,7,23135,84,\"anyone\"],[2,4,499,\"nwac:anyone\",\"nwac\",\"anyone\",\"0xE926\"],[2,1,499,\"nwac:anyone\",\"nwac\",\"anyone\",\"0xE926\"],[2,3,499,\"nwac:anyone\",\"nwac\",\"anyone\",\"0xE926\"]]" ya
 su text "kwon-entry:anyplace" ob text "[[0,11,16071811,44809,\"sense-compound-6c582942fcc20065ef5a94bf\"],[0,6,55153012,45659,\"r:00025699-r\"],[1,0,\"blacklist:Xanyplace\",\"everywhere\"]]" ya
-su text "kwon-entry:anything" ob text "[[0,7,24345,89,\"anything\"],[1,0,\"blacklist:Xanything\",\"what, nothing\"]]" ya
+su text "kwon-entry:anything" ob text "[[0,7,24940,90,\"anything\"],[1,0,\"blacklist:Xanything\",\"what, nothing\"]]" ya
 su text "kwon-entry:anytime" ob text "[[1,0,\"blacklist:Xanytime\",\"always, when\"]]" ya
 su text "kwon-entry:anyway" ob text "[[0,10,3504887,26735,\"sense-lemma:r:00026948-r:2\"],[0,6,55157675,45663,\"r:00027635-r\"],[1,0,\"blacklist:Xanyway\",\"already, nonetheless, somehow\"]]" ya
 su text "kwon-entry:anyways" ob text "[[0,10,3504034,26732,\"r:00026948-r\"],[0,10,3504944,26736,\"sense-lemma:r:00026948-r:3\"],[2,4,5429,\"hle2s:anyways\",\"hle2s\",\"anyways\",\"0x9B58\"],[2,1,5429,\"hle2s:anyways\",\"hle2s\",\"anyways\",\"0x9B58\"],[2,3,5429,\"hle2s:anyways\",\"hle2s\",\"anyways\",\"0x9B58\"]]" ya
@@ -6085,7 +6085,7 @@ su text "kwon-entry:arundo donax" ob text "[[0,11,12969717,36370,\"sense-compoun
 su text "kwon-entry:arundo richardii" ob text "[[0,11,12976330,36387,\"sense-compound-38139c97437b3de5ca3d06dc\"],[0,6,44786045,37130,\"n:12135900-n\"]]" ya
 su text "kwon-entry:aryan" ob text "[[0,10,523325,3704,\"a:03085993-a\"],[0,10,523780,3706,\"sense-lemma:a:03085993-a:1\"],[0,10,2483368,18822,\"n:09659011-n\"],[0,10,2483787,18824,\"sense-lemma:n:09659011-n:1\"],[0,11,11040226,30971,\"sense-compound-df8272392db7437c31e9059e\"],[0,6,38128348,31639,\"n:09659161-n\"],[2,4,4495,\"rya7n:aryan\",\"rya7n\",\"aryan\",\"0x710E\"],[2,1,4495,\"rya7n:aryan\",\"rya7n\",\"aryan\",\"0x710E\"],[2,3,4495,\"rya7n:aryan\",\"rya7n\",\"aryan\",\"0x710E\"]]" ya
 su text "kwon-entry:arytenoid" ob text "[[1,0,\"blacklist:Xarytenoid\",\"\"]]" ya
-su text "kwon-entry:as" ob text "[[0,7,19278,70,\"as\"],[0,7,34835,106,\"chinese-character-link:c48bdeeedeff\"],[0,10,3500758,26703,\"sense-lemma:r:00022585-r:1\"],[0,6,52499861,43470,\"n:14653327-n\"],[1,0,\"blacklist:Xas\",\"equally, because, how, who\"]]" ya
+su text "kwon-entry:as" ob text "[[0,7,19514,70,\"as\"],[0,7,35430,107,\"chinese-character-link:c48bdeeedeff\"],[0,10,3500758,26703,\"sense-lemma:r:00022585-r:1\"],[0,6,52499861,43470,\"n:14653327-n\"],[1,0,\"blacklist:Xas\",\"equally, because, how, who\"]]" ya
 su text "kwon-entry:as a group" ob text "[[0,11,16189247,45171,\"sense-compound-34d583b4d20123643ec332ad\"],[0,6,55585580,46023,\"r:00158427-r\"]]" ya
 su text "kwon-entry:as far as possible" ob text "[[0,11,16154440,45063,\"sense-compound-3857bd528a867f6fa89d7c7b\"],[0,6,55455020,45914,\"r:00120125-r\"]]" ya
 su text "kwon-entry:as if by magic" ob text "[[0,11,16163770,45092,\"sense-compound-64140223fdb9baa38acc1220\"],[0,6,55489692,45943,\"r:00130565-r\"]]" ya
@@ -6530,7 +6530,7 @@ su text "kwon-entry:asynchronous" ob text "[[0,11,530410,1594,\"sense-compound-3
 su text "kwon-entry:asynchronous operation" ob text "[[0,11,13927200,38842,\"sense-compound-3886235378d03119ed08e574\"],[0,6,47816913,39603,\"n:13456550-n\"]]" ya
 su text "kwon-entry:asynchronous transfer mode" ob text "[[0,11,8019187,22515,\"sense-compound-51575ffc2c7b35138430ae8d\"],[0,6,27487228,22815,\"n:06289724-n\"]]" ya
 su text "kwon-entry:asyndeton" ob text "[[1,0,\"blacklist:Xasyndeton\",\"\"]]" ya
-su text "kwon-entry:at" ob text "[[0,7,16034,57,\"at\"],[0,7,34019,105,\"chinese-character-link:1047294bb79d\"],[1,0,\"blacklist:Xat\",\"location_case_, locative_case_, horse, here\"]]" ya
+su text "kwon-entry:at" ob text "[[0,7,16066,57,\"at\"],[0,7,34614,106,\"chinese-character-link:1047294bb79d\"],[1,0,\"blacklist:Xat\",\"location_case_, locative_case_, horse, here\"]]" ya
 su text "kwon-entry:at a loss" ob text "[[0,10,4192774,32394,\"sense-lemma:s:01770438-s:1\"]]" ya
 su text "kwon-entry:at a low price" ob text "[[0,11,16189572,45172,\"sense-compound-41b043b905297f3e53d65ee2\"],[0,6,55586806,46024,\"r:00159774-r\"]]" ya
 su text "kwon-entry:at a lower place" ob text "[[0,11,16114728,44940,\"sense-compound-567e75d1fa33f349ec5a7bb0\"],[0,6,55309045,45791,\"r:00080389-r\"]]" ya
@@ -9151,7 +9151,7 @@ su text "kwon-entry:befittingly" ob text "[[0,10,3567642,27255,\"sense-lemma:r:0
 su text "kwon-entry:befog" ob text "[[0,10,5233645,41444,\"sense-lemma:v:02162161-v:2\"],[1,0,\"blacklist:Xbefog\",\"amaze\"]]" ya
 su text "kwon-entry:befool" ob text "[[0,10,5368107,42615,\"sense-lemma:v:02582434-v:1\"]]" ya
 su text "kwon-entry:befor" ob text "[[1,0,\"blacklist:Xbefor\",\"\"]]" ya
-su text "kwon-entry:before" ob text "[[0,7,20947,77,\"before\"],[0,6,55270265,45758,\"r:00067181-r\"],[1,0,\"blacklist:Xbefore\",\"until, forward, previously, furrow\"]]" ya
+su text "kwon-entry:before" ob text "[[0,7,21494,78,\"before\"],[0,6,55270265,45758,\"r:00067181-r\"],[1,0,\"blacklist:Xbefore\",\"until, forward, previously, furrow\"]]" ya
 su text "kwon-entry:before christ" ob text "[[0,10,3490564,26625,\"sense-lemma:r:00002190-r:3\"]]" ya
 su text "kwon-entry:before long" ob text "[[0,10,3509610,26779,\"sense-lemma:r:00034309-r:1\"]]" ya
 su text "kwon-entry:beforehand" ob text "[[0,6,55271425,45759,\"r:00067445-r\"],[0,6,58824183,48734,\"s:00817484-s\"],[1,0,\"blacklist:Xbeforehand\",\"already, previously\"]]" ya
@@ -9371,7 +9371,7 @@ su text "kwon-entry:belongingness" ob text "[[1,0,\"blacklist:Xbelongingness\",\
 su text "kwon-entry:belongings" ob text "[[0,11,13645717,38065,\"sense-compound-ecf1e18ffffee18e2fd31d89\"],[0,6,46872318,38822,\"n:13265007-n\"],[1,0,\"blacklist:Xbelongings\",\"mammon, affairs, objects, baggage\"]]" ya
 su text "kwon-entry:belongs" ob text "[[0,8,36666,118,\"belong\"],[0,8,36950,119,\"belongs\"],[0,10,5285677,41901,\"v:02306641-v\"],[2,4,3795,\"sla2t:belongs\",\"sla2t\",\"belongs\",\"0xB969\"],[2,1,3795,\"sla2t:belongs\",\"sla2t\",\"belongs\",\"0xB969\"],[2,3,3795,\"sla2t:belongs\",\"sla2t\",\"belongs\",\"0xB969\"]]" ya
 su text "kwon-entry:beloved" ob text "[[0,10,2559078,19410,\"sense-lemma:n:09869006-n:2\"],[0,10,4107182,31684,\"sense-lemma:s:01465246-s:1\"],[1,0,\"blacklist:Xbeloved\",\"dear, endear\"]]" ya
-su text "kwon-entry:below" ob text "[[0,7,21445,79,\"below\"],[0,6,55309045,45791,\"r:00080389-r\"],[1,0,\"blacklist:Xbelow\",\"down, hereby\"]]" ya
+su text "kwon-entry:below" ob text "[[0,7,21992,80,\"below\"],[0,6,55309045,45791,\"r:00080389-r\"],[1,0,\"blacklist:Xbelow\",\"down, hereby\"]]" ya
 su text "kwon-entry:below the belt" ob text "[[0,11,16301136,45520,\"sense-compound-01eb9ec62ad094c88c289f1a\"],[0,11,17172612,48154,\"sense-compound-690f767746484eda791ff38d\"],[0,6,56002244,46373,\"r:00286695-r\"],[0,6,59183557,49035,\"s:00960741-s\"]]" ya
 su text "kwon-entry:belt" ob text "[[0,11,3750160,10622,\"sense-compound-c6067acae6ca0303c6109b89\"],[0,11,10616606,29763,\"sense-compound-b58635656ec6e59855e4bfb6\"],[0,11,10960032,30742,\"sense-compound-bdb90fc1b5f42b658cc670ae\"],[0,11,19783973,56101,\"sense-compound-998f51c2b31b4fdca26ce60c\"],[0,6,12958472,10761,\"n:02831067-n\"],[0,6,32075233,26616,\"n:07424807-n\"],[0,6,36675520,30420,\"n:08526807-n\"],[0,6,37852629,31407,\"n:09475783-n\"],[0,6,68698093,57082,\"v:01368764-v\"],[0,6,69975428,58176,\"v:01707889-v\"],[1,0,\"blacklist:Xbelt\",\"strip, leash\"]]" ya
 su text "kwon-entry:belt along" ob text "[[0,10,5208755,41229,\"sense-lemma:v:02062918-v:1\"]]" ya
@@ -9418,7 +9418,7 @@ su text "kwon-entry:benday" ob text "[[0,11,20160138,57271,\"sense-compound-7509
 su text "kwon-entry:benday process" ob text "[[0,11,7318597,20625,\"sense-compound-4cb4106822ec5f03f138c502\"],[0,6,25168281,20911,\"n:05673469-n\"]]" ya
 su text "kwon-entry:bender" ob text "[[0,11,1657309,4865,\"sense-compound-5f310fde60e15bd42b77de59\"],[0,11,3752979,10630,\"sense-compound-1e1b683a31b77b0fbd0f4275\"],[0,6,5892205,4942,\"n:00512052-n\"],[0,6,12967919,10769,\"n:02833341-n\"],[1,0,\"blacklist:Xbender\",\"pins, orgy\"]]" ya
 su text "kwon-entry:bending" ob text "[[0,6,5493917,4610,\"n:00406027-n\"],[0,6,22669934,18840,\"n:05018461-n\"],[0,6,31668481,26273,\"n:07325609-n\"],[1,0,\"blacklist:Xbending\",\"meandering, bowing, humped, curve\"]]" ya
-su text "kwon-entry:beneath" ob text "[[0,7,18338,66,\"beneath\"],[0,6,55309045,45791,\"r:00080389-r\"],[1,0,\"blacklist:Xbeneath\",\"down, underlie\"]]" ya
+su text "kwon-entry:beneath" ob text "[[0,7,18519,66,\"beneath\"],[0,6,55309045,45791,\"r:00080389-r\"],[1,0,\"blacklist:Xbeneath\",\"down, underlie\"]]" ya
 su text "kwon-entry:benedick" ob text "[[0,10,2560104,19422,\"sense-lemma:n:09869398-n:1\"]]" ya
 su text "kwon-entry:benedict" ob text "[[0,10,2559652,19420,\"n:09869398-n\"],[0,10,2560163,19423,\"sense-lemma:n:09869398-n:2\"],[2,4,4341,\"hne7t:benedict\",\"hne7t\",\"benedict\",\"0xB330\"],[2,1,4341,\"hne7t:benedict\",\"hne7t\",\"benedict\",\"0xB330\"],[2,3,4341,\"hne7t:benedict\",\"hne7t\",\"benedict\",\"0xB330\"]]" ya
 su text "kwon-entry:benedictine" ob text "[[0,11,991604,2960,\"sense-compound-7ef181afbb58ee3b30888996\"],[0,11,11564723,32482,\"sense-compound-16b534e4e7ce9f64b476663d\"],[0,6,3569338,3000,\"a:03058887-a\"],[0,6,39973867,33169,\"n:10132203-n\"]]" ya
@@ -12022,7 +12022,7 @@ su text "kwon-entry:braided" ob text "[[0,11,18355261,51698,\"sense-compound-2c3
 su text "kwon-entry:braids" ob text "[[0,8,46641,150,\"braid\"],[0,8,46919,151,\"braids\"],[2,4,4730,\"hbe7s:braids\",\"hbe7s\",\"braids\",\"0x9388\"],[2,1,4730,\"hbe7s:braids\",\"hbe7s\",\"braids\",\"0x9388\"],[2,3,4730,\"hbe7s:braids\",\"hbe7s\",\"braids\",\"0x9388\"]]" ya
 su text "kwon-entry:brail" ob text "[[0,11,3833760,10863,\"sense-compound-81d9d1210131cf839cf0067b\"],[0,11,19542292,55340,\"sense-compound-31bc433517a920f770e8e819\"],[0,11,19619279,55581,\"sense-compound-0f49d8770216f9114f1c50db\"],[0,6,13252124,11008,\"n:02892573-n\"],[0,6,67804031,56313,\"v:01143839-v\"],[0,6,68086393,56555,\"v:01217491-v\"],[1,0,\"blacklist:Xbrail\",\"\"]]" ya
 su text "kwon-entry:braille" ob text "[[0,10,1895601,14172,\"n:06374199-n\"],[0,10,1896061,14174,\"sense-lemma:n:06374199-n:1\"],[0,10,4816661,37783,\"v:00997761-v\"],[0,10,4816969,37785,\"sense-lemma:v:00997761-v:1\"],[2,4,6460,\"bri7m:braille\",\"bri7m\",\"braille\",\"0x10D1\"],[2,1,6459,\"bri7m:braille\",\"bri7m\",\"braille\",\"0x10D1\"],[2,3,6460,\"bri7m:braille\",\"bri7m\",\"braille\",\"0x10D1\"]]" ya
-su text "kwon-entry:brain" ob text "[[0,10,1660941,12421,\"n:05488747-n\"],[0,10,1661366,12423,\"sense-lemma:n:05488747-n:1\"],[0,10,1702146,12749,\"sense-lemma:n:05619057-n:1\"],[0,10,4950126,38945,\"v:01329702-v\"],[0,10,4950542,38947,\"sense-lemma:v:01329702-v:1\"],[0,11,7256626,20447,\"sense-compound-603a3ffae238c5c261f7cfa1\"],[0,11,9670236,27138,\"sense-compound-588f03dcef4e1c42086d4bc9\"],[0,11,11584370,32539,\"sense-compound-64d8681c37bc9399c0e7006b\"],[0,11,19819101,56212,\"sense-compound-4198ff5dec7cc0089ac5162e\"],[0,6,24950862,20730,\"n:05625839-n\"],[0,6,33246752,27592,\"n:07668194-n\"],[0,6,40042707,33226,\"n:10146463-n\"],[0,6,68829150,57194,\"v:01404330-v\"],[2,4,7840,\"twum:brain\",\"twum\",\"brain\",\"0xA2A\"],[2,3,7839,\"twum:brain\",\"twum\",\"brain\",\"0xA2A\"],[1,0,\"blacklist:Xbrain\",\"mind\"]]" ya
+su text "kwon-entry:brain" ob text "[[0,10,1660941,12421,\"n:05488747-n\"],[0,10,1661366,12423,\"sense-lemma:n:05488747-n:1\"],[0,10,1702146,12749,\"sense-lemma:n:05619057-n:1\"],[0,10,4950126,38945,\"v:01329702-v\"],[0,10,4950542,38947,\"sense-lemma:v:01329702-v:1\"],[0,11,7256626,20447,\"sense-compound-603a3ffae238c5c261f7cfa1\"],[0,11,9670236,27138,\"sense-compound-588f03dcef4e1c42086d4bc9\"],[0,11,11584370,32539,\"sense-compound-64d8681c37bc9399c0e7006b\"],[0,11,19819101,56212,\"sense-compound-4198ff5dec7cc0089ac5162e\"],[0,6,24950862,20730,\"n:05625839-n\"],[0,6,33246752,27592,\"n:07668194-n\"],[0,6,40042707,33226,\"n:10146463-n\"],[0,6,68829150,57194,\"v:01404330-v\"],[2,4,7854,\"twum:brain\",\"twum\",\"brain\",\"0xA2A\"],[2,3,7839,\"twum:brain\",\"twum\",\"brain\",\"0xA2A\"],[1,0,\"blacklist:Xbrain\",\"mind\"]]" ya
 su text "kwon-entry:brain cell" ob text "[[0,11,7091193,20004,\"derived-compound-fd8b0d9260af33fef0f4ddc7\"],[0,6,24391973,20270,\"n:05473520-n\"]]" ya
 su text "kwon-entry:brain coral" ob text "[[0,11,3044870,8685,\"derived-compound-be0fc276c68f2786840ca23f\"],[0,6,10579800,8803,\"n:01919930-n\"]]" ya
 su text "kwon-entry:brain damage" ob text "[[0,11,14673600,40919,\"sense-compound-77bc8e82aada6a5d469a57f2\"],[0,6,50363472,41711,\"n:14108702-n\"]]" ya
@@ -13405,7 +13405,7 @@ su text "kwon-entry:busybodied" ob text "[[0,10,4076663,31432,\"sense-lemma:s:01
 su text "kwon-entry:busybodies" ob text "[[1,0,\"blacklist:Xbusybodies\",\"officious\"]]" ya
 su text "kwon-entry:busybody" ob text "[[0,10,2571383,19505,\"sense-lemma:n:09903259-n:1\"],[1,0,\"blacklist:Xbusybody\",\"officious, quickie\"]]" ya
 su text "kwon-entry:busywork" ob text "[[0,11,1745033,5115,\"sense-compound-e7d7a757a138438fab695fe6\"],[0,6,6196635,5197,\"n:00582658-n\"]]" ya
-su text "kwon-entry:but" ob text "[[0,7,8122,30,\"but\"],[0,7,32458,103,\"chinese-character-link:84c76c2d213c\"],[0,10,3491040,26628,\"sense-lemma:r:00005103-r:1\"],[2,4,51,\"hlan:but\",\"hlan\",\"but\",\"0x6958\"],[2,1,51,\"hlan:but\",\"hlan\",\"but\",\"0x6958\"],[2,1,7400,\"pyuh:but\",\"pyuh\",\"but\",\"0x5027\"],[2,3,51,\"hlan:but\",\"hlan\",\"but\",\"0x6958\"]]" ya
+su text "kwon-entry:but" ob text "[[0,7,8122,30,\"but\"],[0,7,33053,104,\"chinese-character-link:84c76c2d213c\"],[0,10,3491040,26628,\"sense-lemma:r:00005103-r:1\"],[2,4,51,\"hlan:but\",\"hlan\",\"but\",\"0x6958\"],[2,1,51,\"hlan:but\",\"hlan\",\"but\",\"0x6958\"],[2,1,7400,\"pyuh:but\",\"pyuh\",\"but\",\"0x5027\"],[2,3,51,\"hlan:but\",\"hlan\",\"but\",\"0x6958\"]]" ya
 su text "kwon-entry:but_" ob text "[[2,4,7401,\"pyuh:but_\",\"pyuh\",\"but_\",\"0x5027\"],[2,3,7401,\"pyuh:but_\",\"pyuh\",\"but_\",\"0x5027\"]]" ya
 su text "kwon-entry:butacaine" ob text "[[0,11,3886077,11012,\"sense-compound-ecf9aa61c7ea6279acdad991\"],[0,6,13434261,11160,\"n:02930111-n\"]]" ya
 su text "kwon-entry:butacaine sulfate" ob text "[[0,6,13434261,11160,\"n:02930111-n\"]]" ya
@@ -13534,7 +13534,7 @@ su text "kwon-entry:bw defense" ob text "[[0,6,7959646,6647,\"n:00970097-n\"]]" 
 su text "kwon-entry:bwana" ob text "[[1,0,\"blacklist:Xbwana\",\"\"]]" ya
 su text "kwon-entry:bwr" ob text "[[0,6,13138809,10912,\"n:02867462-n\"]]" ya
 su text "kwon-entry:bx" ob text "[[1,0,\"blacklist:Xbx\",\"\"]]" ya
-su text "kwon-entry:by" ob text "[[0,7,19952,73,\"by\"],[0,7,44392,118,\"chinese-character-link:3010c15cfa66\"],[0,6,55810864,46212,\"r:00235417-r\"],[1,0,\"blacklist:Xby\",\"way_case_, instrumental_case_, passing, and\"]]" ya
+su text "kwon-entry:by" ob text "[[0,7,20188,73,\"by\"],[0,7,44987,119,\"chinese-character-link:3010c15cfa66\"],[0,6,55810864,46212,\"r:00235417-r\"],[1,0,\"blacklist:Xby\",\"way_case_, instrumental_case_, passing, and\"]]" ya
 su text "kwon-entry:by all means" ob text "[[0,11,16098598,44890,\"sense-compound-1966c9fa1584c2cb429c83f4\"],[0,6,55250057,45741,\"r:00057454-r\"]]" ya
 su text "kwon-entry:by all odds" ob text "[[0,11,16083253,44844,\"sense-compound-9930dab2626d5bcc273c944b\"],[0,6,55195211,45695,\"r:00037329-r\"]]" ya
 su text "kwon-entry:by and by" ob text "[[0,11,15951328,44482,\"sense-compound-32e8b95c9414d97fe44ac8e3\"],[0,6,54745382,45329,\"n:15277581-n\"]]" ya
@@ -14128,7 +14128,7 @@ su text "kwon-entry:campy" ob text "[[0,10,4430002,34393,\"sense-lemma:s:0240305
 su text "kwon-entry:campylotropous ovule" ob text "[[0,11,12678675,35650,\"sense-compound-27e96a117717d9168ad3785a\"],[0,6,43865841,36387,\"n:11700230-n\"]]" ya
 su text "kwon-entry:camshaft" ob text "[[0,11,3913736,11089,\"sense-compound-488afbe2b4bab6e49ccfe313\"],[0,6,13528016,11238,\"n:02950279-n\"]]" ya
 su text "kwon-entry:camwood" ob text "[[0,6,45531144,37732,\"n:12529614-n\"]]" ya
-su text "kwon-entry:can" ob text "[[0,7,6696,25,\"can\"],[0,7,31728,102,\"chinese-character-link:2655b3c0b4a4\"],[0,8,53057,171,\"canning\"],[0,10,1443274,10725,\"sense-lemma:n:04453410-n:2\"],[0,10,1444016,10733,\"sense-lemma:n:04453655-n:1\"],[0,10,1683258,12592,\"sense-lemma:n:05566889-n:10\"],[0,10,4568814,35586,\"sense-lemma:v:00214220-v:1\"],[1,0,\"blacklist:Xcan\",\"could, box, tin, know\"]]" ya
+su text "kwon-entry:can" ob text "[[0,7,6696,25,\"can\"],[0,7,32323,103,\"chinese-character-link:2655b3c0b4a4\"],[0,8,53057,171,\"canning\"],[0,10,1443274,10725,\"sense-lemma:n:04453410-n:2\"],[0,10,1444016,10733,\"sense-lemma:n:04453655-n:1\"],[0,10,1683258,12592,\"sense-lemma:n:05566889-n:10\"],[0,10,4568814,35586,\"sense-lemma:v:00214220-v:1\"],[1,0,\"blacklist:Xcan\",\"could, box, tin, know\"]]" ya
 su text "kwon-entry:can do" ob text "[[0,11,17067028,47839,\"sense-compound-08fbdb46ca5c60cf50d3d9e0\"],[0,6,58806362,48719,\"s:00812184-s\"]]" ya
 su text "kwon-entry:can of worms" ob text "[[0,11,7347696,20706,\"sense-compound-a02a8f96ec2021524b4600ce\"],[0,6,25266408,20992,\"n:05695637-n\"]]" ya
 su text "kwon-entry:can opener" ob text "[[0,10,1089563,8055,\"sense-lemma:n:02955021-n:1\"]]" ya
@@ -26425,6 +26425,7 @@ su text "kwon-entry:discourse-context" ob text "[[2,1,737,\"hren:discourse-conte
 su text "kwon-entry:discourse_context" ob text "[[2,4,737,\"hren:discourse_context\",\"hren\",\"discourse_context\",\"0x6B70\"],[2,3,737,\"hren:discourse_context\",\"hren\",\"discourse_context\",\"0x6B70\"]]" ya
 su text "kwon-entry:discourse_context_" ob text "[[2,4,7580,\"xa:discourse_context_\",\"xa\",\"discourse_context_\",\"0x275E\"],[2,3,7580,\"xa:discourse_context_\",\"xa\",\"discourse_context_\",\"0x275E\"]]" ya
 su text "kwon-entry:discourse_marker" ob text "[[1,0,\"blacklist:Xdiscourse_marker\",\"\"]]" ya
+su text "kwon-entry:discourse_source_case_" ob text "[[2,4,7853,\"fyeh:discourse_source_case_\",\"fyeh\",\"discourse_source_case_\",\"0x5867\"]]" ya
 su text "kwon-entry:discourteous" ob text "[[0,11,16960766,47521,\"sense-compound-f2c2d9ee5c7f52590fdb0441\"],[0,6,58417791,48393,\"s:00645174-s\"],[1,0,\"blacklist:Xdiscourteous\",\"rude\"]]" ya
 su text "kwon-entry:discourteously" ob text "[[0,10,3594389,27464,\"sense-lemma:r:00220161-r:1\"]]" ya
 su text "kwon-entry:discourtesy" ob text "[[0,11,2584688,7434,\"sense-compound-1019f867183aa1fa6418256a\"],[0,11,6463951,18257,\"sense-compound-45dbab1973fc09eceb06dc96\"],[0,11,8544266,23952,\"sense-compound-47e4040f7070a7f7c0c4f411\"],[0,6,9039141,7538,\"n:01226520-n\"],[0,6,22257552,18496,\"n:04921469-n\"],[0,6,29252612,24267,\"n:06727915-n\"]]" ya
@@ -28472,7 +28473,7 @@ su text "kwon-entry:durbar" ob text "[[0,11,4331623,12261,\"sense-compound-6a59d
 su text "kwon-entry:duress" ob text "[[0,11,6797041,19202,\"sense-compound-b87f7e8d641578dae9be252f\"],[0,6,23396697,19446,\"n:05202816-n\"],[1,0,\"blacklist:Xduress\",\"compulsion, threatening\"]]" ya
 su text "kwon-entry:durham" ob text "[[0,11,3391294,9630,\"sense-compound-397a152c80c21152a7c108a7\"],[0,6,11744146,9758,\"n:02409723-n\"],[1,0,\"blacklist:Xdurham\",\"\"]]" ya
 su text "kwon-entry:durian" ob text "[[1,0,\"blacklist:Xdurian\",\"\"]]" ya
-su text "kwon-entry:during" ob text "[[0,7,18816,68,\"during\"],[0,7,27381,96,\"chinese-character-link:8cc679a57cf7\"],[1,0,\"blacklist:Xduring\",\"medium, moment, between, meantime, season\"]]" ya
+su text "kwon-entry:during" ob text "[[0,7,19052,68,\"during\"],[0,7,27976,97,\"chinese-character-link:8cc679a57cf7\"],[1,0,\"blacklist:Xduring\",\"medium, moment, between, meantime, season\"]]" ya
 su text "kwon-entry:durmast" ob text "[[0,11,13086302,36658,\"sense-compound-fa55437c71a31531f767090f\"],[0,6,45122044,37403,\"n:12296994-n\"]]" ya
 su text "kwon-entry:durn" ob text "[[1,0,\"blacklist:Xdurn\",\"\"]]" ya
 su text "kwon-entry:durst" ob text "[[1,0,\"blacklist:Xdurst\",\"brave\"]]" ya
@@ -31727,16 +31728,16 @@ su text "kwon-entry:evermore" ob text "[[0,11,16337078,45631,\"sense-compound-bf
 su text "kwon-entry:eversion" ob text "[[0,11,1458670,4302,\"sense-compound-00ff0cc5de2ef19eea4d9051\"],[0,11,6663204,18827,\"sense-compound-b32a6c0555c680f3adeb9658\"],[0,6,5210671,4372,\"n:00336479-n\"],[0,6,22945250,19069,\"n:05087823-n\"]]" ya
 su text "kwon-entry:evert" ob text "[[0,11,20473406,58245,\"sense-compound-8676fde93064e944f5919a88\"],[0,6,71424114,59415,\"v:02093899-v\"],[1,0,\"blacklist:Xevert\",\"flipping, disembowel\"]]" ya
 su text "kwon-entry:everting" ob text "[[0,6,5210671,4372,\"n:00336479-n\"]]" ya
-su text "kwon-entry:every" ob text "[[0,7,14628,52,\"every\"],[1,0,\"blacklist:Xevery\",\"denominator, all\"]]" ya
+su text "kwon-entry:every" ob text "[[0,7,14660,52,\"every\"],[1,0,\"blacklist:Xevery\",\"denominator, all\"]]" ya
 su text "kwon-entry:every bit" ob text "[[0,10,3500869,26705,\"sense-lemma:r:00022585-r:3\"]]" ya
 su text "kwon-entry:every quarter" ob text "[[0,10,3660674,27975,\"sense-lemma:r:00438741-r:1\"]]" ya
 su text "kwon-entry:every year" ob text "[[0,10,3538385,27025,\"sense-lemma:r:00082087-r:3\"]]" ya
-su text "kwon-entry:everybody" ob text "[[0,7,23448,86,\"everybody\"],[1,0,\"blacklist:Xeverybody\",\"all, denominator, anyone\"]]" ya
+su text "kwon-entry:everybody" ob text "[[0,7,24043,87,\"everybody\"],[1,0,\"blacklist:Xeverybody\",\"all, denominator, anyone\"]]" ya
 su text "kwon-entry:everyday" ob text "[[0,10,4167950,32176,\"s:01678797-s\"],[0,10,4168334,32178,\"sense-lemma:s:01678797-s:1\"],[0,11,17181280,48181,\"sense-compound-b2477bf07bea2a996918990c\"],[0,6,59215265,49062,\"s:00974126-s\"],[2,4,1533,\"jrin:everyday\",\"jrin\",\"everyday\",\"0x68D5\"],[2,1,1533,\"jrin:everyday\",\"jrin\",\"everyday\",\"0x68D5\"],[2,3,1533,\"jrin:everyday\",\"jrin\",\"everyday\",\"0x68D5\"]]" ya
 su text "kwon-entry:everyman" ob text "[[0,11,11504693,32311,\"sense-compound-ada44db0cfce1fa732ed6a69\"],[0,6,39763669,32997,\"n:10087600-n\"]]" ya
-su text "kwon-entry:everyone" ob text "[[0,7,23141,85,\"everyone\"],[1,0,\"blacklist:Xeveryone\",\"all, anyone\"]]" ya
+su text "kwon-entry:everyone" ob text "[[0,7,23736,86,\"everyone\"],[1,0,\"blacklist:Xeveryone\",\"all, anyone\"]]" ya
 su text "kwon-entry:everyplace" ob text "[[0,10,3503265,26725,\"sense-lemma:r:00026137-r:2\"]]" ya
-su text "kwon-entry:everything" ob text "[[0,7,24648,90,\"everything\"],[1,0,\"blacklist:Xeverything\",\"all\"]]" ya
+su text "kwon-entry:everything" ob text "[[0,7,25243,91,\"everything\"],[1,0,\"blacklist:Xeverything\",\"all\"]]" ya
 su text "kwon-entry:everywhere" ob text "[[0,10,3502582,26722,\"r:00026137-r\"],[0,10,3503326,26726,\"sense-lemma:r:00026137-r:3\"],[2,4,636,\"hrac:everywhere\",\"hrac\",\"everywhere\",\"0xE970\"],[2,1,636,\"hrac:everywhere\",\"hrac\",\"everywhere\",\"0xE970\"],[2,3,636,\"hrac:everywhere\",\"hrac\",\"everywhere\",\"0xE970\"]]" ya
 su text "kwon-entry:evict" ob text "[[0,11,19884023,56412,\"sense-compound-0fea5f802bb613aba5914880\"],[0,11,19884380,56413,\"sense-compound-731acdcf8a9cbf57d76f8307\"],[0,6,69066805,57398,\"v:01470687-v\"],[0,6,69067970,57399,\"v:01470956-v\"],[1,0,\"blacklist:Xevict\",\"oust, expulsion, copy\"]]" ya
 su text "kwon-entry:eviction" ob text "[[0,6,8919858,7439,\"n:01196821-n\"],[0,6,8923490,7442,\"n:01197394-n\"]]" ya
@@ -31841,7 +31842,7 @@ su text "kwon-entry:examined" ob text "[[1,0,\"blacklist:Xexamined\",\"probe, te
 su text "kwon-entry:examiner" ob text "[[0,11,11505330,32313,\"sense-compound-a3f733314b17ce2d6034f77a\"],[0,11,11505666,32314,\"sense-compound-ca313e1dddc58478a0f4cd99\"],[0,6,39766062,32999,\"n:10087775-n\"],[0,6,39767229,33000,\"n:10088041-n\"],[1,0,\"blacklist:Xexaminer\",\"examines\"]]" ya
 su text "kwon-entry:examines" ob text "[[0,8,141010,444,\"examine\"],[0,8,141300,445,\"examines\"],[0,10,4688284,36623,\"v:00646245-v\"],[2,4,4791,\"hzi7n:examines\",\"hzi7n\",\"examines\",\"0x70A0\"],[2,1,4791,\"hzi7n:examines\",\"hzi7n\",\"examines\",\"0x70A0\"],[2,3,4791,\"hzi7n:examines\",\"hzi7n\",\"examines\",\"0x70A0\"]]" ya
 su text "kwon-entry:examining" ob text "[[1,0,\"blacklist:Xexamining\",\"scouting, tested, verification, examines\"]]" ya
-su text "kwon-entry:example" ob text "[[0,7,10239,38,\"example\"],[0,7,47000,122,\"chinese-character-link:47a502dfc58c\"],[0,6,29081027,24125,\"n:06685497-n\"],[2,4,422,\"tlam:example\",\"tlam\",\"example\",\"0x096A\"],[2,1,422,\"tlam:example\",\"tlam\",\"example\",\"0x096A\"],[2,3,422,\"tlam:example\",\"tlam\",\"example\",\"0x096A\"]]" ya
+su text "kwon-entry:example" ob text "[[0,7,10239,38,\"example\"],[0,7,47595,123,\"chinese-character-link:47a502dfc58c\"],[0,6,29081027,24125,\"n:06685497-n\"],[2,4,422,\"tlam:example\",\"tlam\",\"example\",\"0x096A\"],[2,1,422,\"tlam:example\",\"tlam\",\"example\",\"0x096A\"],[2,3,422,\"tlam:example\",\"tlam\",\"example\",\"0x096A\"]]" ya
 su text "kwon-entry:example_" ob text "[[2,4,7839,\"fluh:example_\",\"fluh\",\"example_\",\"0x5367\"]]" ya
 su text "kwon-entry:examples" ob text "[[1,0,\"blacklist:Xexamples\",\"example, translation, befit\"]]" ya
 su text "kwon-entry:exams" ob text "[[1,0,\"blacklist:Xexams\",\"temptation, examines\"]]" ya
@@ -33997,6 +33998,7 @@ su text "kwon-entry:file name" ob text "[[0,10,1887036,14108,\"sense-lemma:n:063
 su text "kwon-entry:file out" ob text "[[0,11,20315755,57754,\"sense-compound-db09135867503f2c4dc5de40\"],[0,6,70779917,58863,\"v:01924587-v\"]]" ya
 su text "kwon-entry:file transfer protocol" ob text "[[0,11,8484500,23786,\"sense-compound-6182c8c6c5b20d0219599617\"],[0,6,29047980,24098,\"n:06678115-n\"]]" ya
 su text "kwon-entry:filename" ob text "[[0,10,1886332,14104,\"n:06346543-n\"],[0,10,1887096,14109,\"sense-lemma:n:06346543-n:4\"],[2,4,3884,\"vlam:filename\",\"vlam\",\"filename\",\"0x0976\"],[2,1,3884,\"vlam:filename\",\"vlam\",\"filename\",\"0x0976\"],[2,3,3884,\"vlam:filename\",\"vlam\",\"filename\",\"0x0976\"]]" ya
+su text "kwon-entry:filename_" ob text "[[2,4,7855,\"fweh:filename_\",\"fweh\",\"filename_\",\"0x5967\"]]" ya
 su text "kwon-entry:filer" ob text "[[0,6,39849391,33068,\"n:10107343-n\"]]" ya
 su text "kwon-entry:files" ob text "[[1,0,\"blacklist:Xfiles\",\"tranche, file\"]]" ya
 su text "kwon-entry:filet" ob text "[[0,10,2213963,16709,\"sense-lemma:n:07670946-n:1\"],[0,10,4914819,38656,\"sense-lemma:v:01251858-v:1\"],[0,11,4441284,12564,\"sense-compound-10fd145c5ea36c566ba7c73d\"],[0,11,9682886,27175,\"sense-compound-39352ed5d7f8985cd5660318\"],[0,11,20090017,57054,\"sense-compound-8f3f650e3db175d18dd2a98d\"],[0,6,15338216,12741,\"n:03342672-n\"],[0,6,33290203,27629,\"n:07675810-n\"],[0,6,69874749,58090,\"v:01682852-v\"],[1,0,\"blacklist:Xfilet\",\"fillet\"]]" ya
@@ -35431,7 +35433,7 @@ su text "kwon-entry:footy" ob text "[[1,0,\"blacklist:Xfooty\",\"football, judge
 su text "kwon-entry:fop" ob text "[[0,6,39429536,32720,\"n:10010564-n\"],[1,0,\"blacklist:Xfop\",\"coxcomb\"]]" ya
 su text "kwon-entry:foppish" ob text "[[0,6,58913163,48809,\"s:00853318-s\"]]" ya
 su text "kwon-entry:foppishness" ob text "[[0,6,22240758,18482,\"n:04918025-n\"]]" ya
-su text "kwon-entry:for" ob text "[[0,7,19728,72,\"for\"],[0,7,28112,97,\"chinese-character-link:a56722710e0a\"],[1,0,\"blacklist:Xfor\",\"benefactive_case_, five, furrow, because, pro\"]]" ya
+su text "kwon-entry:for" ob text "[[0,7,19964,72,\"for\"],[0,7,28707,98,\"chinese-character-link:a56722710e0a\"],[1,0,\"blacklist:Xfor\",\"benefactive_case_, five, furrow, because, pro\"]]" ya
 su text "kwon-entry:for 24 hours" ob text "[[0,6,55571325,46011,\"r:00153617-r\"]]" ya
 su text "kwon-entry:for a bargain price" ob text "[[0,6,55586806,46024,\"r:00159774-r\"]]" ya
 su text "kwon-entry:for a song" ob text "[[0,6,55586806,46024,\"r:00159774-r\"]]" ya
@@ -36456,7 +36458,7 @@ su text "kwon-entry:froghopper" ob text "[[0,11,3269801,9296,\"sense-compound-1d
 su text "kwon-entry:frogmarch" ob text "[[0,11,19867251,56361,\"sense-compound-838e658f224ba0830d38f8b9\"],[0,6,69004905,57345,\"v:01453962-v\"],[0,6,71405570,59399,\"v:02089014-v\"]]" ya
 su text "kwon-entry:frolic" ob text "[[0,10,693206,5027,\"sense-lemma:n:00512828-n:2\"],[0,10,5142171,40637,\"sense-lemma:v:01887709-v:4\"],[1,0,\"blacklist:Xfrolic\",\"jest, romp, bonhomie, lark\"]]" ya
 su text "kwon-entry:frolicsomeness" ob text "[[0,6,21265884,17671,\"n:04657192-n\"]]" ya
-su text "kwon-entry:from" ob text "[[0,7,15805,56,\"from\"],[0,7,30268,100,\"chinese-character-link:f6feb7c6e52a\"],[1,0,\"blacklist:Xfrom\",\"source_case_, ablative_case_\"]]" ya
+su text "kwon-entry:from" ob text "[[0,7,15837,56,\"from\"],[0,7,30863,101,\"chinese-character-link:f6feb7c6e52a\"],[1,0,\"blacklist:Xfrom\",\"source_case_, ablative_case_\"]]" ya
 su text "kwon-entry:from head to toe" ob text "[[0,10,3610254,27585,\"sense-lemma:r:00253175-r:2\"]]" ya
 su text "kwon-entry:from nowhere" ob text "[[0,11,16203887,45216,\"sense-compound-eda60eeeb873d9c189ffbd05\"],[0,6,55639498,46068,\"r:00172975-r\"]]" ya
 su text "kwon-entry:from start to finish" ob text "[[0,11,16184637,45157,\"sense-compound-11f8be4e2a20d51a6ca17fdd\"],[0,6,55568922,46009,\"r:00153344-r\"]]" ya
@@ -37674,7 +37676,7 @@ su text "kwon-entry:genital wart" ob text "[[0,6,21460915,17833,\"n:04704145-n\"
 su text "kwon-entry:genitalia" ob text "[[0,10,1665306,12451,\"sense-lemma:n:05521732-n:3\"],[1,0,\"blacklist:Xgenitalia\",\"genitals\"]]" ya
 su text "kwon-entry:genitals" ob text "[[0,10,1664829,12447,\"n:05521732-n\"],[0,10,1665366,12452,\"sense-lemma:n:05521732-n:4\"],[0,10,3991522,30716,\"s:01085280-s\"],[2,4,3677,\"hsi2t:genitals\",\"hsi2t\",\"genitals\",\"0xB848\"],[2,1,3677,\"hsi2t:genitals\",\"hsi2t\",\"genitals\",\"0xB848\"],[2,3,3677,\"hsi2t:genitals\",\"hsi2t\",\"genitals\",\"0xB848\"]]" ya
 su text "kwon-entry:genitival" ob text "[[1,0,\"blacklist:Xgenitival\",\"\"]]" ya
-su text "kwon-entry:genitive" ob text "[[0,7,9466,35,\"genitive\"],[0,7,45853,120,\"chinese-character-link:1290bcd203be\"],[0,10,1871794,13998,\"sense-lemma:n:06322842-n:1\"],[1,0,\"blacklist:Xgenitive\",\"reflexive, genitive_case, genitals\"]]" ya
+su text "kwon-entry:genitive" ob text "[[0,7,9466,35,\"genitive\"],[0,7,46448,121,\"chinese-character-link:1290bcd203be\"],[0,10,1871794,13998,\"sense-lemma:n:06322842-n:1\"],[1,0,\"blacklist:Xgenitive\",\"reflexive, genitive_case, genitals\"]]" ya
 su text "kwon-entry:genitive case" ob text "[[0,10,1871437,13996,\"n:06322842-n\"],[0,10,1871853,13999,\"sense-lemma:n:06322842-n:2\"]]" ya
 su text "kwon-entry:genitive-case" ob text "[[2,1,12,\"hnik:genitive-case\",\"hnik\",\"genitive-case\",\"0x2830\"],[2,1,7361,\"ti:genitive-case\",\"ti\",\"genitive-case\",\"0x215E\"]]" ya
 su text "kwon-entry:genitive_case" ob text "[[2,4,12,\"hnik:genitive_case\",\"hnik\",\"genitive_case\",\"0x2830\"],[2,3,12,\"hnik:genitive_case\",\"hnik\",\"genitive_case\",\"0x2830\"]]" ya
@@ -44469,7 +44471,7 @@ su text "kwon-entry:hysterocatalepsy" ob text "[[0,11,15015087,41849,\"sense-com
 su text "kwon-entry:hysterosalpingogram" ob text "[[0,11,4744930,13424,\"sense-compound-42957056363b5c62bd4a3051\"],[0,6,16377378,13609,\"n:03561176-n\"]]" ya
 su text "kwon-entry:hysteroscopy" ob text "[[0,11,1832987,5366,\"sense-compound-2a91a3fedf5de8e4e22671d5\"],[0,6,6505314,5452,\"n:00644153-n\"]]" ya
 su text "kwon-entry:hz" ob text "[[0,10,3469520,26478,\"sense-lemma:n:15304090-n:6\"]]" ya
-su text "kwon-entry:i" ob text "[[0,7,203,4,\"i\"],[0,7,36517,108,\"chinese-character-link:f568e913e188\"],[0,10,3032926,23153,\"sense-lemma:n:13764713-n:3\"],[0,10,3246810,24837,\"sense-lemma:n:14665575-n:2\"],[0,10,4317510,33433,\"sense-lemma:s:02193977-s:3\"],[1,0,\"blacklist:Xi\",\"me, nominative_case\"]]" ya
+su text "kwon-entry:i" ob text "[[0,7,203,4,\"i\"],[0,7,37112,109,\"chinese-character-link:f568e913e188\"],[0,10,3032926,23153,\"sense-lemma:n:13764713-n:3\"],[0,10,3246810,24837,\"sense-lemma:n:14665575-n:2\"],[0,10,4317510,33433,\"sense-lemma:s:02193977-s:3\"],[1,0,\"blacklist:Xi\",\"me, nominative_case\"]]" ya
 su text "kwon-entry:i beam" ob text "[[0,11,4745276,13425,\"sense-compound-4554fb5ca0230ebde74a7da9\"],[0,6,16378652,13610,\"n:03561353-n\"]]" ya
 su text "kwon-entry:i'd" ob text "[[1,0,\"blacklist:Xi'd\",\"callsign, identity, _ide\"]]" ya
 su text "kwon-entry:i'll" ob text "[[1,0,\"blacklist:Xi'll\",\"sick, ills, misinform\"]]" ya
@@ -45320,7 +45322,7 @@ su text "kwon-entry:imputable" ob text "[[0,6,57103103,47294,\"s:00173133-s\"]]"
 su text "kwon-entry:imputation" ob text "[[0,11,7408915,20875,\"sense-compound-ef2879026eefd28e2ba8c887\"],[0,11,9134349,25597,\"sense-compound-c40eae8bb55da587ceecee94\"],[0,6,25471829,21162,\"n:05743423-n\"],[0,6,31324544,25987,\"n:07251698-n\"],[1,0,\"blacklist:Ximputation\",\"return\"]]" ya
 su text "kwon-entry:impute" ob text "[[0,10,4715053,36860,\"sense-lemma:v:00728262-v:4\"],[1,0,\"blacklist:Ximpute\",\"accuse, write\"]]" ya
 su text "kwon-entry:imu" ob text "[[1,0,\"blacklist:Ximu\",\"undertow\"]]" ya
-su text "kwon-entry:in" ob text "[[0,7,17167,61,\"in\"],[0,10,3011206,22979,\"sense-lemma:n:13671409-n:1\"],[0,6,52528213,43493,\"n:14665401-n\"],[1,0,\"blacklist:Xin\",\"interior_context_, inessive_case_, between\"]]" ya
+su text "kwon-entry:in" ob text "[[0,7,17199,61,\"in\"],[0,10,3011206,22979,\"sense-lemma:n:13671409-n:1\"],[0,6,52528213,43493,\"n:14665401-n\"],[1,0,\"blacklist:Xin\",\"interior_context_, inessive_case_, between\"]]" ya
 su text "kwon-entry:in a bad way" ob text "[[0,6,63140743,52356,\"s:02466610-s\"]]" ya
 su text "kwon-entry:in a flash" ob text "[[0,10,3508933,26773,\"sense-lemma:r:00033808-r:1\"]]" ya
 su text "kwon-entry:in a higher place" ob text "[[0,6,55310259,45792,\"r:00080519-r\"]]" ya
@@ -46590,7 +46592,7 @@ su text "kwon-entry:insertional mutagenesis" ob text "[[0,11,9371493,26274,\"sen
 su text "kwon-entry:insessorial" ob text "[[1,0,\"blacklist:Xinsessorial\",\"\"]]" ya
 su text "kwon-entry:inset" ob text "[[0,11,4767201,13486,\"sense-compound-bdf173ebceb53dcc757272f0\"],[0,6,15978670,13277,\"n:03476313-n\"],[0,6,16451138,13670,\"n:03578433-n\"],[0,6,16452309,13671,\"n:03578615-n\"],[1,0,\"blacklist:Xinset\",\"abscission, enter, pone, locket, intercalate\"]]" ya
 su text "kwon-entry:inshore" ob text "[[0,11,16829109,47127,\"sense-compound-842b78cb0ebaffa8d0762936\"],[0,6,57943192,47997,\"s:00465341-s\"]]" ya
-su text "kwon-entry:inside" ob text "[[0,7,20426,75,\"inside\"],[0,10,3554830,27158,\"sense-lemma:r:00111276-r:2\"],[1,0,\"blacklist:Xinside\",\"inner, deep, bowel, name\"]]" ya
+su text "kwon-entry:inside" ob text "[[0,7,20662,75,\"inside\"],[0,10,3554830,27158,\"sense-lemma:r:00111276-r:2\"],[1,0,\"blacklist:Xinside\",\"inner, deep, bowel, name\"]]" ya
 su text "kwon-entry:inside caliper" ob text "[[0,11,4767537,13487,\"sense-compound-d591482b99d37b381848022a\"],[0,6,16453464,13672,\"n:03578725-n\"]]" ya
 su text "kwon-entry:inside clinch" ob text "[[0,11,4767904,13488,\"sense-compound-ac3d3f3a4c9bb22c8ad65de1\"],[0,6,16454763,13673,\"n:03578890-n\"]]" ya
 su text "kwon-entry:inside information" ob text "[[0,6,28928441,24000,\"n:06648469-n\"]]" ya
@@ -47199,7 +47201,7 @@ su text "kwon-entry:intimidate" ob text "[[0,11,20190200,57365,\"sense-compound-
 su text "kwon-entry:intimidated" ob text "[[0,11,16665189,46638,\"sense-compound-989e04424685172b47617226\"],[0,6,57354075,47504,\"s:00253599-s\"]]" ya
 su text "kwon-entry:intimidating" ob text "[[1,0,\"blacklist:Xintimidating\",\"threatening, madam\"]]" ya
 su text "kwon-entry:intimidation" ob text "[[0,11,9505982,26660,\"sense-compound-ae2237387135ffa3dca35e4c\"],[0,11,9528967,26727,\"sense-compound-6f3951ea092cfb3242a19962\"],[0,6,9030827,7531,\"n:01224966-n\"],[0,6,31411067,26059,\"n:07268725-n\"],[0,6,32611123,27063,\"n:07538999-n\"],[0,6,32692003,27131,\"n:07558269-n\"],[1,0,\"blacklist:Xintimidation\",\"threatening, deterrence\"]]" ya
-su text "kwon-entry:into" ob text "[[0,7,17395,62,\"into\"],[0,7,47468,123,\"chinese-character-link:3320b923eb99\"],[1,0,\"blacklist:Xinto\",\"interior_context_, destination_case_, inessive_case_, between, one\"]]" ya
+su text "kwon-entry:into" ob text "[[0,7,17486,62,\"into\"],[0,7,48063,124,\"chinese-character-link:3320b923eb99\"],[1,0,\"blacklist:Xinto\",\"interior_context_, destination_case_, inessive_case_, between, one\"]]" ya
 su text "kwon-entry:into the wind" ob text "[[0,6,55365934,45839,\"r:00095443-r\"]]" ya
 su text "kwon-entry:intolerable" ob text "[[0,10,275232,1920,\"a:02444489-a\"],[0,10,275763,1922,\"sense-lemma:a:02444489-a:1\"],[2,4,3919,\"tra7n:intolerable\",\"tra7n\",\"intolerable\",\"0x71CA\"],[2,1,3919,\"tra7n:intolerable\",\"tra7n\",\"intolerable\",\"0x71CA\"],[2,3,3919,\"tra7n:intolerable\",\"tra7n\",\"intolerable\",\"0x71CA\"]]" ya
 su text "kwon-entry:intolerance" ob text "[[0,11,7934474,22283,\"sense-compound-973512c27adead5b2930c615\"],[0,6,27202664,22580,\"n:06214889-n\"]]" ya
@@ -50172,7 +50174,7 @@ su text "kwon-entry:laparocele" ob text "[[0,11,14887466,41496,\"sense-compound-
 su text "kwon-entry:laparoscope" ob text "[[0,11,4847667,13713,\"sense-compound-de9198e5b3b4c323496ed843\"],[0,6,16727771,13901,\"n:03647458-n\"]]" ya
 su text "kwon-entry:laparoscopic cholecystectomy" ob text "[[0,6,6623714,5549,\"n:00670505-n\"]]" ya
 su text "kwon-entry:laparoscopy" ob text "[[0,11,1888287,5512,\"sense-compound-329b3c97bf953f1a8234276b\"],[0,6,6684355,5598,\"n:00684265-n\"]]" ya
-su text "kwon-entry:laparotomy" ob text "[[0,11,1887958,5511,\"sense-compound-3f7698bf6611c34c1fd5a755\"],[0,6,6683164,5597,\"n:00684109-n\"]]" ya
+su text "kwon-entry:laparotomy" ob text "[[0,10,5437249,43209,\"n:00684109-n\"],[0,10,5437697,43211,\"sense-lemma:n:00684109-n:1\"],[0,11,1887958,5511,\"sense-compound-3f7698bf6611c34c1fd5a755\"],[0,6,6683164,5597,\"n:00684109-n\"],[0,5,22966,40,\"laparotomy\"]]" ya
 su text "kwon-entry:lapboard" ob text "[[0,11,4848096,13714,\"sense-compound-dcad21e62acb1b1720f6ee84\"],[0,6,16728961,13902,\"n:03647655-n\"]]" ya
 su text "kwon-entry:lapdog" ob text "[[0,6,10899248,9066,\"n:02087924-n\"],[1,0,\"blacklist:Xlapdog\",\"\"]]" ya
 su text "kwon-entry:lapel" ob text "[[1,0,\"blacklist:Xlapel\",\"badge, backhand\"]]" ya
@@ -51726,6 +51728,10 @@ su text "kwon-entry:limey" ob text "[[1,0,\"blacklist:Xlimey\",\"englishwoman, s
 su text "kwon-entry:limicoline" ob text "[[1,0,\"blacklist:Xlimicoline\",\"\"]]" ya
 su text "kwon-entry:limit" ob text "[[0,11,14267189,39779,\"sense-compound-81751eee3b78adbf7691edf0\"],[0,11,14267542,39780,\"sense-compound-33dff3ecf85c85163503388e\"],[0,11,15969743,44534,\"sense-compound-80a88ed6ba4c80318d3a5a4b\"],[0,6,23118481,19214,\"n:05131322-n\"],[0,6,48977574,40559,\"n:13780436-n\"],[0,6,48978724,40560,\"n:13780696-n\"],[0,6,54808576,45382,\"n:15293814-n\"],[0,6,64337322,53372,\"v:00234091-v\"],[0,6,64344430,53378,\"v:00236085-v\"],[0,6,67042179,55665,\"v:00949109-v\"],[1,0,\"blacklist:Xlimit\",\"abridge, threshold, boundary, delimitation\"]]" ya
 su text "kwon-entry:limit point" ob text "[[0,6,48978724,40560,\"n:13780696-n\"]]" ya
+su text "kwon-entry:limit_context_" ob text "[[2,4,7840,\"dzeh:limit_context_\",\"dzeh\",\"limit_context_\",\"0x5A9F\"]]" ya
+su text "kwon-entry:limit_destination_case_" ob text "[[2,4,7843,\"fyuh:limit_destination_case_\",\"fyuh\",\"limit_destination_case_\",\"0x5067\"]]" ya
+su text "kwon-entry:limit_source_case_" ob text "[[2,4,7841,\"kwuh:limit_source_case_\",\"kwuh\",\"limit_source_case_\",\"0x5117\"]]" ya
+su text "kwon-entry:limit_way_case_" ob text "[[2,4,7842,\"pwuh:limit_way_case_\",\"pwuh\",\"limit_way_case_\",\"0x5127\"]]" ya
 su text "kwon-entry:limitation" ob text "[[0,11,2057966,5976,\"sense-compound-c2d88825d211cd929e02f69f\"],[0,11,6756744,19093,\"sense-compound-30dd0290f9a17ced8b0d072c\"],[0,11,7554800,21277,\"sense-compound-6315aaf87057cb45d9bb6538\"],[0,11,15916749,44382,\"sense-compound-192f7b9e5c6930343c921d6d\"],[0,6,7253403,6067,\"n:00809843-n\"],[0,6,23263604,19336,\"n:05169982-n\"],[0,6,25964210,21568,\"n:05854882-n\"],[0,6,48977574,40559,\"n:13780436-n\"],[0,6,54625030,45229,\"n:15249089-n\"],[1,0,\"blacklist:Xlimitation\",\"boundary\"]]" ya
 su text "kwon-entry:limited" ob text "[[0,10,4238625,32797,\"sense-lemma:s:01920023-s:1\"],[0,11,17206923,48259,\"sense-compound-95bfa7b617df5bc02eeaabb5\"],[0,11,17287832,48504,\"sense-compound-ac2a10c0e49e2201a23777a0\"],[0,11,17586487,49401,\"sense-compound-81a3616a78e6bee3735e7fe3\"],[0,6,15193166,12621,\"n:03311330-n\"],[0,6,59311463,49143,\"s:01010847-s\"],[0,6,59604980,49389,\"s:01107537-s\"],[0,6,60688897,50301,\"s:01536705-s\"],[0,6,61847187,51272,\"s:02009566-s\"],[1,0,\"blacklist:Xlimited\",\"narrow, bounded\"]]" ya
 su text "kwon-entry:limited audit" ob text "[[0,11,13893165,38751,\"sense-compound-7ee5c1773d3657cbed8872df\"],[0,6,47704273,39511,\"n:13432558-n\"]]" ya
@@ -54399,7 +54405,7 @@ su text "kwon-entry:manuscript" ob text "[[0,10,1906697,14260,\"n:06418622-n\"],
 su text "kwon-entry:manx" ob text "[[0,11,1012996,3024,\"sense-compound-372d8ce341aa3b067bf6ad51\"],[0,11,3186971,9070,\"sense-compound-2162197d3b7da1e531a322fb\"],[0,11,8821485,24717,\"sense-compound-e4ddfb3bda68de380a402bdd\"],[0,6,3647224,3065,\"a:03095976-a\"],[0,6,11057223,9195,\"n:02127136-n\"],[0,6,30186818,25042,\"n:06973961-n\"],[1,0,\"blacklist:Xmanx\",\"\"]]" ya
 su text "kwon-entry:manx cat" ob text "[[0,6,11057223,9195,\"n:02127136-n\"]]" ya
 su text "kwon-entry:manx language" ob text "[[0,6,30186818,25042,\"n:06973961-n\"]]" ya
-su text "kwon-entry:many" ob text "[[0,7,13368,48,\"many\"],[0,7,30988,101,\"chinese-character-link:12758caeee70\"],[1,0,\"blacklist:Xmany\",\"multal_number, majority, several\"]]" ya
+su text "kwon-entry:many" ob text "[[0,7,13400,48,\"many\"],[0,7,31583,102,\"chinese-character-link:12758caeee70\"],[1,0,\"blacklist:Xmany\",\"multal_number, majority, several\"]]" ya
 su text "kwon-entry:many chambered" ob text "[[0,11,18285793,51487,\"sense-compound-80a8483c3df82a5a1831924c\"],[0,6,63209577,52414,\"s:02491548-s\"]]" ya
 su text "kwon-entry:many lobed" ob text "[[0,11,16658201,46617,\"sense-compound-5c5db6441614dba3aaea77d8\"],[0,6,57327620,47482,\"s:00241260-s\"]]" ya
 su text "kwon-entry:many sided" ob text "[[0,11,16783409,46990,\"sense-compound-3bf39bba16d76bc6247e0e92\"],[0,11,18305952,51549,\"sense-compound-5d0008d6fd528b521b40ad32\"],[0,6,57778000,47859,\"s:00408731-s\"],[0,6,63283288,52476,\"s:02516967-s\"]]" ya
@@ -55078,7 +55084,7 @@ su text "kwon-entry:maximum" ob text "[[0,10,173216,1216,\"sense-lemma:a:0149887
 su text "kwon-entry:maximum and minimum thermometer" ob text "[[0,11,4971971,14059,\"sense-compound-c64cb17c77acf9c7e45b15a5\"],[0,6,17147311,14250,\"n:03738149-n\"]]" ya
 su text "kwon-entry:maxwell" ob text "[[1,0,\"blacklist:Xmaxwell\",\"\"]]" ya
 su text "kwon-entry:maxzide" ob text "[[0,11,4972393,14060,\"sense-compound-0b107313761a6d39da274f06\"],[0,6,17148577,14251,\"n:03738319-n\"]]" ya
-su text "kwon-entry:may" ob text "[[0,7,7813,29,\"may\"],[0,7,43563,117,\"chinese-character-link:b90003e4d785\"],[1,0,\"blacklist:Xmay\",\"epistemtic_mood_, permissive_mood_, could\"]]" ya
+su text "kwon-entry:may" ob text "[[0,7,7813,29,\"may\"],[0,7,44158,118,\"chinese-character-link:b90003e4d785\"],[1,0,\"blacklist:Xmay\",\"epistemtic_mood_, permissive_mood_, could\"]]" ya
 su text "kwon-entry:may 24" ob text "[[0,6,54545892,45163,\"n:15224999-n\"]]" ya
 su text "kwon-entry:may beetle" ob text "[[0,6,11164718,9284,\"n:02175522-n\"],[0,6,11167239,9286,\"n:02177311-n\"]]" ya
 su text "kwon-entry:may bug" ob text "[[0,6,11164718,9284,\"n:02175522-n\"],[0,6,11167239,9286,\"n:02177311-n\"]]" ya
@@ -60392,7 +60398,7 @@ su text "kwon-entry:noblesse oblige" ob text "[[0,11,2467887,7111,\"sense-compou
 su text "kwon-entry:noblest" ob text "[[1,0,\"blacklist:Xnoblest\",\"noble\"]]" ya
 su text "kwon-entry:noblewoman" ob text "[[0,6,40584091,33675,\"n:10262488-n\"]]" ya
 su text "kwon-entry:nobly" ob text "[[0,11,16391273,45800,\"sense-compound-7c778f5a94bb6e3b049988ff\"],[0,6,56339114,46654,\"r:00412336-r\"]]" ya
-su text "kwon-entry:nobody" ob text "[[0,7,23731,87,\"nobody\"],[1,0,\"blacklist:Xnobody\",\"anyone\"]]" ya
+su text "kwon-entry:nobody" ob text "[[0,7,24326,88,\"nobody\"],[1,0,\"blacklist:Xnobody\",\"anyone\"]]" ya
 su text "kwon-entry:nobs" ob text "[[1,0,\"blacklist:Xnobs\",\"\"]]" ya
 su text "kwon-entry:nocent" ob text "[[0,11,17324774,48615,\"sense-compound-d1403f17be627ef449fc7581\"],[0,6,59738798,49502,\"s:01166361-s\"],[1,0,\"blacklist:Xnocent\",\"\"]]" ya
 su text "kwon-entry:nock" ob text "[[0,6,68324383,56760,\"v:01278326-v\"]]" ya
@@ -60902,7 +60908,7 @@ su text "kwon-entry:nostril" ob text "[[0,6,24885996,20676,\"n:05607864-n\"],[1,
 su text "kwon-entry:nostrum" ob text "[[0,10,1294201,9607,\"n:03837845-n\"],[0,10,1294583,9609,\"sense-lemma:n:03837845-n:1\"],[0,10,1307391,9700,\"sense-lemma:n:03886467-n:3\"],[2,4,5206,\"nr6m:nostrum\",\"nr6m\",\"nostrum\",\"0x0DC6\"],[2,1,5206,\"nr6m:nostrum\",\"nr6m\",\"nostrum\",\"0x0DC6\"],[2,3,5206,\"nr6m:nostrum\",\"nr6m\",\"nostrum\",\"0x0DC6\"]]" ya
 su text "kwon-entry:nosy" ob text "[[1,0,\"blacklist:Xnosy\",\"fragrant, curious, officious\"]]" ya
 su text "kwon-entry:nosy parker" ob text "[[0,10,2571505,19507,\"sense-lemma:n:09903259-n:3\"]]" ya
-su text "kwon-entry:not" ob text "[[0,7,8392,31,\"not\"],[0,7,25798,94,\"chinese-character-link:bd1ef342ced5\"],[0,10,2328649,17628,\"sense-lemma:r:00024432-r:1\"],[1,0,\"blacklist:Xnot\",\"negatory_quantifier_, never, pitch, cannot, gender\"]]" ya
+su text "kwon-entry:not" ob text "[[0,7,8392,31,\"not\"],[0,7,26393,95,\"chinese-character-link:bd1ef342ced5\"],[0,10,2328649,17628,\"sense-lemma:r:00024432-r:1\"],[1,0,\"blacklist:Xnot\",\"negatory_quantifier_, never, pitch, cannot, gender\"]]" ya
 su text "kwon-entry:not bad" ob text "[[0,10,4001920,30806,\"sense-lemma:s:01127641-s:11\"]]" ya
 su text "kwon-entry:not for profit" ob text "[[0,10,827501,6094,\"sense-lemma:n:01139918-n:3\"]]" ya
 su text "kwon-entry:not guilty" ob text "[[0,10,4068979,31376,\"sense-lemma:s:01323426-s:2\"]]" ya
@@ -60931,7 +60937,7 @@ su text "kwon-entry:notepad" ob text "[[0,11,15700920,43776,\"sense-compound-64c
 su text "kwon-entry:notepaper" ob text "[[0,11,7991827,22440,\"sense-compound-08676c8365298db44915504d\"],[0,6,27395709,22740,\"n:06269819-n\"]]" ya
 su text "kwon-entry:notes" ob text "[[1,0,\"blacklist:Xnotes\",\"descriptive, bills, logs\"]]" ya
 su text "kwon-entry:noteworthy" ob text "[[1,0,\"blacklist:Xnoteworthy\",\"vitals, conspicuous, singular\"]]" ya
-su text "kwon-entry:nothing" ob text "[[0,7,24946,91,\"nothing\"],[0,10,3032062,23143,\"sense-lemma:n:13762308-n:9\"],[2,4,115,\"hmin:nothing\",\"hmin\",\"nothing\",\"0x6808\"],[2,1,115,\"hmin:nothing\",\"hmin\",\"nothing\",\"0x6808\"],[2,3,115,\"hmin:nothing\",\"hmin\",\"nothing\",\"0x6808\"]]" ya
+su text "kwon-entry:nothing" ob text "[[0,7,25541,92,\"nothing\"],[0,10,3032062,23143,\"sense-lemma:n:13762308-n:9\"],[2,4,115,\"hmin:nothing\",\"hmin\",\"nothing\",\"0x6808\"],[2,1,115,\"hmin:nothing\",\"hmin\",\"nothing\",\"0x6808\"],[2,3,115,\"hmin:nothing\",\"hmin\",\"nothing\",\"0x6808\"]]" ya
 su text "kwon-entry:nothingness" ob text "[[0,6,30880472,25617,\"n:07151419-n\"],[1,0,\"blacklist:Xnothingness\",\"zero, absence, nothing, feign\"]]" ya
 su text "kwon-entry:nothings" ob text "[[0,11,9015312,25256,\"sense-compound-f9e09ae09ac7cbc0111741ef\"],[0,6,30882951,25619,\"n:07152023-n\"],[1,0,\"blacklist:Xnothings\",\"promises, nothing\"]]" ya
 su text "kwon-entry:nothofagus cunninghamii" ob text "[[0,6,45091761,37378,\"n:12287045-n\"]]" ya
@@ -60971,6 +60977,7 @@ su text "kwon-entry:nought" ob text "[[1,0,\"blacklist:Xnought\",\"zero, nothing
 su text "kwon-entry:noughts" ob text "[[1,0,\"blacklist:Xnoughts\",\"\"]]" ya
 su text "kwon-entry:noumenon" ob text "[[1,0,\"blacklist:Xnoumenon\",\"\"]]" ya
 su text "kwon-entry:noun" ob text "[[1,0,\"blacklist:Xnoun\",\"name, grammar\"]]" ya
+su text "kwon-entry:noun class" ob text "[[0,5,22278,39,\"noun class\"]]" ya
 su text "kwon-entry:noun phrase" ob text "[[0,10,1874813,14022,\"sense-lemma:n:06327473-n:3\"]]" ya
 su text "kwon-entry:nounal" ob text "[[1,0,\"blacklist:Xnounal\",\"\"]]" ya
 su text "kwon-entry:nouns" ob text "[[1,0,\"blacklist:Xnouns\",\"banner\"]]" ya
@@ -61840,7 +61847,7 @@ su text "kwon-entry:offspring" ob text "[[0,10,855865,6315,\"sense-lemma:n:01324
 su text "kwon-entry:offstage" ob text "[[0,10,1491147,11077,\"sense-lemma:n:04600289-n:2\"],[0,10,4216613,32601,\"sense-lemma:s:01866268-s:2\"],[0,11,388519,1166,\"sense-compound-2d263a86072b0521934a8d1a\"],[0,11,16279553,45452,\"sense-compound-61b0ea3107ce004f91187ca0\"],[0,11,16279850,45453,\"sense-compound-16f35703aabefc7a7d8cbecc\"],[0,6,1398995,1182,\"a:01642046-a\"],[0,6,55920284,46304,\"r:00261005-r\"],[0,6,55921476,46305,\"r:00261085-r\"],[1,0,\"blacklist:Xoffstage\",\"secret, backstage\"]]" ya
 su text "kwon-entry:ofries" ob text "[[1,0,\"blacklist:Xofries\",\"\"]]" ya
 su text "kwon-entry:oft" ob text "[[1,0,\"blacklist:Xoft\",\"often, thick, bridge\"]]" ya
-su text "kwon-entry:often" ob text "[[0,7,7196,27,\"often\"],[0,7,35675,107,\"chinese-character-link:06236267202c\"],[0,6,55257209,45747,\"r:00059951-r\"],[2,4,159,\"tsac:often\",\"tsac\",\"often\",\"0xE94A\"],[2,1,159,\"tsac:often\",\"tsac\",\"often\",\"0xE94A\"],[2,3,159,\"tsac:often\",\"tsac\",\"often\",\"0xE94A\"]]" ya
+su text "kwon-entry:often" ob text "[[0,7,7196,27,\"often\"],[0,7,36270,108,\"chinese-character-link:06236267202c\"],[0,6,55257209,45747,\"r:00059951-r\"],[2,4,159,\"tsac:often\",\"tsac\",\"often\",\"0xE94A\"],[2,1,159,\"tsac:often\",\"tsac\",\"often\",\"0xE94A\"],[2,3,159,\"tsac:often\",\"tsac\",\"often\",\"0xE94A\"]]" ya
 su text "kwon-entry:oftenness" ob text "[[0,10,3468820,26470,\"sense-lemma:n:15303267-n:3\"]]" ya
 su text "kwon-entry:oftentimes" ob text "[[1,0,\"blacklist:Xoftentimes\",\"often, immeasurable\"]]" ya
 su text "kwon-entry:ofter" ob text "[[1,0,\"blacklist:Xofter\",\"\"]]" ya
@@ -62110,7 +62117,7 @@ su text "kwon-entry:omnivorous" ob text "[[0,10,41472,297,\"a:00316006-a\"],[0,1
 su text "kwon-entry:omophagia" ob text "[[0,11,2106002,6108,\"sense-compound-8ac26fdcc6e3100c88accf32\"],[0,6,7413845,6200,\"n:00844180-n\"]]" ya
 su text "kwon-entry:omphalocele" ob text "[[0,11,14887781,41497,\"sense-compound-3013994f8aafbfeae02d8739\"],[0,6,51115335,42324,\"n:14320991-n\"]]" ya
 su text "kwon-entry:omphalotus illudens" ob text "[[0,6,46414129,38441,\"n:13026089-n\"]]" ya
-su text "kwon-entry:on" ob text "[[0,7,17636,63,\"on\"],[1,0,\"blacklist:Xon\",\"surface_context_, superessive_case_, against\"]]" ya
+su text "kwon-entry:on" ob text "[[0,7,17727,63,\"on\"],[1,0,\"blacklist:Xon\",\"surface_context_, superessive_case_, against\"]]" ya
 su text "kwon-entry:on a higher floor" ob text "[[0,11,16129375,44986,\"sense-compound-549e796a42cbf0055ccc7769\"],[0,6,55363532,45837,\"r:00095095-r\"]]" ya
 su text "kwon-entry:on a regular basis" ob text "[[0,11,16335784,45627,\"sense-compound-35a769991d9fd8deb56a17a2\"],[0,6,56130984,46480,\"r:00333223-r\"]]" ya
 su text "kwon-entry:on an individual basis" ob text "[[0,10,3591898,27443,\"sense-lemma:r:00208995-r:2\"]]" ya
@@ -62313,7 +62320,7 @@ su text "kwon-entry:onshore" ob text "[[0,11,16171768,45117,\"sense-compound-1ff
 su text "kwon-entry:onslaught" ob text "[[0,10,789274,5809,\"sense-lemma:n:00974725-n:4\"],[0,11,9229296,25864,\"sense-compound-13c5e5b8d9e5345f7c51b2c3\"],[0,6,30638739,25416,\"n:07097633-n\"],[0,6,31648180,26256,\"n:07320778-n\"],[1,0,\"blacklist:Xonslaught\",\"attack, invading\"]]" ya
 su text "kwon-entry:onstage" ob text "[[0,11,16280151,45454,\"sense-compound-8782b2ee69b4c7dc715adb0f\"],[0,6,55922677,46306,\"r:00261207-r\"]]" ya
 su text "kwon-entry:ontario" ob text "[[1,0,\"blacklist:Xontario\",\"\"]]" ya
-su text "kwon-entry:onto" ob text "[[0,7,17863,64,\"onto\"],[0,7,47973,124,\"chinese-character-link:1ba36dacd92f\"],[1,0,\"blacklist:Xonto\",\"envelope, increasingly, against\"]]" ya
+su text "kwon-entry:onto" ob text "[[0,7,18002,64,\"onto\"],[0,7,48568,125,\"chinese-character-link:1ba36dacd92f\"],[1,0,\"blacklist:Xonto\",\"envelope, increasingly, against\"]]" ya
 su text "kwon-entry:ontogenesis" ob text "[[0,6,48037398,39784,\"n:13510240-n\"],[1,0,\"blacklist:Xontogenesis\",\"\"]]" ya
 su text "kwon-entry:ontogenetic" ob text "[[0,11,922508,2757,\"sense-compound-8995e739d1bbee89e540a4d2\"],[0,6,3322691,2794,\"a:02954106-a\"]]" ya
 su text "kwon-entry:ontogeny" ob text "[[0,6,48037398,39784,\"n:13510240-n\"],[1,0,\"blacklist:Xontogeny\",\"\"]]" ya
@@ -62605,7 +62612,7 @@ su text "kwon-entry:opulence" ob text "[[0,6,51948529,43014,\"n:14515957-n\"],[1
 su text "kwon-entry:opulent" ob text "[[0,6,61906807,51322,\"s:02032205-s\"],[1,0,\"blacklist:Xopulent\",\"rich, deluxe\"]]" ya
 su text "kwon-entry:opulently" ob text "[[0,11,16394100,45809,\"sense-compound-2a4ef5defe32c2c28652df6c\"],[0,6,56349915,46663,\"r:00416794-r\"]]" ya
 su text "kwon-entry:opus" ob text "[[0,10,2052386,15392,\"sense-lemma:n:07051211-n:3\"],[1,0,\"blacklist:Xopus\",\"workplace\"]]" ya
-su text "kwon-entry:or" ob text "[[0,7,15564,55,\"or\"],[0,7,37318,109,\"chinese-character-link:cf0ebe9c50f0\"],[0,6,17641382,14659,\"n:03855765-n\"],[1,0,\"blacklist:Xor\",\"and_or\"]]" ya
+su text "kwon-entry:or" ob text "[[0,7,15596,55,\"or\"],[0,7,37913,110,\"chinese-character-link:cf0ebe9c50f0\"],[0,6,17641382,14659,\"n:03855765-n\"],[1,0,\"blacklist:Xor\",\"and_or\"]]" ya
 su text "kwon-entry:or else" ob text "[[0,6,55263040,45752,\"r:00063710-r\"]]" ya
 su text "kwon-entry:or so" ob text "[[0,6,55116547,45628,\"r:00007414-r\"]]" ya
 su text "kwon-entry:orach" ob text "[[0,11,12779922,35903,\"sense-compound-f13adb11e65acd2a1c5e0436\"],[0,6,44180437,36642,\"n:11851183-n\"]]" ya
@@ -63075,7 +63082,7 @@ su text "kwon-entry:otalgia" ob text "[[0,10,3166955,24232,\"sense-lemma:n:14350
 su text "kwon-entry:otc" ob text "[[0,11,17495878,49127,\"sense-compound-111ebc09b927bd2ed59333e7\"],[0,6,60356416,50021,\"s:01421520-s\"],[1,0,\"blacklist:Xotc\",\"\"]]" ya
 su text "kwon-entry:otc market" ob text "[[0,11,5142280,14531,\"sense-compound-c94f1eadd0da16024b0d166a\"],[0,6,17723192,14726,\"n:03872028-n\"]]" ya
 su text "kwon-entry:otc security" ob text "[[0,11,13907673,38789,\"sense-compound-d1e66370c14aaebf982a7489\"],[0,6,47751294,39549,\"n:13442268-n\"]]" ya
-su text "kwon-entry:other" ob text "[[0,7,25233,92,\"other\"],[2,4,74,\"tcan:other\",\"tcan\",\"other\",\"0x69AA\"],[2,1,74,\"tcan:other\",\"tcan\",\"other\",\"0x69AA\"],[2,1,7416,\"clah:other\",\"clah\",\"other\",\"0x4B6F\"],[2,3,74,\"tcan:other\",\"tcan\",\"other\",\"0x69AA\"]]" ya
+su text "kwon-entry:other" ob text "[[0,7,25828,93,\"other\"],[2,4,74,\"tcan:other\",\"tcan\",\"other\",\"0x69AA\"],[2,1,74,\"tcan:other\",\"tcan\",\"other\",\"0x69AA\"],[2,1,7416,\"clah:other\",\"clah\",\"other\",\"0x4B6F\"],[2,3,74,\"tcan:other\",\"tcan\",\"other\",\"0x69AA\"]]" ya
 su text "kwon-entry:other's" ob text "[[1,0,\"blacklist:Xother's\",\"other, second\"]]" ya
 su text "kwon-entry:other_" ob text "[[2,4,7417,\"clah:other_\",\"clah\",\"other_\",\"0x4B6F\"],[2,3,7417,\"clah:other_\",\"clah\",\"other_\",\"0x4B6F\"]]" ya
 su text "kwon-entry:others" ob text "[[1,0,\"blacklist:Xothers\",\"other, second\"]]" ya
@@ -66096,6 +66103,7 @@ su text "kwon-entry:person-context" ob text "[[2,1,27,\"hpan:person-context\",\"
 su text "kwon-entry:person_" ob text "[[2,4,7416,\"cyah:person_\",\"cyah\",\"person_\",\"0x486F\"],[2,3,7416,\"cyah:person_\",\"cyah\",\"person_\",\"0x486F\"]]" ya
 su text "kwon-entry:person_context" ob text "[[2,4,27,\"hpan:person_context\",\"hpan\",\"person_context\",\"0x6920\"],[2,3,27,\"hpan:person_context\",\"hpan\",\"person_context\",\"0x6920\"]]" ya
 su text "kwon-entry:person_context_" ob text "[[2,4,7377,\"pa:person_context_\",\"pa\",\"person_context_\",\"0x249E\"],[2,3,7377,\"pa:person_context_\",\"pa\",\"person_context_\",\"0x249E\"]]" ya
+su text "kwon-entry:person_source_case_" ob text "[[2,4,7851,\"froh:person_source_case_\",\"froh\",\"person_source_case_\",\"0x6667\"]]" ya
 su text "kwon-entry:persona" ob text "[[0,6,21369248,17756,\"n:04685073-n\"],[0,6,26261322,21813,\"n:05937794-n\"],[1,0,\"blacklist:Xpersona\",\"personages, personality, person, acoustics\"]]" ya
 su text "kwon-entry:persona grata" ob text "[[0,11,11963680,33636,\"sense-compound-2eb22e77517402cdb57be011\"],[0,6,41384770,34340,\"n:10437588-n\"]]" ya
 su text "kwon-entry:persona non grata" ob text "[[0,11,11964043,33637,\"sense-compound-0e5933949e91b1e6eabf33fe\"],[0,6,41386010,34341,\"n:10437714-n\"]]" ya
@@ -68013,7 +68021,7 @@ su text "kwon-entry:plunker" ob text "[[0,6,4315697,3625,\"n:00133039-n\"]]" ya
 su text "kwon-entry:pluperfect" ob text "[[0,11,17737625,49850,\"sense-compound-9bc86307f5d7bf630d88d834\"],[0,6,49183609,40731,\"n:13828947-n\"],[0,6,61229388,50755,\"s:01756326-s\"],[1,0,\"blacklist:Xpluperfect\",\"old_time\"]]" ya
 su text "kwon-entry:pluperfect tense" ob text "[[0,6,49183609,40731,\"n:13828947-n\"]]" ya
 su text "kwon-entry:pluractional" ob text "[[1,0,\"blacklist:Xpluractional\",\"\"]]" ya
-su text "kwon-entry:plural" ob text "[[0,7,8933,33,\"plural\"],[0,7,45201,119,\"chinese-character-link:c9745df70af9\"],[0,10,255380,1780,\"sense-lemma:a:02190618-a:1\"],[1,0,\"blacklist:Xplural\",\"plural_number\"]]" ya
+su text "kwon-entry:plural" ob text "[[0,7,8933,33,\"plural\"],[0,7,45796,120,\"chinese-character-link:c9745df70af9\"],[0,10,255380,1780,\"sense-lemma:a:02190618-a:1\"],[1,0,\"blacklist:Xplural\",\"plural_number\"]]" ya
 su text "kwon-entry:plural-number" ob text "[[2,1,55,\"hpac:plural-number\",\"hpac\",\"plural-number\",\"0xE920\"],[2,1,7404,\"pu:plural-number\",\"pu\",\"plural-number\",\"0x289E\"]]" ya
 su text "kwon-entry:plural_number" ob text "[[0,10,255031,1778,\"a:02190618-a\"],[2,4,55,\"hpac:plural_number\",\"hpac\",\"plural_number\",\"0xE920\"],[2,3,55,\"hpac:plural_number\",\"hpac\",\"plural_number\",\"0xE920\"]]" ya
 su text "kwon-entry:plural_number_" ob text "[[2,4,7405,\"pu:plural_number_\",\"pu\",\"plural_number_\",\"0x289E\"],[2,3,7405,\"pu:plural_number_\",\"pu\",\"plural_number_\",\"0x289E\"]]" ya
@@ -68900,7 +68908,7 @@ su text "kwon-entry:possessed_case_" ob text "[[2,4,7747,\"dzih:possessed_case_\
 su text "kwon-entry:possesses" ob text "[[1,0,\"blacklist:Xpossesses\",\"next_to, holding, containing\"]]" ya
 su text "kwon-entry:possession" ob text "[[0,10,1538452,11465,\"sense-lemma:n:04869236-n:1\"],[0,11,1080018,3221,\"sense-compound-20ea91a32c0a5dd6b90b0415\"],[0,11,2061269,5986,\"sense-compound-c2f07a8ef37b80ab7510f4a3\"],[0,11,10731311,30087,\"sense-compound-846c953598174926690573ed\"],[0,11,15032479,41895,\"sense-compound-93857c01e7b6b7c6abd36e03\"],[0,6,3889485,3268,\"n:00032912-n\"],[0,6,7264125,6076,\"n:00811126-n\"],[0,6,7265288,6077,\"n:00811363-n\"],[0,6,37066920,30747,\"n:08649106-n\"],[0,6,37328478,30965,\"n:09205421-n\"],[0,6,51604000,42725,\"n:14431199-n\"],[1,0,\"blacklist:Xpossession\",\"authority, occupancy, fortune, treasure\"]]" ya
 su text "kwon-entry:possessions" ob text "[[1,0,\"blacklist:Xpossessions\",\"mammon, treasure, dominions, estates, mall\"]]" ya
-su text "kwon-entry:possessive" ob text "[[0,7,9216,34,\"possessive\"],[0,7,28930,98,\"chinese-character-link:68c1284935cc\"],[0,10,1871917,14000,\"sense-lemma:n:06322842-n:3\"],[1,0,\"blacklist:Xpossessive\",\"belongs\"]]" ya
+su text "kwon-entry:possessive" ob text "[[0,7,9216,34,\"possessive\"],[0,7,29525,99,\"chinese-character-link:68c1284935cc\"],[0,10,1871917,14000,\"sense-lemma:n:06322842-n:3\"],[1,0,\"blacklist:Xpossessive\",\"belongs\"]]" ya
 su text "kwon-entry:possessive case" ob text "[[0,10,1871978,14001,\"sense-lemma:n:06322842-n:4\"]]" ya
 su text "kwon-entry:possessive-marker" ob text "[[2,1,396,\"hsum:possessive-marker\",\"hsum\",\"possessive-marker\",\"0x0A48\"],[2,1,7506,\"ye:possessive-marker\",\"ye\",\"possessive-marker\",\"0x2C7E\"]]" ya
 su text "kwon-entry:possessive_marker" ob text "[[2,4,396,\"hsum:possessive_marker\",\"hsum\",\"possessive_marker\",\"0x0A48\"],[2,3,396,\"hsum:possessive_marker\",\"hsum\",\"possessive_marker\",\"0x0A48\"]]" ya
@@ -71934,6 +71942,9 @@ su text "kwon-entry:quantitatively" ob text "[[0,11,16261541,45396,\"sense-compo
 su text "kwon-entry:quantities" ob text "[[1,0,\"blacklist:Xquantities\",\"quantum, relatively, number, quantifier, proportions, magnitude, workload\"]]" ya
 su text "kwon-entry:quantity" ob text "[[0,10,572509,4062,\"sense-lemma:n:00033914-n:3\"],[0,11,6697265,18923,\"sense-compound-348ca73a1fed0312e2c4a2b2\"],[0,6,23059906,19165,\"n:05116040-n\"],[1,0,\"blacklist:Xquantity\",\"quantum, dose, magnitude, measurement, number\"]]" ya
 su text "kwon-entry:quantity unit" ob text "[[0,6,48574593,40226,\"n:13654422-n\"]]" ya
+su text "kwon-entry:quantity_context_" ob text "[[2,4,7848,\"pweh:quantity_context_\",\"pweh\",\"quantity_context_\",\"0x5927\"]]" ya
+su text "kwon-entry:quantity_destination_case_" ob text "[[2,4,7850,\"bweh:quantity_destination_case_\",\"bweh\",\"quantity_destination_case_\",\"0x598F\"]]" ya
+su text "kwon-entry:quantity_way_case_" ob text "[[2,4,7849,\"dwoh:quantity_way_case_\",\"dwoh\",\"quantity_way_case_\",\"0x619F\"]]" ya
 su text "kwon-entry:quantization" ob text "[[0,6,5421121,4549,\"n:00390116-n\"]]" ya
 su text "kwon-entry:quantize" ob text "[[0,6,65946429,54736,\"v:00639856-v\"],[0,6,66068514,54839,\"v:00675014-v\"]]" ya
 su text "kwon-entry:quantong" ob text "[[0,6,33817279,28066,\"n:07785282-n\"]]" ya
@@ -75083,6 +75094,7 @@ su text "kwon-entry:retted" ob text "[[1,0,\"blacklist:Xretted\",\"macerate\"]]"
 su text "kwon-entry:return" ob text "[[0,10,1934157,14479,\"n:06560662-n\"],[0,10,1934650,14482,\"sense-lemma:n:06560662-n:2\"],[0,10,2099081,15779,\"sense-lemma:n:07214582-n:6\"],[0,10,4746123,37127,\"sense-lemma:v:00818014-v:5\"],[0,10,5188292,41046,\"v:02008888-v\"],[0,10,5188749,41048,\"sense-lemma:v:02008888-v:1\"],[0,10,5279581,41845,\"sense-lemma:v:02289796-v:4\"],[0,11,1450809,4279,\"sense-compound-5a7e244ccd4ad9f973411f23\"],[0,11,1718306,5039,\"sense-compound-529af6f66d8763f006ccc281\"],[0,11,1727368,5065,\"sense-compound-a6e8c9366efb5dbfcb5a8918\"],[0,11,5427708,15330,\"sense-compound-0dd6ece25206240c663fa73a\"],[0,11,19266120,54492,\"sense-compound-d3b2279c4ec7c958f1043078\"],[0,11,19848122,56302,\"sense-compound-dada8e75f77e52c436654355\"],[0,11,20391585,57991,\"sense-compound-f4c9b375c731129ff3d0ec6f\"],[0,11,20736830,59060,\"sense-compound-87fc89c0fd3df33703267f2d\"],[0,6,3957133,3325,\"n:00051707-n\"],[0,6,3958322,3326,\"n:00052012-n\"],[0,6,4132098,3471,\"n:00090171-n\"],[0,6,5181054,4347,\"n:00328841-n\"],[0,6,6103863,5119,\"n:00560761-n\"],[0,6,6135669,5146,\"n:00567335-n\"],[0,6,9082362,7574,\"n:01237294-n\"],[0,6,18696924,15533,\"n:04091629-n\"],[0,6,31805693,26388,\"n:07357963-n\"],[0,6,32244159,26756,\"n:07461622-n\"],[0,6,64915470,53865,\"v:00387981-v\"],[0,6,65577654,54426,\"v:00549233-v\"],[0,6,66792820,55454,\"v:00880549-v\"],[0,6,67090634,55706,\"v:00961556-v\"],[0,6,68936214,57286,\"v:01435792-v\"],[0,6,69680555,57924,\"v:01632192-v\"],[0,6,71089594,59129,\"v:02009631-v\"],[0,6,71378497,59376,\"v:02082541-v\"],[0,6,72238401,60111,\"v:02314987-v\"],[0,6,72441424,60284,\"v:02362071-v\"],[0,6,72628216,60443,\"v:02406438-v\"],[2,4,185,\"hwit:return\",\"hwit\",\"return\",\"0xA828\"],[2,1,185,\"hwit:return\",\"hwit\",\"return\",\"0xA828\"],[2,1,7456,\"fi:return\",\"fi\",\"return\",\"0x219E\"],[2,3,185,\"hwit:return\",\"hwit\",\"return\",\"0xA828\"]]" ya
 su text "kwon-entry:return key" ob text "[[0,6,18696924,15533,\"n:04091629-n\"]]" ya
 su text "kwon-entry:return ticket" ob text "[[0,11,8288804,23256,\"sense-compound-25d5b5d77ad1e31dae960b4b\"],[0,6,28394475,23563,\"n:06531927-n\"]]" ya
+su text "kwon-entry:return value" ob text "[[0,5,21610,38,\"return value\"]]" ya
 su text "kwon-entry:return_" ob text "[[2,4,7457,\"fi:return_\",\"fi\",\"return_\",\"0x219E\"],[2,3,7457,\"fi:return_\",\"fi\",\"return_\",\"0x219E\"]]" ya
 su text "kwon-entry:returned" ob text "[[1,0,\"blacklist:Xreturned\",\"return, extradition, surrendering, reimburse\"]]" ya
 su text "kwon-entry:returning" ob text "[[0,11,16621625,46504,\"sense-compound-121c683899efa43450ae9b43\"],[0,11,17829749,50126,\"sense-compound-0edb1a3e44136623000735b3\"],[0,6,57191693,47368,\"s:00204715-s\"],[0,6,61561811,51033,\"s:01883515-s\"],[1,0,\"blacklist:Xreturning\",\"return, surrendering, reimburse, restore, refund\"]]" ya
@@ -79576,6 +79588,10 @@ su text "kwon-entry:sequela" ob text "[[0,11,15199298,42373,\"sense-compound-389
 su text "kwon-entry:sequella" ob text "[[0,11,9214805,25823,\"sense-compound-86808c7fe58a4414076e79a0\"],[0,6,31598261,26215,\"n:07309457-n\"]]" ya
 su text "kwon-entry:sequenator" ob text "[[0,11,5552722,15685,\"sense-compound-f28c7e7501a93445e8bf5863\"],[0,6,19124571,15891,\"n:04180572-n\"]]" ya
 su text "kwon-entry:sequence" ob text "[[0,11,9273449,25992,\"sense-compound-ab576162430c98f3c47b3a98\"],[0,11,10563818,29618,\"sense-compound-7d2d8ba680acc521c51da9c1\"],[0,11,19055981,53850,\"sense-compound-a15e440e972856d038782a56\"],[0,11,19305434,54612,\"sense-compound-1f3fa87cce9b0acd105243ab\"],[0,6,22804112,18952,\"n:05051973-n\"],[0,6,31800996,26384,\"n:07356983-n\"],[0,6,36498757,30273,\"n:08476263-n\"],[0,6,66029419,54806,\"v:00662242-v\"],[0,6,66939424,55578,\"v:00922096-v\"],[1,0,\"blacklist:Xsequence\",\"series, sequential, rank, continuity\"]]" ya
+su text "kwon-entry:sequence_context_" ob text "[[2,4,7844,\"kfuh:sequence_context_\",\"kfuh\",\"sequence_context_\",\"0x5417\"]]" ya
+su text "kwon-entry:sequence_destination_case_" ob text "[[2,4,7847,\"fwuh:sequence_destination_case_\",\"fwuh\",\"sequence_destination_case_\",\"0x5167\"]]" ya
+su text "kwon-entry:sequence_source_case_" ob text "[[2,4,7845,\"jlah:sequence_source_case_\",\"jlah\",\"sequence_source_case_\",\"0x4BAF\"]]" ya
+su text "kwon-entry:sequence_way_case_" ob text "[[2,4,7846,\"pwoh:sequence_way_case_\",\"pwoh\",\"sequence_way_case_\",\"0x6127\"]]" ya
 su text "kwon-entry:sequencer" ob text "[[0,11,5552361,15684,\"sense-compound-6dc38e6d0b750e886d2917f3\"],[0,6,19123398,15890,\"n:04180405-n\"],[0,6,19124571,15891,\"n:04180572-n\"]]" ya
 su text "kwon-entry:sequences" ob text "[[1,0,\"blacklist:Xsequences\",\"series, scenery, ordinal\"]]" ya
 su text "kwon-entry:sequent" ob text "[[0,10,3705544,28342,\"sense-lemma:s:00123654-s:9\"],[0,6,60987092,50552,\"s:01671982-s\"]]" ya
@@ -79867,7 +79883,7 @@ su text "kwon-entry:seventy_two" ob text "[[2,4,4680,\"ht62t:seventy_two\",\"ht6
 su text "kwon-entry:sever" ob text "[[1,0,\"blacklist:Xsever\",\"disconnect, abnegate, crop, lost, pluck\"]]" ya
 su text "kwon-entry:severable" ob text "[[0,10,3899584,29952,\"sense-lemma:s:00788558-s:3\"]]" ya
 su text "kwon-entry:severable contract" ob text "[[0,11,8296880,23277,\"sense-compound-faf6d710f75a98d6cc87ef98\"],[0,6,28420107,23584,\"n:06536543-n\"]]" ya
-su text "kwon-entry:several" ob text "[[0,7,13672,49,\"several\"],[0,7,38128,110,\"chinese-character-link:90300981ad47\"],[0,6,58018778,48060,\"s:00496454-s\"],[2,4,196,\"kyak:several\",\"kyak\",\"several\",\"0x2902\"],[2,1,196,\"kyak:several\",\"kyak\",\"several\",\"0x2902\"],[2,3,196,\"kyak:several\",\"kyak\",\"several\",\"0x2902\"]]" ya
+su text "kwon-entry:several" ob text "[[0,7,13704,49,\"several\"],[0,7,38723,111,\"chinese-character-link:90300981ad47\"],[0,6,58018778,48060,\"s:00496454-s\"],[2,4,196,\"kyak:several\",\"kyak\",\"several\",\"0x2902\"],[2,1,196,\"kyak:several\",\"kyak\",\"several\",\"0x2902\"],[2,3,196,\"kyak:several\",\"kyak\",\"several\",\"0x2902\"]]" ya
 su text "kwon-entry:several seeded" ob text "[[0,6,62582105,51887,\"s:02263150-s\"]]" ya
 su text "kwon-entry:severalise" ob text "[[0,11,19057574,53855,\"sense-compound-9660f1d9e99ca2716dee46a7\"],[0,6,65992606,54775,\"v:00652006-v\"],[0,6,66035230,54811,\"v:00663398-v\"]]" ya
 su text "kwon-entry:severalize" ob text "[[0,6,65992606,54775,\"v:00652006-v\"],[0,6,66035230,54811,\"v:00663398-v\"]]" ya
@@ -81312,7 +81328,7 @@ su text "kwon-entry:simvastatin" ob text "[[0,11,5618028,15869,\"sense-compound-
 su text "kwon-entry:sin" ob text "[[0,10,1531464,11410,\"n:04835188-n\"],[0,10,1531760,11412,\"sense-lemma:n:04835188-n:1\"],[0,10,5364756,42582,\"v:02571602-v\"],[0,10,5365079,42584,\"sense-lemma:v:02571602-v:1\"],[0,11,1993260,5801,\"sense-compound-d3c55a31fc63089fc92f8bc2\"],[0,11,8690297,24357,\"sense-compound-45f4f5c736a8427c55d6d5d3\"],[0,11,14308182,39897,\"sense-compound-4471a369272f55b0084491af\"],[0,6,7039423,5891,\"n:00758433-n\"],[0,6,29748176,24680,\"n:06851918-n\"],[0,6,49120355,40679,\"n:13809591-n\"],[0,6,73230846,60954,\"v:02572142-v\"],[2,4,472,\"tsip:sin\",\"tsip\",\"sin\",\"0x484A\"],[2,1,472,\"tsip:sin\",\"tsip\",\"sin\",\"0x484A\"],[2,3,472,\"tsip:sin\",\"tsip\",\"sin\",\"0x484A\"]]" ya
 su text "kwon-entry:sinamay" ob text "[[1,0,\"blacklist:Xsinamay\",\"\"]]" ya
 su text "kwon-entry:sinapism" ob text "[[0,6,17428924,14483,\"n:03808340-n\"]]" ya
-su text "kwon-entry:since" ob text "[[0,7,18586,67,\"since\"],[0,7,41273,114,\"chinese-character-link:a2a16804a2e7\"],[1,0,\"blacklist:Xsince\",\"latter, first, after, because, sedan\"]]" ya
+su text "kwon-entry:since" ob text "[[0,7,18822,67,\"since\"],[0,7,41868,115,\"chinese-character-link:a2a16804a2e7\"],[1,0,\"blacklist:Xsince\",\"latter, first, after, because, sedan\"]]" ya
 su text "kwon-entry:since a long time ago" ob text "[[0,6,55597586,46033,\"r:00161376-r\"]]" ya
 su text "kwon-entry:sincere" ob text "[[0,11,491875,1480,\"sense-compound-5a3228725b95dcd61022d430\"],[0,6,1779083,1502,\"a:02186899-a\"],[0,6,62131540,51510,\"s:02126120-s\"],[1,0,\"blacklist:Xsincere\",\"honest, realistic, friendly, sincerely\"]]" ya
 su text "kwon-entry:sincerely" ob text "[[0,10,3646228,27860,\"r:00380195-r\"],[0,10,3646682,27862,\"sense-lemma:r:00380195-r:1\"],[0,11,16192166,45180,\"sense-compound-37ae5be9ca84876a72cbd6b2\"],[0,6,55596395,46032,\"r:00161285-r\"],[2,4,1149,\"sres:sincerely\",\"sres\",\"sincerely\",\"0x8BC9\"],[2,1,1149,\"sres:sincerely\",\"sres\",\"sincerely\",\"0x8BC9\"],[2,3,1149,\"sres:sincerely\",\"sres\",\"sincerely\",\"0x8BC9\"]]" ya
@@ -82714,6 +82730,7 @@ su text "kwon-entry:social_context" ob text "[[2,4,60,\"hsin:social_context\",\"
 su text "kwon-entry:social_context_" ob text "[[2,4,7407,\"co:social_context_\",\"co\",\"social_context_\",\"0x31BE\"],[2,3,7407,\"co:social_context_\",\"co\",\"social_context_\",\"0x31BE\"]]" ya
 su text "kwon-entry:social_marker" ob text "[[1,0,\"blacklist:Xsocial_marker\",\"\"]]" ya
 su text "kwon-entry:social_networking" ob text "[[2,4,2569,\"slaf:social_networking\",\"slaf\",\"social_networking\",\"0xC969\"],[2,3,2569,\"slaf:social_networking\",\"slaf\",\"social_networking\",\"0xC969\"]]" ya
+su text "kwon-entry:social_source_case_" ob text "[[2,4,7852,\"floh:social_source_case_\",\"floh\",\"social_source_case_\",\"0x6367\"]]" ya
 su text "kwon-entry:socialisation" ob text "[[0,11,2640549,7593,\"sense-compound-0d8f7eedf29761dc6bfe8f48\"],[0,6,8636070,7206,\"n:01131305-n\"],[0,6,9232363,7698,\"n:01269238-n\"]]" ya
 su text "kwon-entry:socialise" ob text "[[0,11,18768128,52971,\"sense-compound-2056516b6e4a3dd222027935\"],[0,11,20770707,59163,\"sense-compound-588448c35e1c63048569e9d0\"],[0,6,64977314,53917,\"v:00406978-v\"],[0,6,72570798,60394,\"v:02391987-v\"],[0,6,72578018,60400,\"v:02394092-v\"],[1,0,\"blacklist:Xsocialise\",\"social\"]]" ya
 su text "kwon-entry:socialised" ob text "[[0,11,16913018,47377,\"sense-compound-ac09134a1fba807f6b189367\"],[0,6,58243872,48248,\"s:00578774-s\"]]" ya
@@ -83064,11 +83081,11 @@ su text "kwon-entry:somber" ob text "[[1,0,\"blacklist:Xsomber\",\"sepulchral, s
 su text "kwon-entry:somberly" ob text "[[0,11,16430429,45923,\"sense-compound-f7dc8fc7ea31dfc1e3aa941d\"],[0,6,56487137,46778,\"r:00463450-r\"]]" ya
 su text "kwon-entry:sombre" ob text "[[1,0,\"blacklist:Xsombre\",\"darkness\"]]" ya
 su text "kwon-entry:sombrely" ob text "[[0,6,56487137,46778,\"r:00463450-r\"]]" ya
-su text "kwon-entry:some" ob text "[[0,7,13038,47,\"some\"],[0,6,55116547,45628,\"r:00007414-r\"],[1,0,\"blacklist:Xsome\",\"assertive_quantifier_, several, nothing, one\"]]" ya
-su text "kwon-entry:somebody" ob text "[[0,7,22258,82,\"somebody\"],[0,10,569630,4036,\"sense-lemma:n:00007846-n:4\"],[1,0,\"blacklist:Xsomebody\",\"who, person, anyone\"]]" ya
+su text "kwon-entry:some" ob text "[[0,7,13070,47,\"some\"],[0,6,55116547,45628,\"r:00007414-r\"],[1,0,\"blacklist:Xsome\",\"assertive_quantifier_, several, nothing, one\"]]" ya
+su text "kwon-entry:somebody" ob text "[[0,7,22853,83,\"somebody\"],[0,10,569630,4036,\"sense-lemma:n:00007846-n:4\"],[1,0,\"blacklist:Xsomebody\",\"who, person, anyone\"]]" ya
 su text "kwon-entry:someday" ob text "[[0,10,3585927,27398,\"sense-lemma:r:00190913-r:1\"],[1,0,\"blacklist:Xsomeday\",\"day\"]]" ya
 su text "kwon-entry:somehow" ob text "[[0,10,1481460,11005,\"n:04572325-n\"],[0,10,3503387,26727,\"r:00026546-r\"],[0,10,3503859,26729,\"sense-lemma:r:00026546-r:1\"],[0,11,16072728,44812,\"sense-compound-6e0b2825ae16f98d729bfd15\"],[0,6,55156498,45662,\"r:00026794-r\"],[2,4,754,\"htoc:somehow\",\"htoc\",\"somehow\",\"0xEC50\"],[2,1,754,\"htoc:somehow\",\"htoc\",\"somehow\",\"0xEC50\"],[2,3,754,\"htoc:somehow\",\"htoc\",\"somehow\",\"0xEC50\"]]" ya
-su text "kwon-entry:someone" ob text "[[0,7,21933,81,\"someone\"],[0,10,569689,4037,\"sense-lemma:n:00007846-n:5\"],[1,0,\"blacklist:Xsomeone\",\"person, anyone\"]]" ya
+su text "kwon-entry:someone" ob text "[[0,7,22528,82,\"someone\"],[0,10,569689,4037,\"sense-lemma:n:00007846-n:5\"],[1,0,\"blacklist:Xsomeone\",\"person, anyone\"]]" ya
 su text "kwon-entry:someone's" ob text "[[1,0,\"blacklist:Xsomeone's\",\"\"]]" ya
 su text "kwon-entry:someplace" ob text "[[0,10,3502462,26720,\"sense-lemma:r:00025968-r:1\"],[1,0,\"blacklist:Xsomeplace\",\"somewhere, approximate, siberia\"]]" ya
 su text "kwon-entry:somersault" ob text "[[0,10,675410,4900,\"n:00440424-n\"],[0,10,675850,4903,\"sense-lemma:n:00440424-n:2\"],[0,10,5135266,40575,\"v:01871683-v\"],[0,10,5135577,40577,\"sense-lemma:v:01871683-v:1\"],[2,4,3057,\"zrot:somersault\",\"zrot\",\"somersault\",\"0xACD4\"],[2,1,3057,\"zrot:somersault\",\"zrot\",\"somersault\",\"0xACD4\"],[2,3,3057,\"zrot:somersault\",\"zrot\",\"somersault\",\"0xACD4\"]]" ya
@@ -83076,7 +83093,7 @@ su text "kwon-entry:somersaulting" ob text "[[0,10,675911,4904,\"sense-lemma:n:0
 su text "kwon-entry:somerset" ob text "[[0,10,675975,4905,\"sense-lemma:n:00440424-n:4\"],[1,0,\"blacklist:Xsomerset\",\"somersault\"]]" ya
 su text "kwon-entry:somesthesia" ob text "[[0,6,25142999,20890,\"n:05667701-n\"]]" ya
 su text "kwon-entry:somesthesis" ob text "[[0,6,25142999,20890,\"n:05667701-n\"]]" ya
-su text "kwon-entry:something" ob text "[[0,7,24029,88,\"something\"],[1,0,\"blacklist:Xsomething\",\"nothing, somehow\"]]" ya
+su text "kwon-entry:something" ob text "[[0,7,24624,89,\"something\"],[1,0,\"blacklist:Xsomething\",\"nothing, somehow\"]]" ya
 su text "kwon-entry:sometime" ob text "[[0,10,4184837,32328,\"sense-lemma:s:01733798-s:7\"],[0,11,16069534,44802,\"sense-compound-6eef641b36e9936f8e6409f2\"],[0,6,55144736,45652,\"r:00022156-r\"],[1,0,\"blacklist:Xsometime\",\"occasionally\"]]" ya
 su text "kwon-entry:sometimes" ob text "[[0,11,16069853,44803,\"sense-compound-1401d26f8ae5390b1629845c\"],[0,6,55145879,45653,\"r:00022332-r\"],[1,0,\"blacklist:Xsometimes\",\"occasionally, perhaps\"]]" ya
 su text "kwon-entry:someway" ob text "[[0,10,3503917,26730,\"sense-lemma:r:00026546-r:2\"],[1,0,\"blacklist:Xsomeway\",\"somehow\"]]" ya
@@ -89706,7 +89723,7 @@ su text "kwon-entry:thaumaturgy" ob text "[[0,6,4181664,3512,\"n:00100771-n\"],[
 su text "kwon-entry:thaw" ob text "[[0,10,2996711,22872,\"sense-lemma:n:13587738-n:3\"],[0,11,9393783,26337,\"sense-compound-52d745a283ed1384d67bf496\"],[0,11,12552595,35313,\"sense-compound-b38ece4b640317c909bb7f8b\"],[0,6,32222777,26738,\"n:07458139-n\"],[0,6,43449514,36046,\"n:11502540-n\"],[0,6,64877750,53833,\"v:00376777-v\"],[1,0,\"blacklist:Xthaw\",\"melt\"]]" ya
 su text "kwon-entry:thawed" ob text "[[0,11,17265801,48437,\"sense-compound-926a940ecf33357ce6804641\"],[0,11,17566919,49342,\"sense-compound-010bbf14aeb2918470bff8c9\"],[0,6,59524968,49322,\"s:01083885-s\"],[0,6,60616603,50240,\"s:01510340-s\"]]" ya
 su text "kwon-entry:thawing" ob text "[[0,10,2996766,22873,\"sense-lemma:n:13587738-n:4\"],[0,6,43449514,36046,\"n:11502540-n\"]]" ya
-su text "kwon-entry:the" ob text "[[0,7,12071,44,\"the\"],[1,0,\"blacklist:Xthe\",\"definite_article, it, accusative_case_, proximity_\"]]" ya
+su text "kwon-entry:the" ob text "[[0,7,12103,44,\"the\"],[1,0,\"blacklist:Xthe\",\"definite_article, it, accusative_case_, proximity_\"]]" ya
 su text "kwon-entry:the absurd" ob text "[[0,6,49697997,41160,\"n:13951224-n\"]]" ya
 su text "kwon-entry:the boot" ob text "[[0,6,13175596,10943,\"n:02876605-n\"]]" ya
 su text "kwon-entry:the devil" ob text "[[0,11,1806067,5293,\"sense-compound-e0b0471eaa9ece756d75716f\"],[0,6,6414231,5377,\"n:00625387-n\"]]" ya
@@ -89839,7 +89856,7 @@ su text "kwon-entry:therapy" ob text "[[0,11,1855358,5427,\"sense-compound-d1032
 su text "kwon-entry:theravada" ob text "[[0,11,7971469,22384,\"sense-compound-bb80d0dea67bf3422ed814e2\"],[0,6,27325553,22682,\"n:06251286-n\"]]" ya
 su text "kwon-entry:theravada buddhism" ob text "[[0,6,27325553,22682,\"n:06251286-n\"]]" ya
 su text "kwon-entry:there" ob text "[[0,10,2373208,17972,\"n:08506637-n\"],[0,10,2373746,17974,\"sense-lemma:n:08506637-n:1\"],[0,10,3553579,27149,\"r:00109919-r\"],[0,10,3553955,27151,\"sense-lemma:r:00109919-r:1\"],[0,10,3796401,29126,\"s:00448792-s\"],[0,11,16145345,45035,\"sense-compound-396952347bf453a46016cfb0\"],[0,11,16145658,45036,\"sense-compound-1f0a50af78fb91b2ff25aee9\"],[0,6,55421668,45886,\"r:00110073-r\"],[0,6,55422848,45887,\"r:00110206-r\"],[2,4,63,\"klan:there\",\"klan\",\"there\",\"0x6962\"],[2,1,63,\"klan:there\",\"klan\",\"there\",\"0x6962\"],[2,1,7408,\"klah:there\",\"klah\",\"there\",\"0x4B17\"],[2,3,63,\"klan:there\",\"klan\",\"there\",\"0x6962\"]]" ya
-su text "kwon-entry:there are" ob text "[[0,7,4389,18,\"there are\"],[0,7,46499,121,\"chinese-character-link:6b6d4b0af189\"]]" ya
+su text "kwon-entry:there are" ob text "[[0,7,4389,18,\"there are\"],[0,7,47094,122,\"chinese-character-link:6b6d4b0af189\"]]" ya
 su text "kwon-entry:there can be" ob text "[[0,7,5286,21,\"there can be\"]]" ya
 su text "kwon-entry:there could be" ob text "[[0,7,5647,22,\"there could be\"]]" ya
 su text "kwon-entry:there exists" ob text "[[0,7,4980,20,\"there exists\"]]" ya
@@ -89934,7 +89951,7 @@ su text "kwon-entry:thermotropism" ob text "[[0,11,2129154,6170,\"sense-compound
 su text "kwon-entry:theropod" ob text "[[0,6,10126460,8431,\"n:01714649-n\"]]" ya
 su text "kwon-entry:theropod dinosaur" ob text "[[0,6,10126460,8431,\"n:01714649-n\"]]" ya
 su text "kwon-entry:thesaurus" ob text "[[0,6,28082587,23308,\"n:06432659-n\"],[1,0,\"blacklist:Xthesaurus\",\"dictionary, encyclopedia, treasure\"]]" ya
-su text "kwon-entry:these" ob text "[[0,7,14956,53,\"these\"],[1,0,\"blacklist:Xthese\",\"it, proximity_\"]]" ya
+su text "kwon-entry:these" ob text "[[0,7,14988,53,\"these\"],[1,0,\"blacklist:Xthese\",\"it, proximity_\"]]" ya
 su text "kwon-entry:theses" ob text "[[2,4,5379,\"fwes:theses\",\"fwes\",\"theses\",\"0x8B2C\"],[2,1,5379,\"fwes:theses\",\"fwes\",\"theses\",\"0x8B2C\"],[2,3,5379,\"fwes:theses\",\"fwes\",\"theses\",\"0x8B2C\"]]" ya
 su text "kwon-entry:thesis" ob text "[[0,11,8590081,24079,\"sense-compound-343135638ae1d6e8e460072d\"],[0,6,28014786,23252,\"n:06420728-n\"],[0,6,29405720,24395,\"n:06768165-n\"],[1,0,\"blacklist:Xthesis\",\"essay\"]]" ya
 su text "kwon-entry:thespian" ob text "[[0,10,2532056,19193,\"sense-lemma:n:09784701-n:5\"],[0,11,1041137,3107,\"sense-compound-13c39b29894758ad20911dac\"],[0,6,3748979,3150,\"a:03136895-a\"],[1,0,\"blacklist:Xthespian\",\"singers, actor, artist, dramatically\"]]" ya
@@ -90108,7 +90125,7 @@ su text "kwon-entry:thirty_seven" ob text "[[2,4,4518,\"swi2t:thirty_seven\",\"s
 su text "kwon-entry:thirty_six" ob text "[[2,4,4150,\"sli7t:thirty_six\",\"sli7t\",\"thirty_six\",\"0xB069\"],[2,3,4150,\"sli7t:thirty_six\",\"sli7t\",\"thirty_six\",\"0xB069\"]]" ya
 su text "kwon-entry:thirty_three" ob text "[[2,4,4396,\"tfi2s:thirty_three\",\"tfi2s\",\"thirty_three\",\"0x988A\"],[2,3,4396,\"tfi2s:thirty_three\",\"tfi2s\",\"thirty_three\",\"0x988A\"]]" ya
 su text "kwon-entry:thirty_two" ob text "[[2,4,4183,\"hfi2t:thirty_two\",\"hfi2t\",\"thirty_two\",\"0xB860\"],[2,3,4183,\"hfi2t:thirty_two\",\"hfi2t\",\"thirty_two\",\"0xB860\"]]" ya
-su text "kwon-entry:this" ob text "[[0,7,11525,42,\"this\"],[0,7,39697,112,\"chinese-character-link:d880e4da2cc0\"],[1,0,\"blacklist:Xthis\",\"teeth, it\"]]" ya
+su text "kwon-entry:this" ob text "[[0,7,11525,42,\"this\"],[0,7,40292,113,\"chinese-character-link:d880e4da2cc0\"],[1,0,\"blacklist:Xthis\",\"teeth, it\"]]" ya
 su text "kwon-entry:this evening" ob text "[[0,10,3536987,27012,\"sense-lemma:r:00079765-r:1\"]]" ya
 su text "kwon-entry:this night" ob text "[[0,10,3537050,27013,\"sense-lemma:r:00079765-r:2\"]]" ya
 su text "kwon-entry:thistle" ob text "[[0,10,2896599,22122,\"sense-lemma:n:11964665-n:1\"],[1,0,\"blacklist:Xthistle\",\"safflower\"]]" ya
@@ -90165,7 +90182,7 @@ su text "kwon-entry:thoroughly" ob text "[[1,0,\"blacklist:Xthoroughly\",\"\"]]"
 su text "kwon-entry:thoroughness" ob text "[[0,11,6202792,17509,\"sense-compound-722104f0330bcfde74f3c1b3\"],[0,6,21349875,17740,\"n:04680215-n\"],[1,0,\"blacklist:Xthoroughness\",\"completeness, profundity, talent, accuracy, engaged\"]]" ya
 su text "kwon-entry:thorpe" ob text "[[1,0,\"blacklist:Xthorpe\",\"\"]]" ya
 su text "kwon-entry:thortveitite" ob text "[[0,11,15754156,43925,\"sense-compound-89b56f655ef87643851ea0a8\"],[0,6,54071957,44771,\"n:15095117-n\"]]" ya
-su text "kwon-entry:those" ob text "[[0,7,15254,54,\"those\"],[1,0,\"blacklist:Xthose\",\"it, their, distal_demonstrative_\"]]" ya
+su text "kwon-entry:those" ob text "[[0,7,15286,54,\"those\"],[1,0,\"blacklist:Xthose\",\"it, their, distal_demonstrative_\"]]" ya
 su text "kwon-entry:thou" ob text "[[0,10,3053149,23377,\"sense-lemma:n:13772984-n:8\"],[1,0,\"blacklist:Xthou\",\"you, sir\"]]" ya
 su text "kwon-entry:though" ob text "[[1,0,\"blacklist:Xthough\",\"but, nonetheless, spite, firmly\"]]" ya
 su text "kwon-entry:thought" ob text "[[0,8,336730,1060,\"thought\"],[0,10,1752340,13157,\"sense-lemma:n:05842164-n:2\"],[0,11,7678162,21613,\"sense-compound-437af1c67a4ff75672c73def\"],[0,6,25629028,21290,\"n:05778923-n\"],[0,6,26334346,21874,\"n:05954491-n\"],[0,6,26370281,21904,\"n:05963348-n\"],[1,0,\"blacklist:Xthought\",\"ideology, think, preoccupation\"]]" ya
@@ -90332,7 +90349,7 @@ su text "kwon-entry:throttle" ob text "[[0,6,12244367,10169,\"n:02672816-n\"],[0
 su text "kwon-entry:throttle valve" ob text "[[0,6,12244367,10169,\"n:02672816-n\"]]" ya
 su text "kwon-entry:throttler" ob text "[[0,6,40023022,33210,\"n:10140903-n\"]]" ya
 su text "kwon-entry:throttling" ob text "[[0,6,4711468,3955,\"n:00226653-n\"]]" ya
-su text "kwon-entry:through" ob text "[[0,7,20673,76,\"through\"],[0,10,3968875,30527,\"sense-lemma:s:01007109-s:2\"],[1,0,\"blacklist:Xthrough\",\"passing\"]]" ya
+su text "kwon-entry:through" ob text "[[0,7,20930,76,\"through\"],[0,10,3968875,30527,\"sense-lemma:s:01007109-s:2\"],[1,0,\"blacklist:Xthrough\",\"passing\"]]" ya
 su text "kwon-entry:through an experiment" ob text "[[0,10,3541214,27048,\"sense-lemma:r:00085689-r:3\"]]" ya
 su text "kwon-entry:through empirical observation" ob text "[[0,6,55322017,45802,\"r:00084388-r\"]]" ya
 su text "kwon-entry:through with" ob text "[[0,10,3968933,30528,\"sense-lemma:s:01007109-s:3\"]]" ya
@@ -90942,7 +90959,7 @@ su text "kwon-entry:tmesis" ob text "[[1,0,\"blacklist:Xtmesis\",\"\"]]" ya
 su text "kwon-entry:tmv" ob text "[[0,11,2668479,7671,\"sense-compound-cab53ccec643da446159753f\"],[0,6,9327704,7778,\"n:01337159-n\"]]" ya
 su text "kwon-entry:tn" ob text "[[1,0,\"blacklist:Xtn\",\"\"]]" ya
 su text "kwon-entry:tnt" ob text "[[1,0,\"blacklist:Xtnt\",\"\"]]" ya
-su text "kwon-entry:to" ob text "[[0,7,16251,58,\"to\"],[0,7,29545,99,\"chinese-character-link:8963715e9af9\"],[1,0,\"blacklist:Xto\",\"come, until, direction\"]]" ya
+su text "kwon-entry:to" ob text "[[0,7,16283,58,\"to\"],[0,7,30140,100,\"chinese-character-link:8963715e9af9\"],[1,0,\"blacklist:Xto\",\"come, until, direction\"]]" ya
 su text "kwon-entry:to a fault" ob text "[[0,6,55225070,45720,\"r:00047930-r\"]]" ya
 su text "kwon-entry:to a higher place" ob text "[[0,6,55310259,45792,\"r:00080519-r\"]]" ya
 su text "kwon-entry:to a lower place" ob text "[[0,6,55309045,45791,\"r:00080389-r\"]]" ya
@@ -91558,8 +91575,8 @@ su text "kwon-entry:tow headed snake" ob text "[[0,6,10193880,8486,\"n:01745088-
 su text "kwon-entry:tow truck" ob text "[[0,6,20438745,16984,\"n:04468931-n\"]]" ya
 su text "kwon-entry:tow-colored" ob text "[[2,1,7181,\"tfo7n:tow-colored\",\"tfo7n\",\"tow-colored\",\"0x748A\"]]" ya
 su text "kwon-entry:tow_colored" ob text "[[2,4,7182,\"tfo7n:tow_colored\",\"tfo7n\",\"tow_colored\",\"0x748A\"],[2,3,7182,\"tfo7n:tow_colored\",\"tfo7n\",\"tow_colored\",\"0x748A\"]]" ya
-su text "kwon-entry:toward" ob text "[[0,7,16484,59,\"toward\"],[1,0,\"blacklist:Xtoward\",\"against\"]]" ya
-su text "kwon-entry:towards" ob text "[[0,7,16824,60,\"towards\"],[1,0,\"blacklist:Xtowards\",\"against, direction\"]]" ya
+su text "kwon-entry:toward" ob text "[[0,7,16516,59,\"toward\"],[1,0,\"blacklist:Xtoward\",\"against\"]]" ya
+su text "kwon-entry:towards" ob text "[[0,7,16856,60,\"towards\"],[1,0,\"blacklist:Xtowards\",\"against, direction\"]]" ya
 su text "kwon-entry:towboat" ob text "[[0,11,5983315,16892,\"sense-compound-a04b3849c0949529b064e942\"],[0,6,20597008,17116,\"n:04503138-n\"],[1,0,\"blacklist:Xtowboat\",\"tug\"]]" ya
 su text "kwon-entry:towel" ob text "[[0,10,1448594,10768,\"n:04466597-n\"],[0,10,1448945,10770,\"sense-lemma:n:04466597-n:1\"],[0,10,4972327,39124,\"v:01396989-v\"],[0,10,4972646,39126,\"sense-lemma:v:01396989-v:1\"],[2,4,1608,\"tluc:towel\",\"tluc\",\"towel\",\"0xEA6A\"],[2,1,1608,\"tluc:towel\",\"tluc\",\"towel\",\"0xEA6A\"],[2,3,1608,\"tluc:towel\",\"tluc\",\"towel\",\"0xEA6A\"]]" ya
 su text "kwon-entry:towel bar" ob text "[[0,11,5935127,16757,\"sense-compound-28c07967bbafaf2378e47c79\"],[0,6,20433498,16980,\"n:04467144-n\"]]" ya
@@ -94043,7 +94060,7 @@ su text "kwon-entry:undependability" ob text "[[0,11,6201301,17505,\"sense-compo
 su text "kwon-entry:undependable" ob text "[[0,10,88848,615,\"sense-lemma:a:00728305-a:1\"],[1,0,\"blacklist:Xundependable\",\"unreliable\"]]" ya
 su text "kwon-entry:undependableness" ob text "[[0,6,21343493,17735,\"n:04678751-n\"]]" ya
 su text "kwon-entry:undepraved" ob text "[[1,0,\"blacklist:Xundepraved\",\"\"]]" ya
-su text "kwon-entry:under" ob text "[[0,7,18104,65,\"under\"],[1,0,\"blacklist:Xunder\",\"down\"]]" ya
+su text "kwon-entry:under" ob text "[[0,7,18243,65,\"under\"],[1,0,\"blacklist:Xunder\",\"down\"]]" ya
 su text "kwon-entry:under arms" ob text "[[0,11,16373763,45746,\"sense-compound-3d410a4b62220dac28b9787c\"],[0,6,56273267,46599,\"r:00389359-r\"]]" ya
 su text "kwon-entry:under attack" ob text "[[0,11,18317121,51583,\"sense-compound-64968365109442757b2a527e\"],[0,6,63326537,52512,\"s:02535059-s\"]]" ya
 su text "kwon-entry:under fire" ob text "[[0,6,63326537,52512,\"s:02535059-s\"]]" ya
@@ -95207,7 +95224,7 @@ su text "kwon-entry:untidy" ob text "[[0,10,274757,1916,\"sense-lemma:a:02433027
 su text "kwon-entry:untie" ob text "[[0,6,68354749,56786,\"v:01287064-v\"],[1,0,\"blacklist:Xuntie\",\"unlock, expose, unbind, jowl, unroll, disconnect, clench\"]]" ya
 su text "kwon-entry:untied" ob text "[[0,6,247466,211,\"a:00255849-a\"],[0,6,57358797,47508,\"s:00255162-s\"]]" ya
 su text "kwon-entry:untier" ob text "[[0,6,42828160,35534,\"n:10757088-n\"]]" ya
-su text "kwon-entry:until" ob text "[[0,7,19043,69,\"until\"],[0,7,33166,104,\"chinese-character-link:ecabf76bbbdd\"],[2,1,150,\"syat:until\",\"syat\",\"until\",\"0xA909\"],[2,1,7448,\"srah:until\",\"srah\",\"until\",\"0x4E4F\"],[2,3,150,\"syat:until\",\"syat\",\"until\",\"0xA909\"]]" ya
+su text "kwon-entry:until" ob text "[[0,7,19279,69,\"until\"],[0,7,33761,105,\"chinese-character-link:ecabf76bbbdd\"],[2,1,150,\"syat:until\",\"syat\",\"until\",\"0xA909\"],[2,1,7448,\"srah:until\",\"srah\",\"until\",\"0x4E4F\"],[2,3,150,\"syat:until\",\"syat\",\"until\",\"0xA909\"]]" ya
 su text "kwon-entry:until now" ob text "[[0,10,3507311,26761,\"sense-lemma:r:00028314-r:8\"]]" ya
 su text "kwon-entry:until_" ob text "[[2,3,7449,\"srah:until_\",\"srah\",\"until_\",\"0x4E4F\"]]" ya
 su text "kwon-entry:untimbered" ob text "[[0,11,539965,1623,\"sense-compound-279152f168310342ba37c767\"],[0,6,1947516,1645,\"a:02438814-a\"]]" ya
@@ -95395,7 +95412,7 @@ su text "kwon-entry:uploaded" ob text "[[1,0,\"blacklist:Xuploaded\",\"accept\"]
 su text "kwon-entry:uploading" ob text "[[1,0,\"blacklist:Xuploading\",\"putting, installing\"]]" ya
 su text "kwon-entry:upmarket" ob text "[[0,11,555128,1670,\"sense-compound-160150899da31645c995f745\"],[0,6,2005152,1694,\"a:02497796-a\"]]" ya
 su text "kwon-entry:upmost" ob text "[[0,6,63094939,52318,\"s:02449665-s\"],[1,0,\"blacklist:Xupmost\",\"supreme\"]]" ya
-su text "kwon-entry:upon" ob text "[[0,7,21694,80,\"upon\"],[1,0,\"blacklist:Xupon\",\"envelope, after, against, when\"]]" ya
+su text "kwon-entry:upon" ob text "[[0,7,22256,81,\"upon\"],[1,0,\"blacklist:Xupon\",\"envelope, after, against, when\"]]" ya
 su text "kwon-entry:upon one's guard" ob text "[[0,6,57079328,47274,\"s:00163926-s\"]]" ya
 su text "kwon-entry:upper" ob text "[[0,10,1004716,7382,\"sense-lemma:n:02707012-n:4\"],[0,11,6005939,16956,\"sense-compound-924bcfef4087cadb97cdfcd7\"],[0,11,18179702,51169,\"sense-compound-944b6f479354d3b247f119fd\"],[0,6,20674112,17180,\"n:04521654-n\"],[0,6,62827175,52093,\"s:02348166-s\"],[1,0,\"blacklist:Xupper\",\"high\"]]" ya
 su text "kwon-entry:upper balcony" ob text "[[0,6,19085756,15859,\"n:04171260-n\"]]" ya
@@ -99521,7 +99538,7 @@ su text "kwon-entry:witches' brew" ob text "[[0,6,36264367,30080,\"n:08416335-n\
 su text "kwon-entry:witches' broth" ob text "[[0,6,36264367,30080,\"n:08416335-n\"]]" ya
 su text "kwon-entry:witches' sabbath" ob text "[[0,6,36263093,30079,\"n:08415537-n\"]]" ya
 su text "kwon-entry:witching" ob text "[[0,10,4134662,31913,\"sense-lemma:s:01580464-s:5\"]]" ya
-su text "kwon-entry:with" ob text "[[0,7,19492,71,\"with\"],[0,7,42120,115,\"chinese-character-link:93a50cc2ba68\"],[1,0,\"blacklist:Xwith\",\"comitative_case, and\"]]" ya
+su text "kwon-entry:with" ob text "[[0,7,19728,71,\"with\"],[0,7,42715,116,\"chinese-character-link:93a50cc2ba68\"],[1,0,\"blacklist:Xwith\",\"comitative_case, and\"]]" ya
 su text "kwon-entry:with child" ob text "[[0,6,57106816,47297,\"s:00174652-s\"]]" ya
 su text "kwon-entry:with it" ob text "[[0,6,57858173,47926,\"s:00441171-s\"]]" ya
 su text "kwon-entry:with kid gloves" ob text "[[0,6,55997431,46369,\"r:00283532-r\"]]" ya

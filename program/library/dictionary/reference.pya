@@ -14652,6 +14652,8 @@ su name tlat kwon ob text "bwe7n" as text "zh-Latn-pinyin" from text "líng" to 
 su name tlat kwon ob text "bwe7n" as text "sumo" from text "WordNet 3.0 mapping snapshot f0c126842d098a312e390479b38ecfbac018f8ed" to text "ShipOfficer" by text "subsumed-by" at text "source-link" be text ya
 su name tlat kwon ob text "bwe7n" as text "wordnet" from text "Open English WordNet 2025" to text "n:09881589-n" by text "exact-sense" at text "source-link" be text ya
 su name tlat kwon ob text "bwe7n" as text "en" from text "wordnet" to text "Open English WordNet 2025" by text "n:09881589-n" with text "a petty officer on a merchant ship who controls the work of other seamen" at text "source-gloss" be text ya
+su name tlat kwon ob text "bweh" at text "entry" be text ya
+su name tlat kwon ob text "bweh" as text "en" from text "quantity_destination_case_" to text "quantity_destination_case_" at text "lexical-form" be text ya
 su name tlat kwon ob text "bwek" at text "entry" be text ya
 su name tlat kwon ob text "bwek" as text "ar" from text "ﺔﺒﻴﻘﺣ" to text "ﺔﺒﻴﻘﺣ" at text "lexical-form" be text ya
 su name tlat kwon ob text "bwek" as text "en" from text "briefcase" to text "briefcase" at text "lexical-form" be text ya
@@ -75511,14 +75513,10 @@ su name tlat kwon ob text "drec kfin" as text "en" from text "wordnet" to text "
 su name tlat kwon ob text "drec kfin" from text "drec" at text "component" be text ya
 su name tlat kwon ob text "drec kfin" from text "kfin" at text "component" be text ya
 su name tlat kwon ob text "drec krot" at text "entry" be text ya
-su name tlat kwon ob text "drec krot" as text "en" from text "laparotomy" to text "laparotomy" at text "lexical-form" be text ya
 su name tlat kwon ob text "drec krot" as text "en" from text "section" to text "section" at text "lexical-form" be text ya
 su name tlat kwon ob text "drec krot" as text "en" from text "segment" to text "segment" at text "lexical-form" be text ya
-su name tlat kwon ob text "drec krot" as text "sumo" from text "WordNet 3.0 mapping snapshot f0c126842d098a312e390479b38ecfbac018f8ed" to text "Cutting" by text "subsumed-by" at text "source-link" be text ya
 su name tlat kwon ob text "drec krot" as text "sumo" from text "WordNet 3.0 mapping snapshot f0c126842d098a312e390479b38ecfbac018f8ed" to text "Separating" by text "subsumed-by" at text "source-link" be text ya
-su name tlat kwon ob text "drec krot" as text "wordnet" from text "Open English WordNet 2025" to text "n:00684109-n" by text "exact-sense" at text "source-link" be text ya
 su name tlat kwon ob text "drec krot" as text "wordnet" from text "Open English WordNet 2025" to text "v:01565786-v" by text "exact-sense" at text "source-link" be text ya
-su name tlat kwon ob text "drec krot" as text "en" from text "wordnet" to text "Open English WordNet 2025" by text "n:00684109-n" with text "surgical incision into the abdominal wall" at text "source-gloss" be text ya
 su name tlat kwon ob text "drec krot" as text "en" from text "wordnet" to text "Open English WordNet 2025" by text "v:01565786-v" with text "divide into segments" at text "source-gloss" be text ya
 su name tlat kwon ob text "drec krot" from text "drec" at text "component" be text ya
 su name tlat kwon ob text "drec krot" from text "krot" at text "component" be text ya
@@ -83301,6 +83299,8 @@ su name tlat kwon ob text "dwo7n" as text "wordnet" from text "Open English Word
 su name tlat kwon ob text "dwo7n" as text "en" from text "wordnet" to text "Open English WordNet 2025" by text "n:14862387-n" with text "a monoamine neurotransmitter found in the brain and essential for the normal functioning of the central nervous system" at text "source-gloss" be text ya
 su name tlat kwon ob text "dwoc" at text "entry" be text ya
 su name tlat kwon ob text "dwoc" as text "en" from text "dermatologist" to text "dermatologist" at text "lexical-form" be text ya
+su name tlat kwon ob text "dwoh" at text "entry" be text ya
+su name tlat kwon ob text "dwoh" as text "en" from text "quantity_way_case_" to text "quantity_way_case_" at text "lexical-form" be text ya
 su name tlat kwon ob text "dwok" at text "entry" be text ya
 su name tlat kwon ob text "dwok" as text "en" from text "radiology" to text "radiology" at text "lexical-form" be text ya
 su name tlat kwon ob text "dwok flan" at text "entry" be text ya
@@ -90444,6 +90444,8 @@ su name tlat kwon ob text "dzas hmum" from text "dzas" at text "component" be te
 su name tlat kwon ob text "dzas hmum" from text "hmum" at text "component" be text ya
 su name tlat kwon ob text "dzat" at text "entry" be text ya
 su name tlat kwon ob text "dzat" as text "en" from text "remote_past_tense" to text "remote_past_tense" at text "lexical-form" be text ya
+su name tlat kwon ob text "dzeh" at text "entry" be text ya
+su name tlat kwon ob text "dzeh" as text "en" from text "limit_context_" to text "limit_context_" at text "lexical-form" be text ya
 su name tlat kwon ob text "dzek" at text "entry" be text ya
 su name tlat kwon ob text "dzek" as text "ar" from text "المعشر الزوايا" to text "المعشر الزوايا" at text "lexical-form" be text ya
 su name tlat kwon ob text "dzek" as text "en" from text "decagon" to text "decagon" at text "lexical-form" be text ya
@@ -96882,6 +96884,8 @@ su name tlat kwon ob text "floc tli2n" as text "wordnet" from text "Open English
 su name tlat kwon ob text "floc tli2n" as text "en" from text "wordnet" to text "Open English WordNet 2025" by text "n:06526777-n" with text "a popular but erroneous etymology" at text "source-gloss" be text ya
 su name tlat kwon ob text "floc tli2n" from text "floc" at text "component" be text ya
 su name tlat kwon ob text "floc tli2n" from text "tli2n" at text "component" be text ya
+su name tlat kwon ob text "floh" at text "entry" be text ya
+su name tlat kwon ob text "floh" as text "en" from text "social_source_case_" to text "social_source_case_" at text "lexical-form" be text ya
 su name tlat kwon ob text "flok" at text "entry" be text ya
 su name tlat kwon ob text "flok" as text "ar" from text "ﻲﺋﺎﻣ ﺮﺋﺎﻃ ﺱﻭﺮﺸﺒﻟﺍ" to text "ﻲﺋﺎﻣ ﺮﺋﺎﻃ ﺱﻭﺮﺸﺒﻟﺍ" at text "lexical-form" be text ya
 su name tlat kwon ob text "flok" as text "en" from text "flamingo" to text "flamingo" at text "lexical-form" be text ya
@@ -102435,6 +102439,8 @@ su name tlat kwon ob text "frof tsec" as text "wordnet" from text "Open English 
 su name tlat kwon ob text "frof tsec" as text "en" from text "wordnet" to text "Open English WordNet 2025" by text "n:10286183-n" with text "a printmaker who uses lithography" at text "source-gloss" be text ya
 su name tlat kwon ob text "frof tsec" from text "frof" at text "component" be text ya
 su name tlat kwon ob text "frof tsec" from text "tsec" at text "component" be text ya
+su name tlat kwon ob text "froh" at text "entry" be text ya
+su name tlat kwon ob text "froh" as text "en" from text "person_source_case_" to text "person_source_case_" at text "lexical-form" be text ya
 su name tlat kwon ob text "frok" at text "entry" be text ya
 su name tlat kwon ob text "frok" as text "ar" from text "التواء" to text "التواء" at text "lexical-form" be text ya
 su name tlat kwon ob text "frok" as text "ar" from text "عزم الدوران" to text "عزم الدوران" at text "lexical-form" be text ya
@@ -104469,6 +104475,8 @@ su name tlat kwon ob text "fwat tlim" as text "wordnet" from text "Open English 
 su name tlat kwon ob text "fwat tlim" as text "en" from text "wordnet" to text "Open English WordNet 2025" by text "n:00659870-n" with text "placing in medical care in a hospital" at text "source-gloss" be text ya
 su name tlat kwon ob text "fwat tlim" from text "fwat" at text "component" be text ya
 su name tlat kwon ob text "fwat tlim" from text "tlim" at text "component" be text ya
+su name tlat kwon ob text "fweh" at text "entry" be text ya
+su name tlat kwon ob text "fweh" as text "en" from text "filename_" to text "filename_" at text "lexical-form" be text ya
 su name tlat kwon ob text "fwek" at text "entry" be text ya
 su name tlat kwon ob text "fwek" as text "ar" from text "الضوئية" to text "الضوئية" at text "lexical-form" be text ya
 su name tlat kwon ob text "fwek" as text "en" from text "photovoltaic" to text "photovoltaic" at text "lexical-form" be text ya
@@ -105704,6 +105712,8 @@ su name tlat kwon ob text "fwot sraf" as text "wordnet" from text "Open English 
 su name tlat kwon ob text "fwot sraf" as text "en" from text "wordnet" to text "Open English WordNet 2025" by text "n:06630542-n" with text "(film) a gradual transition from one scene to the next" at text "source-gloss" be text ya
 su name tlat kwon ob text "fwot sraf" from text "fwot" at text "component" be text ya
 su name tlat kwon ob text "fwot sraf" from text "sraf" at text "component" be text ya
+su name tlat kwon ob text "fwuh" at text "entry" be text ya
+su name tlat kwon ob text "fwuh" as text "en" from text "sequence_destination_case_" to text "sequence_destination_case_" at text "lexical-form" be text ya
 su name tlat kwon ob text "fwun" at text "entry" be text ya
 su name tlat kwon ob text "fwun" as text "ar" from text "منفاخ" to text "منفاخ" at text "lexical-form" be text ya
 su name tlat kwon ob text "fwun" as text "en" from text "bawl" to text "bawl" at text "lexical-form" be text ya
@@ -107599,6 +107609,8 @@ su name tlat kwon ob text "fyat tyan" as text "wordnet" from text "Open English 
 su name tlat kwon ob text "fyat tyan" as text "en" from text "wordnet" to text "Open English WordNet 2025" by text "n:03229090-n" with text "a yard outside the front or rear door of a house" at text "source-gloss" be text ya
 su name tlat kwon ob text "fyat tyan" from text "fyat" at text "component" be text ya
 su name tlat kwon ob text "fyat tyan" from text "tyan" at text "component" be text ya
+su name tlat kwon ob text "fyeh" at text "entry" be text ya
+su name tlat kwon ob text "fyeh" as text "en" from text "discourse_source_case_" to text "discourse_source_case_" at text "lexical-form" be text ya
 su name tlat kwon ob text "fyek" at text "entry" be text ya
 su name tlat kwon ob text "fyek" as text "en" from text "phonetic" to text "phonetic" at text "lexical-form" be text ya
 su name tlat kwon ob text "fyek" as text "zh" from text "咖" to text "咖" at text "lexical-form" be text ya
@@ -108712,6 +108724,8 @@ su name tlat kwon ob text "fyot srat" as text "wordnet" from text "Open English 
 su name tlat kwon ob text "fyot srat" as text "en" from text "wordnet" to text "Open English WordNet 2025" by text "s:01483799-s" with text "marked with an asterisk" at text "source-gloss" be text ya
 su name tlat kwon ob text "fyot srat" from text "fyot" at text "component" be text ya
 su name tlat kwon ob text "fyot srat" from text "srat" at text "component" be text ya
+su name tlat kwon ob text "fyuh" at text "entry" be text ya
+su name tlat kwon ob text "fyuh" as text "en" from text "limit_destination_case_" to text "limit_destination_case_" at text "lexical-form" be text ya
 su name tlat kwon ob text "fyuk" at text "entry" be text ya
 su name tlat kwon ob text "fyuk" as text "ar" from text "ثرثار" to text "ثرثار" at text "lexical-form" be text ya
 su name tlat kwon ob text "fyuk" as text "ar" from text "ثرثرة" to text "ثرثرة" at text "lexical-form" be text ya
@@ -324338,6 +324352,13 @@ su name tlat kwon ob text "hwet hsaf" as text "wordnet" from text "Open English 
 su name tlat kwon ob text "hwet hsaf" as text "en" from text "wordnet" to text "Open English WordNet 2025" by text "n:00834957-n" with text "breathing in which most of the respiratory effort is done by the abdominal muscles" at text "source-gloss" be text ya
 su name tlat kwon ob text "hwet hsaf" from text "hwet" at text "component" be text ya
 su name tlat kwon ob text "hwet hsaf" from text "hsaf" at text "component" be text ya
+su name tlat kwon ob text "hwet krot" at text "entry" be text ya
+su name tlat kwon ob text "hwet krot" as text "en" from text "laparotomy" to text "laparotomy" at text "lexical-form" be text ya
+su name tlat kwon ob text "hwet krot" as text "sumo" from text "WordNet 3.0 mapping snapshot f0c126842d098a312e390479b38ecfbac018f8ed" to text "Cutting" by text "subsumed-by" at text "source-link" be text ya
+su name tlat kwon ob text "hwet krot" as text "wordnet" from text "Open English WordNet 2025" to text "n:00684109-n" by text "exact-sense" at text "source-link" be text ya
+su name tlat kwon ob text "hwet krot" as text "en" from text "wordnet" to text "Open English WordNet 2025" by text "n:00684109-n" with text "surgical incision into the abdominal wall" at text "source-gloss" be text ya
+su name tlat kwon ob text "hwet krot" from text "hwet" at text "component" be text ya
+su name tlat kwon ob text "hwet krot" from text "krot" at text "component" be text ya
 su name tlat kwon ob text "hwet lyon" at text "entry" be text ya
 su name tlat kwon ob text "hwet lyon" as text "en" from text "gastric ulcer" to text "gastric ulcer" at text "lexical-form" be text ya
 su name tlat kwon ob text "hwet lyon" as text "zh" from text "胃溃疡" to text "胃溃疡" at text "lexical-form" be text ya
@@ -358570,6 +358591,8 @@ su name tlat kwon ob text "jlaf" as text "ru" from text "золь Ф.А." to tex
 su name tlat kwon ob text "jlaf" as text "tr" from text "sol fa" to text "sol fa" at text "lexical-form" be text ya
 su name tlat kwon ob text "jlaf" as text "uk" from text "золь Ф.А." to text "золь Ф.А." at text "lexical-form" be text ya
 su name tlat kwon ob text "jlaf" as text "zh" from text "溶胶发" to text "溶胶发" at text "lexical-form" be text ya
+su name tlat kwon ob text "jlah" at text "entry" be text ya
+su name tlat kwon ob text "jlah" as text "en" from text "sequence_source_case_" to text "sequence_source_case_" at text "lexical-form" be text ya
 su name tlat kwon ob text "jlak" at text "entry" be text ya
 su name tlat kwon ob text "jlak" as text "en" from text "anchor" to text "anchor" at text "lexical-form" be text ya
 su name tlat kwon ob text "jlak" as text "yue-Latn-jyutping" from text "naau4" to text "naau4" at text "lexical-form" be text ya
@@ -385788,6 +385811,8 @@ su name tlat kwon ob text "kfuf syuc" as text "wordnet" from text "Open English 
 su name tlat kwon ob text "kfuf syuc" as text "en" from text "wordnet" to text "Open English WordNet 2025" by text "n:11889283-n" with text "any of various plants of the family Cruciferae" at text "source-gloss" be text ya
 su name tlat kwon ob text "kfuf syuc" from text "kfuf" at text "component" be text ya
 su name tlat kwon ob text "kfuf syuc" from text "syuc" at text "component" be text ya
+su name tlat kwon ob text "kfuh" at text "entry" be text ya
+su name tlat kwon ob text "kfuh" as text "en" from text "sequence_context_" to text "sequence_context_" at text "lexical-form" be text ya
 su name tlat kwon ob text "kfuk" at text "entry" be text ya
 su name tlat kwon ob text "kfuk" as text "ar" from text "ﺓﺮﺸﺒﻟﺎﺑ ﺔﻳﺎﻨﻌﻟﺍ" to text "ﺓﺮﺸﺒﻟﺎﺑ ﺔﻳﺎﻨﻌﻟﺍ" at text "lexical-form" be text ya
 su name tlat kwon ob text "kfuk" as text "en" from text "skin care" to text "skin care" at text "lexical-form" be text ya
@@ -425312,6 +425337,8 @@ su name tlat kwon ob text "kwuc twot" as text "wordnet" from text "Open English 
 su name tlat kwon ob text "kwuc twot" as text "en" from text "wordnet" to text "Open English WordNet 2025" by text "n:04633551-n" with text "compulsiveness about working" at text "source-gloss" be text ya
 su name tlat kwon ob text "kwuc twot" from text "kwuc" at text "component" be text ya
 su name tlat kwon ob text "kwuc twot" from text "twot" at text "component" be text ya
+su name tlat kwon ob text "kwuh" at text "entry" be text ya
+su name tlat kwon ob text "kwuh" as text "en" from text "limit_source_case_" to text "limit_source_case_" at text "lexical-form" be text ya
 su name tlat kwon ob text "kwuk" at text "entry" be text ya
 su name tlat kwon ob text "kwuk" as text "ar" from text "الكونغو" to text "الكونغو" at text "lexical-form" be text ya
 su name tlat kwon ob text "kwuk" as text "en" from text "congo" to text "congo" at text "lexical-form" be text ya
@@ -547280,6 +547307,8 @@ su name tlat kwon ob text "pwef syaf" as text "wordnet" from text "Open English 
 su name tlat kwon ob text "pwef syaf" as text "en" from text "wordnet" to text "Open English WordNet 2025" by text "r:00271649-r" with text "on or toward the lee" at text "source-gloss" be text ya
 su name tlat kwon ob text "pwef syaf" from text "pwef" at text "component" be text ya
 su name tlat kwon ob text "pwef syaf" from text "syaf" at text "component" be text ya
+su name tlat kwon ob text "pweh" at text "entry" be text ya
+su name tlat kwon ob text "pweh" as text "en" from text "quantity_context_" to text "quantity_context_" at text "lexical-form" be text ya
 su name tlat kwon ob text "pwek" at text "entry" be text ya
 su name tlat kwon ob text "pwek" as text "en" from text "pegative_case" to text "pegative_case" at text "lexical-form" be text ya
 su name tlat kwon ob text "pwem" at text "entry" be text ya
@@ -550161,6 +550190,8 @@ su name tlat kwon ob text "pwoc" as text "uk" from text "Плутон" to text "
 su name tlat kwon ob text "pwoc" as text "zh" from text "冥王星" to text "冥王星" at text "lexical-form" be text ya
 su name tlat kwon ob text "pwoc" as text "zh-Latn-pinyin" from text "míng wáng xīng" to text "míng wáng xīng" at text "lexical-form" be text ya
 su name tlat kwon ob text "pwoc" as text "sumo" from text "WordNet 3.0 mapping snapshot f0c126842d098a312e390479b38ecfbac018f8ed" to text "DwarfPlanetPluto" by text "superclass-of" at text "source-link" be text ya
+su name tlat kwon ob text "pwoh" at text "entry" be text ya
+su name tlat kwon ob text "pwoh" as text "en" from text "sequence_way_case_" to text "sequence_way_case_" at text "lexical-form" be text ya
 su name tlat kwon ob text "pwok" at text "entry" be text ya
 su name tlat kwon ob text "pwok" as text "en" from text "prosecutive_case" to text "prosecutive_case" at text "lexical-form" be text ya
 su name tlat kwon ob text "pwom" at text "entry" be text ya
@@ -550853,6 +550884,8 @@ su name tlat kwon ob text "pwu7n" as text "zh" from text "预付款" to text "�
 su name tlat kwon ob text "pwu7n" as text "sumo" from text "WordNet 3.0 mapping snapshot f0c126842d098a312e390479b38ecfbac018f8ed" to text "Prepayment" by text "equivalent-to" at text "source-link" be text ya
 su name tlat kwon ob text "pwu7n" as text "wordnet" from text "Open English WordNet 2025" to text "n:01123813-n" by text "exact-sense" at text "source-link" be text ya
 su name tlat kwon ob text "pwu7n" as text "en" from text "wordnet" to text "Open English WordNet 2025" by text "n:01123813-n" with text "payment in advance" at text "source-gloss" be text ya
+su name tlat kwon ob text "pwuh" at text "entry" be text ya
+su name tlat kwon ob text "pwuh" as text "en" from text "limit_way_case_" to text "limit_way_case_" at text "lexical-form" be text ya
 su name tlat kwon ob text "pwuk" at text "entry" be text ya
 su name tlat kwon ob text "pwuk" as text "ar" from text "ﺓﺩﺎﺳﻮﻟﺍ ءﺎﻄﻏ" to text "ﺓﺩﺎﺳﻮﻟﺍ ءﺎﻄﻏ" at text "lexical-form" be text ya
 su name tlat kwon ob text "pwuk" as text "en" from text "case" to text "case" at text "lexical-form" be text ya
@@ -703823,25 +703856,10 @@ su name tlat kwon ob text "vlak" as text "sumo" from text "WordNet 3.0 mapping s
 su name tlat kwon ob text "vlak" as text "wordnet" from text "Open English WordNet 2025" to text "v:00062353-v" by text "exact-sense" at text "source-link" be text ya
 su name tlat kwon ob text "vlak" as text "en" from text "wordnet" to text "Open English WordNet 2025" by text "v:00062353-v" with text "make free from bacteria" at text "source-gloss" be text ya
 su name tlat kwon ob text "vlam" at text "entry" be text ya
-su name tlat kwon ob text "vlam" as text "ar" from text "اسم الملف" to text "اسم الملف" at text "lexical-form" be text ya
 su name tlat kwon ob text "vlam" as text "en" from text "computer file name" to text "computer file name" at text "lexical-form" be text ya
 su name tlat kwon ob text "vlam" as text "en" from text "computer filename" to text "computer filename" at text "lexical-form" be text ya
 su name tlat kwon ob text "vlam" as text "en" from text "file name" to text "file name" at text "lexical-form" be text ya
 su name tlat kwon ob text "vlam" as text "en" from text "filename" to text "filename" at text "lexical-form" be text ya
-su name tlat kwon ob text "vlam" as text "es" from text "nombre del archivo" to text "nombre del archivo" at text "lexical-form" be text ya
-su name tlat kwon ob text "vlam" as text "fi" from text "Tiedoston nimi" to text "Tiedoston nimi" at text "lexical-form" be text ya
-su name tlat kwon ob text "vlam" as text "fr" from text "nom de fichier" to text "nom de fichier" at text "lexical-form" be text ya
-su name tlat kwon ob text "vlam" as text "he" from text "שם קובץ" to text "שם קובץ" at text "lexical-form" be text ya
-su name tlat kwon ob text "vlam" as text "hi" from text "फ़ाइल का नाम" to text "फ़ाइल का नाम" at text "lexical-form" be text ya
-su name tlat kwon ob text "vlam" as text "ia" from text "nombre del archivo" to text "nombre del archivo" at text "lexical-form" be text ya
-su name tlat kwon ob text "vlam" as text "id" from text "nama file" to text "nama file" at text "lexical-form" be text ya
-su name tlat kwon ob text "vlam" as text "isv" from text "імја фаијлу" to text "імја фаијлу" at text "lexical-form" be text ya
-su name tlat kwon ob text "vlam" as text "nl" from text "bestandsnaam" to text "bestandsnaam" at text "lexical-form" be text ya
-su name tlat kwon ob text "vlam" as text "ru" from text "имя файла" to text "имя файла" at text "lexical-form" be text ya
-su name tlat kwon ob text "vlam" as text "tr" from text "dosya adı" to text "dosya adı" at text "lexical-form" be text ya
-su name tlat kwon ob text "vlam" as text "uk" from text "ім&#39;я файлу" to text "ім&#39;я файлу" at text "lexical-form" be text ya
-su name tlat kwon ob text "vlam" as text "zh" from text "文件名" to text "文件名" at text "lexical-form" be text ya
-su name tlat kwon ob text "vlam" as text "zh-Latn-pinyin" from text "wén jiàn míng" to text "wén jiàn míng" at text "lexical-form" be text ya
 su name tlat kwon ob text "vlam" as text "sumo" from text "WordNet 3.0 mapping snapshot f0c126842d098a312e390479b38ecfbac018f8ed" to text "filename" by text "equivalent-to" at text "source-link" be text ya
 su name tlat kwon ob text "vlam" as text "sumo" from text "WordNet 3.0 mapping snapshot f0c126842d098a312e390479b38ecfbac018f8ed" to text "Label" by text "subsumed-by" at text "source-link" be text ya
 su name tlat kwon ob text "vlam" as text "wordnet" from text "Open English WordNet 2025" to text "n:06346543-n" by text "exact-sense" at text "source-link" be text ya
