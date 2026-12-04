@@ -353,6 +353,16 @@ and accelerator libraries must be available inside the Housekeeper container;
 in this mode its runtime URL should be `http://127.0.0.1:8082`. Leave the
 command unset to connect to an independently managed server.
 
+On Apple Silicon, `command/install-macos.sh` accepts the same settings. Pass
+`GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_URL` with `GPU_HOUSEKEEPER_LLAMACPP_COMMAND`
+and `GPU_HOUSEKEEPER_LLAMACPP_ARGS` to have the native Housekeeper start and
+supervise an MLX/llama.cpp-compatible server, such as the bundled `sushi`
+binary used by the `dsv41-loop-eval` kit. The registered entry reports
+`runtimeMode: llama.cpp-openai` and `exclusiveHostGpu: true`, so the Mac admits
+llama.cpp work only when Ollama is idle or unloaded. Keep the server off
+Ollama's `11434`; use a separate loopback port. See
+[Apple Silicon peer](#apple-silicon-peer).
+
 Model choice and host choice are separate. A Pyash request names its runtime
 and model; federation chooses an eligible host for that request. It does not
 replace the requested model with a different model based on prompt quality.

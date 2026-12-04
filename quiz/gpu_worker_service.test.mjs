@@ -66,6 +66,11 @@ test("default config and system service connect the local GPU queue", async () =
   assert.match(macInstaller, /install -m 644 "\$SOURCE_KUBERNETES_RUNTIME" "\$INSTALL_DIR\/kubernetes_runtime\.py"/u);
   assert.match(macInstaller, /GPU_HOUSEKEEPER_STRATA_ACTION_TIMEOUT_SEC:-1800/u);
   assert.match(macInstaller, /"runtimeActionTimeoutSec": int\(os\.environ\["STRATA_ACTION_TIMEOUT_SEC"\]\)/u);
+  assert.match(macInstaller, /GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_URL:-/u);
+  assert.match(macInstaller, /"runtimeMode": "llama\.cpp-openai"/u);
+  assert.match(macInstaller, /"actionDriver": "native-process" if llamacpp_command else ""/u);
+  assert.match(macInstaller, /"exclusiveHostGpu": True/u);
+  assert.match(macInstaller, /"dischargeKind": "llama\.cpp"/u);
   assert.match(tunnel, /GPU_HOUSEKEEPER_TUNNEL_REMOTE_PORT:-18886/u);
   assert.match(tunnel, /GPU_HOUSEKEEPER_TUNNEL_LOCAL_PORT:-18887/u);
   assert.match(webServer, /DEFAULT_GPU_HOUSEKEEPER_URL/u);

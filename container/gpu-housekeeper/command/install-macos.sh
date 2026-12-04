@@ -27,6 +27,12 @@ STRATA_BIN="${GPU_HOUSEKEEPER_STRATA_BIN:-$HOME/.local/bin/strata}"
 STRATA_MODEL="${GPU_HOUSEKEEPER_STRATA_MODEL:-ist-das-2.00bpw}"
 STRATA_MEMORY_FLOOR_MB="${GPU_HOUSEKEEPER_STRATA_VRAM_REQUIRED_MB:-50000}"
 STRATA_ACTION_TIMEOUT_SEC="${GPU_HOUSEKEEPER_STRATA_ACTION_TIMEOUT_SEC:-1800}"
+LLAMACPP_RUNTIME_URL="${GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_URL:-}"
+LLAMACPP_COMMAND="${GPU_HOUSEKEEPER_LLAMACPP_COMMAND:-}"
+LLAMACPP_ARGS="${GPU_HOUSEKEEPER_LLAMACPP_ARGS:-[]}"
+LLAMACPP_VRAM_REQUIRED_MB="${GPU_HOUSEKEEPER_LLAMACPP_VRAM_REQUIRED_MB:-0}"
+LLAMACPP_READY_TIMEOUT_SEC="${GPU_HOUSEKEEPER_LLAMACPP_READY_TIMEOUT_SEC:-1800}"
+LLAMACPP_CONTEXT_LENGTH="${GPU_HOUSEKEEPER_LLAMACPP_CONTEXT_LENGTH:-32768}"
 if [[ "$BIND_HOST" == *:* ]]; then
   HOUSEKEEPER_URL="http://[$BIND_HOST]:$HOUSEKEEPER_PORT"
 else
@@ -66,6 +72,12 @@ STRATA_BIN="$STRATA_BIN" \
 STRATA_MODEL="$STRATA_MODEL" \
 STRATA_MEMORY_FLOOR_MB="$STRATA_MEMORY_FLOOR_MB" \
 STRATA_ACTION_TIMEOUT_SEC="$STRATA_ACTION_TIMEOUT_SEC" \
+LLAMACPP_RUNTIME_URL="$LLAMACPP_RUNTIME_URL" \
+LLAMACPP_COMMAND="$LLAMACPP_COMMAND" \
+LLAMACPP_ARGS="$LLAMACPP_ARGS" \
+LLAMACPP_VRAM_REQUIRED_MB="$LLAMACPP_VRAM_REQUIRED_MB" \
+LLAMACPP_READY_TIMEOUT_SEC="$LLAMACPP_READY_TIMEOUT_SEC" \
+LLAMACPP_CONTEXT_LENGTH="$LLAMACPP_CONTEXT_LENGTH" \
 /usr/bin/python3 - <<'PY'
 import json
 import os
@@ -127,6 +139,38 @@ if strata_url:
         "concurrencySafe": False
     })
 
+llamacpp_url = os.environ["LLAMACPP_RUNTIME_URL"].strip()
+if llamacpp_url:
+    llamacpp_command = os.environ["LLAMACPP_COMMAND"].strip()
+    try:
+        llamacpp_args = json.loads(os.environ["LLAMACPP_ARGS"])
+    except json.JSONDecodeError as err:
+        raise SystemExit(f"GPU_HOUSEKEEPER_LLAMACPP_ARGS must be a JSON array: {err}")
+    if not isinstance(llamacpp_args, list) or not all(isinstance(value, str) for value in llamacpp_args):
+        raise SystemExit("GPU_HOUSEKEEPER_LLAMACPP_ARGS must be a JSON array of strings")
+    if llamacpp_command and (not os.path.isfile(llamacpp_command) or not os.access(llamacpp_command, os.X_OK)):
+        raise SystemExit(f"llama.cpp is configured with a start command that is not executable: {llamacpp_command}")
+    llamacpp_entry = {
+        "runtimeName": "llama.cpp",
+        "containerName": "",
+        "runtimeMode": "llama.cpp-openai",
+        "actionDriver": "native-process" if llamacpp_command else "",
+        "runtimeCommand": llamacpp_command,
+        "runtimeUrl": llamacpp_url,
+        "runtimeLogPath": os.path.join(log_dir, "llama-cpp.log"),
+        "defaultContextLength": int(os.environ["LLAMACPP_CONTEXT_LENGTH"]),
+        "runtimeReadyTimeoutSec": int(os.environ["LLAMACPP_READY_TIMEOUT_SEC"]),
+        "minimumVramRequiredMb": int(os.environ["LLAMACPP_VRAM_REQUIRED_MB"]),
+        "exclusiveHostGpu": True,
+        "gpuExpected": True,
+        "activityProbe": "llama.cpp-housekeeper",
+        "dischargeKind": "llama.cpp",
+        "concurrencySafe": False
+    }
+    if llamacpp_command:
+        llamacpp_entry["beginAction"] = llamacpp_args
+    registry.append(llamacpp_entry)
+
 housekeeper = {
     "Label": housekeeper_label,
     "ProgramArguments": [
@@ -163,6 +207,15 @@ if strata_url:
         "GPU_HOUSEKEEPER_STRATA_DEFAULT_CONTEXT_LENGTH": "8192",
         "GPU_HOUSEKEEPER_STRATA_READY_TIMEOUT_SEC": "120"
     })
+
+if llamacpp_url:
+    llamacpp_env = {
+        "GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_URL": llamacpp_url,
+        "GPU_HOUSEKEEPER_LLAMACPP_DEFAULT_CONTEXT_LENGTH": os.environ["LLAMACPP_CONTEXT_LENGTH"],
+    }
+    if llamacpp_command:
+        llamacpp_env["GPU_HOUSEKEEPER_LLAMACPP_CONTAINER"] = ""
+    housekeeper["EnvironmentVariables"].update(llamacpp_env)
 
 for path, value in ((os.environ["HOUSEKEEPER_PLIST"], housekeeper),):
     with open(path, "wb") as handle:
@@ -219,4 +272,12 @@ echo "Model pulls require explicit queued provisioning and host capacity checks.
 if [[ -n "$STRATA_RUNTIME_URL" ]]; then
   echo "Strata API: $STRATA_RUNTIME_URL; Housekeeper runtime registered on apple0"
   echo "Strata admission floor: $STRATA_MEMORY_FLOOR_MB MiB unified memory"
+fi
+if [[ -n "$LLAMACPP_RUNTIME_URL" ]]; then
+  echo "llama.cpp API: $LLAMACPP_RUNTIME_URL; Housekeeper runtime registered as exclusiveHostGpu"
+  if [[ -n "$LLAMACPP_COMMAND" ]]; then
+    echo "llama.cpp start command: $LLAMACPP_COMMAND"
+  else
+    echo "llama.cpp start command: none (Housekeeper queries the externally managed server only)"
+  fi
 fi
