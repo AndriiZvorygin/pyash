@@ -4235,10 +4235,10 @@ def capacity_plan_for_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[
       target_loaded = bool(target and target.get("gpuResident"))
       if target_loaded:
         sync_ollama_profiles(residency.get("models", []))
-  if not target_loaded and normalize_text(job.get("runtimeName")).lower() == "strata":
-    # Strata is external to the Housekeeper, so its residency record is
-    # intentionally in-memory. Reconcile provider state after a restart so a
-    # resident target is not treated as a new allocation.
+  if normalize_text(job.get("runtimeName")).lower() == "strata":
+    # Strata is external to the Housekeeper, so its in-memory residency can
+    # become stale after an unload or a failed cold load. Provider status is
+    # authoritative even when a previous profile record says the model is warm.
     try:
       target_loaded = request_strata_json("/v1/status", None, timeout_sec=8).get("loaded") is True
     except Exception:
@@ -7338,21 +7338,9 @@ def execute_registered_job(remote_job_id: str, runtime_registry: Dict[str, Dict[
             return
           _RUNNING_JOB_IDS.setdefault(device_id, set()).add(remote_job_id)
           _RUNNING_JOB_ID = remote_job_id
-          profile_name = normalize_text(job.get("profileName"))
           runtime_name = normalize_text(job.get("runtimeName"))
-          job_spec = job.get("jobSpec") if isinstance(job.get("jobSpec"), dict) else {}
           call_identity = job_call_identity(job)
           execution_host_id = normalize_text(job.get("executionHostId"))
-          is_model_ensure = (
-            runtime_name.lower() == "ollama"
-            and normalize_text(job_spec.get("kind")).lower() == "ollama-ensure-model"
-          )
-          if profile_name and not is_model_ensure and runtime_name.lower() != "ollama":
-            _PROFILES[profile_name] = {
-              "profileName": profile_name,
-              "runtimeName": runtime_name,
-              "loaded": True
-            }
       if not pause_before_start:
         break
       if gate_held:

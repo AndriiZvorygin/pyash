@@ -646,6 +646,30 @@ class HousekeeperDurableQueueTests(unittest.TestCase):
     self.assertEqual(restored["status"], "success")
     self.assertEqual(restored["result"], {"answer": "complete"})
 
+  def test_profile_is_not_marked_loaded_before_capacity_admission(self):
+    remote_job_id = "job-capacity-profile-order"
+    profile_name = "strata-capacity-profile-order-test"
+    server._JOBS[remote_job_id] = {
+      "remoteJobId": remote_job_id, "handleId": "handle-capacity-profile-order",
+      "runtimeName": "strata", "profileName": profile_name,
+      "jobSpec": {"kind": "strata-chat"}, "deviceId": "gpu0",
+      "status": "queued", "message": "queued", "submittedAt": "now",
+      "startedAt": "", "finishedAt": "", "source": {"hostId": "test"},
+      "forwarded": False
+    }
+    observed = []
+
+    def execute(_job, _registry, **callbacks):
+      observed.append(server._PROFILES.get(profile_name))
+      callbacks["on_capacity_ready"]()
+      return {"text": "complete"}
+
+    with patch.object(server, "execute_job", side_effect=execute):
+      server.execute_registered_job(remote_job_id, {"strata": {"runtimeName": "strata"}})
+
+    self.assertEqual(observed, [None])
+    self.assertEqual(server._JOBS[remote_job_id]["status"], "success")
+
   def test_capacity_wait_releases_device_gate_for_idle_runtime_reaper(self):
     job = {
       "remoteJobId": "job-capacity-wait", "runtimeName": "test-runtime",
@@ -1467,6 +1491,35 @@ class HousekeeperOllamaTests(unittest.TestCase):
     })
     self.assertEqual(plan["decision"], "fits")
     self.assertTrue(plan["targetProfileLoaded"])
+
+  def test_stale_strata_profile_is_reconciled_against_provider_status(self):
+    server.parse_nvidia_smi = lambda: {
+      "available": True,
+      "devices": [{"deviceId": "gpu0", "vramTotalMb": 24576, "vramUsedMb": 24000, "vramFreeMb": 576}],
+    }
+    server.managed_gpu_processes = lambda _registry: {
+      "available": True, "runtimes": {"strata": {"usedMemoryMb": 0}}, "unmanagedProcesses": []
+    }
+    server.request_strata_json = lambda pathname, payload=None, timeout_sec=30: {
+      "service": "strata", "loaded": False
+    }
+    profile_name = "stale-strata-profile-test"
+    server._PROFILES[profile_name] = {
+      "profileName": profile_name, "runtimeName": "strata", "loaded": True
+    }
+
+    plan = server.capacity_plan_for_job({
+      "runtimeName": "strata",
+      "profileName": profile_name,
+      "jobSpec": {
+        "kind": "strata-chat",
+        "resourceRequest": {"vramRequiredMb": 20000},
+        "payload": {"model": profile_name, "messages": []},
+      },
+    }, {"strata": {"runtimeName": "strata", "dischargeKind": "strata"}})
+
+    self.assertEqual(plan["decision"], "insufficient")
+    self.assertFalse(plan.get("targetProfileLoaded", False))
 
   def test_ollama_residency_probe_distinguishes_cpu_from_gpu_models(self):
     server.request_ollama_json = lambda *_args, **_kwargs: {
