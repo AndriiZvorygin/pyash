@@ -1667,6 +1667,9 @@ def route_forward_depth(payload: Dict[str, Any]) -> int:
     return 0
 
 
+MAX_ROUTE_FORWARD_DEPTH = 2
+
+
 def local_route_state(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str, Any]], host_id: str) -> Dict[str, Any]:
   runtime_name = normalize_text(job.get("runtimeName")).lower()
   if runtime_name not in runtime_registry:
@@ -2327,7 +2330,9 @@ def select_route(payload: Dict[str, Any], job: Dict[str, Any], runtime_registry:
     }
 
   candidates = [local]
-  if depth == 0:
+  reserve_local_capacity = local_capacity_wait_active(host_id)
+  can_forward_reserved_work = reserve_local_capacity and depth < MAX_ROUTE_FORWARD_DEPTH
+  if depth == 0 or can_forward_reserved_work:
     for peer_host_id, peer_url in configured_peers().items():
       if peer_host_id == host_id or peer_host_id in visited:
         continue
@@ -2343,7 +2348,7 @@ def select_route(payload: Dict[str, Any], job: Dict[str, Any], runtime_registry:
       candidates.append(candidate)
 
   immediate = [item for item in candidates if item.get("available") and item.get("immediate")]
-  if depth == 0 and local_capacity_wait_active(host_id):
+  if can_forward_reserved_work:
     remote_available = [
       item for item in candidates
       if normalize_text(item.get("hostId")).lower() != normalize_text(host_id).lower()

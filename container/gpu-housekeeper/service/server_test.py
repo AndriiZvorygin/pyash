@@ -4407,6 +4407,69 @@ class HousekeeperFederationTests(unittest.TestCase):
     self.assertEqual(route["selected"]["hostId"], "swac")
     self.assertEqual(route["selectionPolicy"], "local-capacity-reservation")
 
+  def test_forwarded_flexible_job_can_take_one_more_hop_around_pinned_host(self):
+    server.configured_peers = lambda: {
+      "debtcollecting": "http://debtcollecting:18886",
+      "swac": "http://swac:18886"
+    }
+    server._JOBS["strata-checking"] = {
+      "remoteJobId": "strata-checking",
+      "runtimeName": "strata",
+      "status": "running",
+      "message": "checking GPU capacity",
+      "targetHostId": "mriczo",
+      "executionHostId": "mriczo",
+      "route": {"selectionPolicy": "explicit-target"},
+      "forwarded": False
+    }
+    server.local_route_state = lambda _job, _registry, _host: {
+      "hostId": "mriczo", "available": True, "immediate": False,
+      "score": 30, "reason": "local execution slot occupied"
+    }
+    server.peer_route_candidate = lambda host_id, url, _job: {
+      "hostId": host_id, "url": url, "available": True, "immediate": False,
+      "deferable": True, "busy": True, "queueDepth": 2, "score": 120,
+      "reason": "peer execution slot occupied"
+    }
+
+    route = server.select_route(
+      {"routing": {"originHostId": "debtcollecting", "forwardDepth": 1, "visitedHosts": ["debtcollecting"]}},
+      {"runtimeName": "ollama", "profileName": "qwen3.5:9b", "jobSpec": {}},
+      {"ollama": {}}, "mriczo"
+    )
+
+    self.assertTrue(route["forwarded"])
+    self.assertEqual(route["selected"]["hostId"], "swac")
+    self.assertEqual(route["selectionPolicy"], "local-capacity-reservation")
+
+  def test_pinned_reservation_stops_forwarding_after_second_hop(self):
+    server.configured_peers = lambda: {"swac": "http://swac:18886"}
+    server._JOBS["strata-checking"] = {
+      "remoteJobId": "strata-checking",
+      "runtimeName": "strata",
+      "status": "running",
+      "message": "checking GPU capacity",
+      "targetHostId": "mriczo",
+      "executionHostId": "mriczo",
+      "route": {"selectionPolicy": "explicit-target"},
+      "forwarded": False
+    }
+    server.local_route_state = lambda _job, _registry, _host: {
+      "hostId": "mriczo", "available": True, "immediate": False,
+      "score": 30, "reason": "local execution slot occupied"
+    }
+    server.peer_route_candidate = lambda *_args: self.fail("second-hop work must not be forwarded again")
+
+    route = server.select_route(
+      {"routing": {"forwardDepth": 2, "visitedHosts": ["debtcollecting", "mriczo"]}},
+      {"runtimeName": "ollama", "profileName": "qwen3.5:9b", "jobSpec": {}},
+      {"ollama": {}}, "mriczo"
+    )
+
+    self.assertFalse(route["forwarded"])
+    self.assertEqual(route["selected"]["hostId"], "mriczo")
+    self.assertEqual(route["selectionPolicy"], "local-queued")
+
   def test_remote_pinned_job_does_not_reserve_this_local_host(self):
     server._JOBS["remote-strata"] = {
       "remoteJobId": "remote-strata",
