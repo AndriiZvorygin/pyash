@@ -3373,6 +3373,81 @@ class HousekeeperCapacityTests(unittest.TestCase):
     run_docker.assert_not_called()
 
 
+class HousekeeperLlamaCppTests(unittest.TestCase):
+  def test_llama_cpp_runtime_is_registered_only_when_configured(self):
+    with patch.dict(os.environ, {
+      "GPU_HOUSEKEEPER_RUNTIME_REGISTRY": "",
+      "GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_URL": ""
+    }, clear=False):
+      self.assertNotIn("llama.cpp", server.load_runtime_registry())
+
+    with patch.dict(os.environ, {
+      "GPU_HOUSEKEEPER_RUNTIME_REGISTRY": "",
+      "GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_URL": "http://127.0.0.1:8082",
+      "GPU_HOUSEKEEPER_LLAMACPP_VRAM_REQUIRED_MB": "8000"
+    }, clear=False):
+      entry = server.load_runtime_registry()["llama.cpp"]
+
+    self.assertEqual(entry["runtimeMode"], "llama.cpp-openai")
+    self.assertEqual(entry["runtimeUrl"], "http://127.0.0.1:8082")
+    self.assertEqual(entry["minimumVramRequiredMb"], 8000)
+    self.assertEqual(entry["activityProbe"], "llama.cpp-housekeeper")
+    self.assertEqual(entry["dischargeKind"], "")
+
+  def test_llama_cpp_catalog_reads_openai_model_ids(self):
+    entry = {"runtimeName": "llama.cpp", "runtimeUrl": "http://127.0.0.1:8082"}
+    with patch.object(server, "parse_runtime_status", return_value={"status": "running", "loaded": True}), \
+         patch.object(server, "llama_cpp_model_names", return_value=["qwen3.5:9b", "qwen3.8:9b"]):
+      catalog = server.llama_cpp_model_catalog({"llama.cpp": entry})
+
+    self.assertTrue(catalog["available"])
+    self.assertEqual(catalog["models"], [{"name": "qwen3.5:9b"}, {"name": "qwen3.8:9b"}])
+
+  def test_llama_cpp_chat_executes_via_managed_endpoint_and_records_profile(self):
+    runtime_entry = {
+      "runtimeName": "llama.cpp", "runtimeMode": "llama.cpp-openai",
+      "runtimeUrl": "http://127.0.0.1:8082", "gpuExpected": True
+    }
+    registry = {"llama.cpp": runtime_entry}
+    job = {
+      "runtimeName": "llama.cpp", "profileName": "qwen3.8:9b",
+      "jobSpec": {
+        "kind": "llama.cpp-chat",
+        "payload": {"model": "qwen3.8:9b", "messages": [{"role": "user", "content": "hello"}]}
+      }
+    }
+    answer = {"choices": [{"message": {"content": "managed llama answer"}}]}
+    previous_profile = server._PROFILES.pop("qwen3.8:9b", None)
+    with patch.object(server, "ensure_runtime_ready") as ensure_ready, \
+         patch.object(server, "parse_runtime_status", return_value={"status": "running", "loaded": True}), \
+         patch.object(server, "request_llama_cpp_json", return_value=answer) as request:
+      try:
+        result = server.execute_llama_cpp_job(job, registry)
+        profile_after = dict(server._PROFILES["qwen3.8:9b"])
+      finally:
+        server._PROFILES.pop("qwen3.8:9b", None)
+        if previous_profile is not None:
+          server._PROFILES["qwen3.8:9b"] = previous_profile
+
+    ensure_ready.assert_called_once_with(registry, "llama.cpp")
+    request.assert_called_once()
+    self.assertEqual(request.call_args.args[0], "/v1/chat/completions")
+    self.assertEqual(request.call_args.args[1]["model"], "qwen3.8:9b")
+    self.assertFalse(request.call_args.args[1]["stream"])
+    self.assertEqual(result, answer)
+    self.assertTrue(profile_after["loaded"])
+
+  def test_llama_cpp_discharge_refuses_an_active_server(self):
+    entry = {"runtimeName": "llama.cpp", "dischargeKind": "llama.cpp"}
+    with patch.object(server, "observe_runtime_activity", return_value={"state": "active"}), \
+         patch.object(server, "runtime_action") as runtime_action:
+      result = server.discharge_runtime("llama.cpp", entry)
+
+    self.assertFalse(result["success"])
+    self.assertIn("active", result["reason"])
+    runtime_action.assert_not_called()
+
+
 class HousekeeperComfyuiTests(unittest.TestCase):
   def setUp(self):
     self.orig_parse_runtime_status = server.parse_runtime_status

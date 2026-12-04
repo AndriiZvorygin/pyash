@@ -9,7 +9,8 @@ export const MIND_BACKEND_CHOICES = [
   { key: "minimax", value: "minimax command mind", label: "MiniMax" },
   { key: "zai", value: "zai command mind", label: "Z.AI GLM Coding Plan (streaming)" },
   { key: "vllm", value: "vllm command mind", label: "vLLM" },
-  { key: "strata", value: "strata command mind", label: "Strata (local, GPU-managed)" }
+  { key: "strata", value: "strata command mind", label: "Strata (local, GPU-managed)" },
+  { key: "llama.cpp", value: "local model command mind", label: "llama.cpp (OpenAI API, GPU-managed)" }
 ];
 
 export function canonicalizeMindBackend(raw) {
@@ -25,6 +26,7 @@ export function canonicalizeMindBackend(raw) {
   if (text === "zai" || text === "z.ai" || text === "zai-codex") return "zai command mind";
   if (text === "vllm") return "vllm command mind";
   if (text === "strata") return "strata command mind";
+  if (text === "llama.cpp" || text === "llama-cpp") return "local model command mind";
   return text;
 }
 
@@ -80,6 +82,29 @@ export async function fetchStrataModels(host, { timeoutMs = 5000 } = {}) {
     return { ok: true, models: [...new Set(models)] };
   } catch (err) {
     return { ok: false, error: String(err?.message || err), models: [] };
+  }
+}
+
+export async function fetchLlamaCppModels(host, { timeoutMs = 5000 } = {}) {
+  let timer;
+  try {
+    const controller = new AbortController();
+    timer = setTimeout(() => controller.abort(), timeoutMs);
+    const apiKey = String(process.env.LLAMACPP_API_KEY || "").trim();
+    const response = await fetch(`${String(host).replace(/\/+$/u, "")}/v1/models`, {
+      signal: controller.signal,
+      headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : undefined
+    });
+    if (!response.ok) return { ok: false, error: `status ${response.status}`, models: [] };
+    const payload = await response.json();
+    const models = (Array.isArray(payload?.data) ? payload.data : Array.isArray(payload?.models) ? payload.models : [])
+      .map((item) => item?.id ?? item?.name ?? item?.model)
+      .filter((name) => typeof name === "string" && name.trim());
+    return { ok: true, models: [...new Set(models)] };
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error), models: [] };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -307,6 +332,7 @@ export function suggestMindRelayName({ source = "", model = "", fallback = "defa
 export function defaultMindHostForSource(source = "") {
   const key = String(source || "").trim().toLowerCase();
   if (key === "strata") return "http://127.0.0.1:8081";
+  if (key === "llama.cpp") return "http://127.0.0.1:8082";
   if (key === "zai") return "https://api.z.ai/api/coding/paas/v4";
   if (key === "minimax") return "https://api.minimax.io/v1";
   if (key === "openai-api" || key === "openai-codex") {
@@ -321,6 +347,7 @@ export function defaultMindHostForSource(source = "") {
 export function defaultMindModelForSource(source = "") {
   const key = String(source || "").trim().toLowerCase();
   if (key === "strata") return "strata";
+  if (key === "llama.cpp") return "local-model";
   if (key === "zai") return "glm-5.3-flash";
   if (key === "minimax") return "MiniMax-M3.1-Flash";
   if (key === "openai-api" || key === "openai-codex") return "gpt-5-codex";

@@ -9,6 +9,7 @@ import json
 import math
 import os
 import re
+import shlex
 import signal
 import socket
 import subprocess
@@ -2692,6 +2693,15 @@ def submit_job(
         "error": "strata-chat jobSpec.payload must be map"
       }
 
+  if runtime_lower == "llama.cpp":
+    if not isinstance(job_spec, dict):
+      return {"accepted": False, "error": "llama.cpp jobSpec must be map"}
+    kind = normalize_text(job_spec.get("kind")).lower()
+    if kind != "llama.cpp-chat":
+      return {"accepted": False, "error": "llama.cpp jobSpec.kind must be llama.cpp-chat"}
+    if not isinstance(job_spec.get("payload"), dict):
+      return {"accepted": False, "error": "llama.cpp-chat jobSpec.payload must be map"}
+
   if runtime_lower == "comfyui":
     if not isinstance(job_spec, dict):
       return {
@@ -3095,7 +3105,7 @@ def discharge(payload: Dict[str, Any], runtime_registry: Optional[Dict[str, Dict
       else:
         return {"success": True, "profileName": profile_name, "discharged": False, "reason": "profile was not resident"}
       runtime_entry = runtime_registry.get(runtime_name)
-      if not runtime_entry or normalize_text(runtime_entry.get("dischargeKind")).lower() not in {"huggingface", "comfyui", "ollama", "strata"}:
+      if not runtime_entry or normalize_text(runtime_entry.get("dischargeKind")).lower() not in {"huggingface", "comfyui", "ollama", "strata", "llama.cpp"}:
         return {"success": True, "profileName": profile_name, "discharged": False, "reason": "runtime has no provider discharge hook"}
     else:
       for name in _PROFILES:
@@ -3361,6 +3371,48 @@ def parse_runtime_status(runtime_entry: Dict[str, Any]) -> Dict[str, Any]:
       "loaded": loaded,
       "contextLength": status.get("max_context") or (status.get("context") or {}).get("max_positions"),
       "message": "Strata model loaded" if loaded else "Strata API is running with its model unloaded"
+    }
+
+  if runtime_mode == "llama.cpp-openai":
+    try:
+      response = request_llama_cpp_json("/health", None, timeout_sec=8, runtime_entry=runtime_entry)
+    except Exception as err:
+      message = normalize_text(err) or "llama.cpp health probe failed"
+      match = re.search(r"request failed \((\d{3})\)", message)
+      code = int(match.group(1)) if match else 0
+      probe_status = "unknown" if 400 <= code < 500 else "starting" if code >= 500 else "stopped"
+      return {
+        "runtimeName": runtime_name,
+        "status": probe_status,
+        "containerName": container_name,
+        "runtimeMode": runtime_mode,
+        "gpuExpected": gpu_expected,
+        "gpuObserved": None,
+        "loaded": False if probe_status == "stopped" else None,
+        "message": message
+      }
+    state = normalize_text(response.get("status")).lower()
+    ready = response.get("ready") is True or state in {"ok", "ready", "healthy"}
+    if not ready:
+      return {
+        "runtimeName": runtime_name,
+        "status": "starting",
+        "containerName": container_name,
+        "runtimeMode": runtime_mode,
+        "gpuExpected": gpu_expected,
+        "gpuObserved": None,
+        "loaded": False,
+        "message": f"llama.cpp server is not ready ({state})"
+      }
+    return {
+      "runtimeName": runtime_name,
+      "status": "running",
+      "containerName": container_name,
+      "runtimeMode": runtime_mode,
+      "gpuExpected": gpu_expected,
+      "gpuObserved": None,
+      "loaded": True,
+      "message": "llama.cpp OpenAI-compatible API is ready"
     }
 
   if not container_name:
@@ -3759,6 +3811,36 @@ def observe_runtime_activity(runtime_name: str, runtime_entry: Dict[str, Any]) -
       base["reason"] = "Strata request idle grace has not elapsed"
     return base
 
+  if probe == "llama.cpp-housekeeper":
+    with _LOCK:
+      active_jobs = [
+        job for job in _JOBS.values()
+        if normalize_text(job.get("runtimeName")).lower() == runtime_name
+        and housekeeper_runtime_job_is_executing(job)
+      ]
+      previous = _RUNTIME_ACTIVITY.get(runtime_name, {})
+      if active_jobs:
+        _RUNTIME_ACTIVITY[runtime_name] = {"lastActivityAt": utc_now_iso(), "idleSince": 0.0}
+      else:
+        idle_since = float(previous.get("idleSince") or time.time())
+        last_activity = normalize_text(previous.get("lastActivityAt"))
+        _RUNTIME_ACTIVITY[runtime_name] = {"lastActivityAt": last_activity, "idleSince": idle_since}
+    if active_jobs:
+      base["state"] = "active"
+      base["lastActivityAt"] = utc_now_iso()
+      base["reason"] = f"Housekeeper has {len(active_jobs)} executing llama.cpp job(s)"
+      return base
+    elapsed = max(0.0, time.time() - idle_since)
+    base["lastActivityAt"] = last_activity
+    base["idleSeconds"] = round(elapsed, 3)
+    if elapsed >= idle_grace_seconds():
+      base["state"] = "idle"
+      base["reason"] = "llama.cpp has no executing Housekeeper job beyond idle grace"
+    else:
+      base["state"] = "cooldown"
+      base["reason"] = "llama.cpp Housekeeper idle grace has not elapsed"
+    return base
+
   if probe != "comfyui-queue":
     base["state"] = "unknown"
     base["reason"] = "runtime has no safe activity probe"
@@ -3835,6 +3917,13 @@ def runtime_gpu_residency(runtime_name: str, runtime_entry: Dict[str, Any]) -> D
       "state": "resident" if status.get("loaded") else "empty",
       "reason": "Strata reports a loaded model" if status.get("loaded") else "Strata reports no loaded model"
     }
+  if kind == "llama.cpp":
+    status = parse_runtime_status(runtime_entry)
+    if status.get("status") == "running" and status.get("loaded") is True:
+      return {"state": "resident", "reason": "llama.cpp API reports a loaded model"}
+    if runtime_is_stopped(status):
+      return {"state": "empty", "reason": "llama.cpp server is stopped"}
+    return {"state": "unknown", "reason": status.get("message") or "llama.cpp residency is unavailable"}
   if kind == "comfyui":
     with _LOCK:
       profile_loaded = any(
@@ -3860,7 +3949,7 @@ def runtime_gpu_residency(runtime_name: str, runtime_entry: Dict[str, Any]) -> D
 def run_idle_runtime_reaper_once(runtime_registry: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
   """Unload only registered, resident runtimes whose safe activity probe has elapsed."""
   outcomes: List[Dict[str, Any]] = []
-  supported = {"ollama", "comfyui", "strata", "vliw"}
+  supported = {"ollama", "comfyui", "strata", "vliw", "llama.cpp"}
   for runtime_name in sorted(runtime_registry):
     entry = runtime_registry[runtime_name]
     kind = normalize_text(entry.get("dischargeKind")).lower()
@@ -4154,6 +4243,20 @@ def capacity_plan_for_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[
       target_loaded = request_strata_json("/v1/status", None, timeout_sec=8).get("loaded") is True
     except Exception:
       target_loaded = False
+  if normalize_text(job.get("runtimeName")).lower() == "llama.cpp":
+    try:
+      loaded_models = llama_cpp_model_names(runtime_registry.get("llama.cpp") or {})
+      target_loaded = target_profile in loaded_models
+      if target_loaded:
+        with _LOCK:
+          _PROFILES[target_profile] = {
+            **_PROFILES.get(target_profile, {}),
+            "profileName": target_profile,
+            "runtimeName": "llama.cpp",
+            "loaded": True
+          }
+    except Exception:
+      target_loaded = False
   if target_loaded:
     common["decision"] = "fits"
     common["reason"] = "target profile is already warm; no additional VRAM is required"
@@ -4205,10 +4308,10 @@ def capacity_plan_for_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[
       continue
     usage = process_view.get("runtimes", {}).get(runtime_name, {})
     used_memory = int(usage.get("usedMemoryMb") or 0)
-    if discharge_kind == "strata" and activity.get("state") == "idle" and used_memory <= 0:
-      # Strata is a host process, so its host PID is intentionally not inferred
-      # from Docker container telemetry. Credit only the current deficit here;
-      # ensure_capacity_for_job always checks actual free VRAM after unloading.
+    if discharge_kind in {"strata", "llama.cpp"} and activity.get("state") == "idle" and used_memory <= 0:
+      # Host-managed model servers may not map to a Docker container PID.
+      # Credit only the current deficit here; ensure_capacity_for_job checks
+      # actual free VRAM after the provider's stop/unload action.
       used_memory = max(1, min(required - free_before, total - free_before))
     if used_memory <= 0:
       common["candidateDiagnostics"].append({
@@ -4309,6 +4412,47 @@ def discharge_runtime(runtime_name: str, runtime_entry: Dict[str, Any]) -> Dict[
       "success": True,
       "runtimeName": runtime_name,
       "reason": "idle Strata model unloaded and verified through its status API"
+    }
+  if kind == "llama.cpp":
+    activity = observe_runtime_activity(runtime_name, runtime_entry)
+    if activity.get("state") != "idle":
+      return {
+        "success": False,
+        "runtimeName": runtime_name,
+        "reason": "llama.cpp is active or its Housekeeper idle state could not be verified before stop"
+      }
+    before = parse_runtime_status(runtime_entry)
+    if runtime_is_stopped(before):
+      return {"success": True, "runtimeName": runtime_name, "reason": "llama.cpp server was already stopped"}
+    stopped = runtime_action({runtime_name: runtime_entry}, runtime_name, "stopAction")
+    if not stopped.get("success"):
+      return {
+        "success": False,
+        "runtimeName": runtime_name,
+        "reason": stopped.get("message") or "llama.cpp server stop action failed"
+      }
+    timeout_sec = max(1, int(runtime_entry.get("runtimeActionTimeoutSec") or 1800))
+    deadline = time.monotonic() + timeout_sec
+    after = parse_runtime_status(runtime_entry)
+    while not runtime_is_stopped(after) and time.monotonic() < deadline:
+      time.sleep(0.25)
+      after = parse_runtime_status(runtime_entry)
+    if not runtime_is_stopped(after):
+      return {
+        "success": False,
+        "runtimeName": runtime_name,
+        "reason": after.get("message") or "llama.cpp server did not confirm it stopped"
+      }
+    with _LOCK:
+      for profile in _PROFILES.values():
+        if normalize_text(profile.get("runtimeName")).lower() == runtime_name:
+          profile["loaded"] = False
+          profile["gpuResident"] = False
+      _RUNTIME_ACTIVITY[runtime_name] = {"lastActivityAt": "", "idleSince": time.time()}
+    return {
+      "success": True,
+      "runtimeName": runtime_name,
+      "reason": "idle llama.cpp server stopped and verified through its health endpoint"
     }
   if kind == "ollama":
     activity = observe_runtime_activity(runtime_name, runtime_entry)
@@ -4567,6 +4711,95 @@ def request_strata_json(pathname: str, payload: Optional[Dict[str, Any]] = None,
   return response
 
 
+def llama_cpp_runtime_url(runtime_entry: Optional[Dict[str, Any]] = None) -> str:
+  entry_url = normalize_text((runtime_entry or {}).get("runtimeUrl"))
+  return (
+    entry_url
+    or normalize_text(os.environ.get("GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_URL"))
+    or "http://127.0.0.1:8082"
+  ).rstrip("/")
+
+
+def request_llama_cpp_json(
+  pathname: str,
+  payload: Optional[Dict[str, Any]] = None,
+  timeout_sec: int = 30,
+  runtime_entry: Optional[Dict[str, Any]] = None
+) -> Dict[str, Any]:
+  """Call the configured llama.cpp server's OpenAI-compatible HTTP API."""
+  url = f"{llama_cpp_runtime_url(runtime_entry)}/{pathname.lstrip('/')}"
+  method = "GET" if payload is None else "POST"
+  body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+  api_key = normalize_text(os.environ.get("GPU_HOUSEKEEPER_LLAMACPP_API_KEY"))
+
+  def parse_response(raw: str) -> Dict[str, Any]:
+    try:
+      response = json.loads(raw or "{}")
+    except (TypeError, json.JSONDecodeError) as err:
+      raise RuntimeError("llama.cpp API returned invalid JSON") from err
+    if not isinstance(response, dict):
+      raise RuntimeError("llama.cpp API response must be a JSON object")
+    status = response.pop("_httpStatus", None)
+    if status is not None:
+      detail = normalize_text(response.pop("_httpBody", ""))
+      raise RuntimeError(f"llama.cpp API request failed ({status}): {detail or 'HTTP error'}")
+    return response
+
+  if (
+    accelerator_memory_backend() == "apple-unified"
+    or normalize_text((runtime_entry or {}).get("actionDriver")).lower() == "native-process"
+  ):
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+      headers["Authorization"] = f"Bearer {api_key}"
+    request = Request(
+      url,
+      data=None if payload is None else body.encode("utf-8"),
+      headers=headers,
+      method=method
+    )
+    try:
+      with urlopen(request, timeout=max(1, int(timeout_sec))) as response:
+        raw = response.read().decode("utf-8")
+    except HTTPError as err:
+      detail = err.read().decode("utf-8", errors="replace")
+      raise RuntimeError(f"llama.cpp API request failed ({err.code}): {detail or 'HTTP error'}") from err
+    except URLError as err:
+      raise RuntimeError(f"llama.cpp API request failed: {err.reason}") from err
+    return parse_response(raw)
+
+  helper_image = normalize_text(os.environ.get("GPU_HOUSEKEEPER_LLAMACPP_HELPER_IMAGE")) or "liberit/gpu-housekeeper:latest"
+  helper_script = "\n".join([
+    "import json, os, sys, urllib.error, urllib.request",
+    "url, method, body = sys.argv[1:4]",
+    "headers = {'Content-Type': 'application/json'}",
+    "key = os.environ.get('GPU_HOUSEKEEPER_LLAMACPP_API_KEY', '').strip()",
+    "if key:",
+    "  headers['Authorization'] = 'Bearer ' + key",
+    "data = None if method == 'GET' else body.encode()",
+    "req = urllib.request.Request(url, data=data, headers=headers, method=method)",
+    "try:",
+    "  with urllib.request.urlopen(req, timeout=int(sys.argv[4])) as response:",
+    "    print(response.read().decode())",
+    "except urllib.error.HTTPError as err:",
+    "  print(json.dumps({'_httpStatus': err.code, '_httpBody': err.read().decode(errors='replace')}))",
+  ])
+  args = ["run", "--rm", "--pull=never", "--network", "host", "--entrypoint", "python3"]
+  if api_key:
+    args.extend(["-e", "GPU_HOUSEKEEPER_LLAMACPP_API_KEY"])
+  args.extend([helper_image, "-c", helper_script, url, method, body, str(max(1, int(timeout_sec)))])
+  result = run_docker(args, timeout_sec=max(10, int(timeout_sec) + 10))
+  if not result.get("success"):
+    raise RuntimeError(normalize_text(result.get("message")) or "llama.cpp host-network helper failed")
+  return parse_response(result.get("stdout") or "{}")
+
+
+def llama_cpp_model_names(runtime_entry: Optional[Dict[str, Any]] = None) -> List[str]:
+  response = request_llama_cpp_json("/v1/models", None, timeout_sec=8, runtime_entry=runtime_entry)
+  entries = response.get("data") if isinstance(response.get("data"), list) else []
+  return sorted({normalize_text(item.get("id")) for item in entries if isinstance(item, dict) and normalize_text(item.get("id"))})
+
+
 def strata_context_options() -> List[int]:
   raw = normalize_text(os.environ.get("GPU_HOUSEKEEPER_STRATA_CONTEXT_OPTIONS"))
   values = []
@@ -4702,9 +4935,10 @@ def list_runtime_statuses(runtime_registry: Dict[str, Dict[str, Any]]) -> List[D
   return out
 
 
-def native_runtime_process_id(command: str) -> Optional[int]:
-  expected = f"{normalize_text(command)} serve"
-  if expected == "serve":
+def native_runtime_process_id(command: str, arguments: Optional[List[Any]] = None) -> Optional[int]:
+  configured_arguments = arguments if arguments else ["serve"]
+  expected = [normalize_text(command), *[str(value) for value in configured_arguments]]
+  if not expected[0]:
     return None
   try:
     proc = subprocess.run(
@@ -4715,7 +4949,13 @@ def native_runtime_process_id(command: str) -> Optional[int]:
     return None
   for line in normalize_text(proc.stdout).splitlines():
     fields = line.strip().split(None, 1)
-    if len(fields) != 2 or fields[1] != expected:
+    if len(fields) != 2:
+      continue
+    try:
+      actual = shlex.split(fields[1])
+    except ValueError:
+      continue
+    if actual != expected:
       continue
     try:
       return int(fields[0])
@@ -4727,9 +4967,11 @@ def native_runtime_process_id(command: str) -> Optional[int]:
 def stop_native_runtime_process(
   runtime_name: str,
   command: str,
-  process: Optional[subprocess.Popen]
+  process: Optional[subprocess.Popen],
+  arguments: Optional[List[Any]] = None
 ) -> Dict[str, Any]:
-  pid = int(process.pid) if process is not None else native_runtime_process_id(command)
+  configured_arguments = arguments if arguments else ["serve"]
+  pid = int(process.pid) if process is not None else native_runtime_process_id(command, configured_arguments)
   if not pid:
     return {
       "success": False,
@@ -4747,14 +4989,14 @@ def stop_native_runtime_process(
     else:
       os.kill(pid, signal.SIGTERM)
       deadline = time.monotonic() + 15
-      while native_runtime_process_id(command) == pid and time.monotonic() < deadline:
+      while native_runtime_process_id(command, configured_arguments) == pid and time.monotonic() < deadline:
         time.sleep(0.2)
-      if native_runtime_process_id(command) == pid:
+      if native_runtime_process_id(command, configured_arguments) == pid:
         os.kill(pid, signal.SIGKILL)
         deadline = time.monotonic() + 5
-        while native_runtime_process_id(command) == pid and time.monotonic() < deadline:
+        while native_runtime_process_id(command, configured_arguments) == pid and time.monotonic() < deadline:
           time.sleep(0.1)
-    if native_runtime_process_id(command) == pid:
+    if native_runtime_process_id(command, configured_arguments) == pid:
       return {"success": False, "status": "running", "message": "configured native runtime did not stop"}
   except Exception as err:
     return {"success": False, "status": "defective", "message": normalize_text(err) or "native runtime stop failed"}
@@ -4854,9 +5096,11 @@ def runtime_action(runtime_registry: Dict[str, Dict[str, Any]], runtime_name: st
       if action_key not in {"beginAction", "stopAction", "restartAction"}:
         return {"success": False, "status": "invalid", "message": f"unsupported native process action: {action_key}"}
       if action_key == "stopAction":
-        return stop_native_runtime_process(runtime_name, command, current_process)
+        arguments = entry.get("beginAction") if isinstance(entry.get("beginAction"), list) and entry.get("beginAction") else ["serve"]
+        return stop_native_runtime_process(runtime_name, command, current_process, arguments)
       if action_key == "restartAction":
-        result = stop_native_runtime_process(runtime_name, command, current_process)
+        arguments = entry.get("beginAction") if isinstance(entry.get("beginAction"), list) and entry.get("beginAction") else ["serve"]
+        result = stop_native_runtime_process(runtime_name, command, current_process, arguments)
         if not result.get("success"):
           return result
         current_process = None
@@ -4866,6 +5110,7 @@ def runtime_action(runtime_registry: Dict[str, Dict[str, Any]], runtime_name: st
         env = os.environ.copy()
         runtime_env = entry.get("runtimeEnvironment") if isinstance(entry.get("runtimeEnvironment"), dict) else {}
         env.update({str(key): str(value) for key, value in runtime_env.items()})
+        arguments = entry.get("beginAction") if isinstance(entry.get("beginAction"), list) and entry.get("beginAction") else ["serve"]
         log_path = normalize_text(entry.get("runtimeLogPath"))
         try:
           if log_path:
@@ -4875,7 +5120,7 @@ def runtime_action(runtime_registry: Dict[str, Dict[str, Any]], runtime_name: st
             log_handle = open(os.devnull, "w", encoding="utf-8")
           try:
             process = subprocess.Popen(
-              [command, "serve"],
+              [command, *[str(value) for value in arguments]],
               stdin=subprocess.DEVNULL,
               stdout=log_handle,
               stderr=subprocess.STDOUT,
@@ -5315,6 +5560,25 @@ def strata_model_catalog(runtime_registry: Dict[str, Dict[str, Any]], force: boo
   return dict(result)
 
 
+def llama_cpp_model_catalog(runtime_registry: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+  entry = runtime_registry.get("llama.cpp")
+  status = parse_runtime_status(entry) if entry else {"status": "missing", "message": "llama.cpp runtime is not registered"}
+  try:
+    if not entry or normalize_text(status.get("status")).lower() not in {"running", "ready", "available"}:
+      raise RuntimeError(normalize_text(status.get("message")) or "llama.cpp runtime is unavailable")
+    models = [{"name": name} for name in llama_cpp_model_names(entry)]
+    if not models:
+      raise RuntimeError("llama.cpp model catalog contains no model IDs")
+    return {"available": True, "models": models, "runtime": status, "error": ""}
+  except Exception as err:
+    return {
+      "available": False,
+      "models": [],
+      "runtime": status,
+      "error": normalize_text(err) or "llama.cpp model catalog unavailable"
+    }
+
+
 def reset_strata_model_catalog_cache() -> None:
   with _LOCK:
     _STRATA_MODEL_CATALOG_CACHE.clear()
@@ -5594,6 +5858,16 @@ def ensure_runtime_ready(runtime_registry: Dict[str, Dict[str, Any]], runtime_na
   needs_start = runtime_is_stopped(status) or (strata_cli and status.get("status") == "unknown")
   if rust_vliw and status.get("status") not in {"running", "starting"}:
     needs_start = True
+  if runtime_mode == "llama.cpp-openai" and needs_start:
+    can_start = (
+      normalize_text(entry.get("actionDriver")).lower() == "native-process"
+      or bool(normalize_text(entry.get("containerName")))
+      or bool(entry.get("beginAction"))
+    )
+    if not can_start:
+      raise RuntimeError(
+        status.get("message") or "llama.cpp endpoint is unavailable and has no configured start action"
+      )
   if needs_start:
     result = runtime_action(runtime_registry, runtime_name, "beginAction")
     if not result.get("success"):
@@ -5607,13 +5881,21 @@ def ensure_runtime_ready(runtime_registry: Dict[str, Dict[str, Any]], runtime_na
       status = parse_runtime_status(entry)
     if status.get("status") != "running":
       raise RuntimeError(status.get("message") or "Rust VLIW runtime did not become ready")
-  elif needs_start and (runtime_mode in {"native-ollama", "kubernetes-ollama"} or strata_cli):
+  elif (
+    (needs_start or (runtime_mode == "llama.cpp-openai" and status.get("status") == "starting"))
+    and (runtime_mode in {"native-ollama", "kubernetes-ollama", "llama.cpp-openai"} or strata_cli)
+  ):
     timeout_sec = 30
     if strata_cli:
       try:
         timeout_sec = max(1, int(os.environ.get("GPU_HOUSEKEEPER_STRATA_READY_TIMEOUT_SEC", "120")))
       except (TypeError, ValueError):
         timeout_sec = 120
+    elif runtime_mode == "llama.cpp-openai":
+      try:
+        timeout_sec = max(1, int(entry.get("runtimeReadyTimeoutSec") or 300))
+      except (TypeError, ValueError):
+        timeout_sec = 300
     elif runtime_mode == "kubernetes-ollama":
       try:
         timeout_sec = max(1, int(entry.get("kubernetesReadyTimeoutSec") or 180))
@@ -5625,7 +5907,9 @@ def ensure_runtime_ready(runtime_registry: Dict[str, Dict[str, Any]], runtime_na
       status = parse_runtime_status(entry)
     if status.get("status") != "running":
       label = "Strata" if strata_cli else (
-        "Kubernetes Ollama" if runtime_mode == "kubernetes-ollama" else "native Ollama"
+        "Kubernetes Ollama" if runtime_mode == "kubernetes-ollama" else (
+          "llama.cpp" if runtime_mode == "llama.cpp-openai" else "native Ollama"
+        )
       )
       raise RuntimeError(status.get("message") or f"{label} did not become available after start")
 
@@ -6270,6 +6554,43 @@ def execute_strata_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str
   return result
 
 
+def execute_llama_cpp_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+  job_spec = job.get("jobSpec")
+  if not isinstance(job_spec, dict) or normalize_text(job_spec.get("kind")).lower() != "llama.cpp-chat":
+    raise RuntimeError("unsupported llama.cpp job kind")
+  payload = job_spec.get("payload")
+  if not isinstance(payload, dict):
+    raise RuntimeError("llama.cpp-chat payload must be a map")
+  model = normalize_text(payload.get("model")) or normalize_text(job.get("profileName"))
+  if not model:
+    raise RuntimeError("llama.cpp-chat requires a model name or alias")
+
+  ensure_runtime_ready(runtime_registry, "llama.cpp")
+  runtime_entry = runtime_registry.get("llama.cpp") or {}
+  status = parse_runtime_status(runtime_entry)
+  if status.get("status") != "running" or status.get("loaded") is not True:
+    raise RuntimeError(status.get("message") or "llama.cpp model is not ready")
+
+  request = dict(payload)
+  request["model"] = model
+  request["stream"] = False
+  timeout_sec = int(job_spec.get("timeoutSec") or os.environ.get("LLAMACPP_RUNTIME_TIMEOUT_SEC", "1800"))
+  result = request_llama_cpp_json(
+    "/v1/chat/completions",
+    request,
+    timeout_sec=timeout_sec,
+    runtime_entry=runtime_entry
+  )
+  profile_name = normalize_text(job.get("profileName")) or model
+  with _LOCK:
+    _PROFILES[profile_name] = {
+      "profileName": profile_name,
+      "runtimeName": "llama.cpp",
+      "loaded": True
+    }
+  return result
+
+
 def execute_huggingface_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
   runtime_name = normalize_text(job.get("runtimeName")).lower()
   profile_name = normalize_text(job.get("profileName"))
@@ -6593,6 +6914,8 @@ def execute_job(
     return execute_ollama_job(job, runtime_registry, cancel_event=cancel_event)
   if runtime_name == "strata":
     return execute_strata_job(job, runtime_registry)
+  if runtime_name == "llama.cpp":
+    return execute_llama_cpp_job(job, runtime_registry)
   if runtime_name == "comfyui":
     return execute_comfyui_job(job, runtime_registry)
   if runtime_name == "katago":
@@ -6636,17 +6959,21 @@ def load_runtime_registry() -> Dict[str, Dict[str, Any]]:
       container_name = normalize_text(item.get("containerName"))
       discharge_kind = normalize_text(item.get("dischargeKind")).lower()
       runtime_mode = normalize_text(item.get("runtimeMode")).lower()
+      runtime_url = normalize_text(item.get("runtimeUrl"))
+      if runtime_name == "llama.cpp":
+        runtime_url = runtime_url or normalize_text(os.environ.get("GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_URL"))
       action_driver = normalize_text(item.get("actionDriver")).lower()
       housekeeper_vliw = runtime_name == "vliw" and runtime_mode == "housekeeper-vliw"
       rust_vliw_http = runtime_name == "vliw" and runtime_mode == "rust-vliw-http"
       external_strata = runtime_name == "strata" and discharge_kind == "strata"
+      external_llama_cpp = runtime_name == "llama.cpp" and runtime_mode == "llama.cpp-openai" and bool(runtime_url)
       native_ollama = runtime_name == "ollama" and runtime_mode == "native-ollama"
       kubernetes_ollama = (
         runtime_name == "ollama"
         and runtime_mode == "kubernetes-ollama"
         and action_driver == "kubernetes"
       )
-      if not runtime_name or (not container_name and not external_strata and not native_ollama and not kubernetes_ollama and not housekeeper_vliw and not rust_vliw_http):
+      if not runtime_name or (not container_name and not external_strata and not external_llama_cpp and not native_ollama and not kubernetes_ollama and not housekeeper_vliw and not rust_vliw_http):
         continue
       try:
         default_context_length = max(0, min(1_000_000, int(item.get("defaultContextLength") or 0)))
@@ -6683,7 +7010,7 @@ def load_runtime_registry() -> Dict[str, Dict[str, Any]]:
         "minimumVramRequiredMb": minimum_vram_required_mb,
         "runtimeActionTimeoutSec": runtime_action_timeout_sec,
         "runtimeReadyTimeoutSec": runtime_ready_timeout_sec,
-        "runtimeUrl": normalize_text(item.get("runtimeUrl")),
+        "runtimeUrl": runtime_url,
         "kubernetesApiUrl": normalize_text(item.get("kubernetesApiUrl")),
         "kubernetesTokenFile": normalize_text(item.get("kubernetesTokenFile")),
         "kubernetesCaFile": normalize_text(item.get("kubernetesCaFile")),
@@ -6757,6 +7084,77 @@ def load_runtime_registry() -> Dict[str, Dict[str, Any]]:
       or normalize_text(strata.get("deviceId"))
       or ("apple0" if accelerator_memory_backend() == "apple-unified" else "gpu0")
     )
+  if normalize_text(os.environ.get("GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_URL")):
+    llama_command = normalize_text(os.environ.get("GPU_HOUSEKEEPER_LLAMACPP_COMMAND"))
+    llama_args = []
+    try:
+      parsed_args = json.loads(os.environ.get("GPU_HOUSEKEEPER_LLAMACPP_ARGS", "[]"))
+      if isinstance(parsed_args, list):
+        llama_args = [str(value) for value in parsed_args]
+    except (TypeError, json.JSONDecodeError):
+      llama_args = []
+    registry.setdefault("llama.cpp", {
+      "runtimeName": "llama.cpp",
+      "runtimeMode": "llama.cpp-openai",
+      "runtimeUrl": normalize_text(os.environ.get("GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_URL")),
+      "containerName": normalize_text(os.environ.get("GPU_HOUSEKEEPER_LLAMACPP_CONTAINER")),
+      "actionDriver": "native-process" if llama_command else "",
+      "runtimeCommand": llama_command,
+      "beginAction": llama_args,
+      "gpuExpected": True,
+      "stopAction": [],
+      "restartAction": [],
+      "activityProbe": "llama.cpp-housekeeper",
+      "dischargeKind": "",
+      "concurrencySafe": False
+    })
+  if "llama.cpp" in registry:
+    llama_cpp = registry["llama.cpp"]
+    llama_cpp["runtimeMode"] = "llama.cpp-openai"
+    llama_cpp["runtimeUrl"] = (
+      normalize_text(os.environ.get("GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_URL"))
+      or normalize_text(llama_cpp.get("runtimeUrl"))
+    )
+    llama_cpp["activityProbe"] = "llama.cpp-housekeeper"
+    try:
+      configured_floor = os.environ.get("GPU_HOUSEKEEPER_LLAMACPP_VRAM_REQUIRED_MB")
+      llama_cpp["minimumVramRequiredMb"] = max(0, int(configured_floor or llama_cpp.get("minimumVramRequiredMb") or 0))
+    except (TypeError, ValueError):
+      llama_cpp["minimumVramRequiredMb"] = 0
+    try:
+      llama_cpp["runtimeReadyTimeoutSec"] = max(1, int(os.environ.get("GPU_HOUSEKEEPER_LLAMACPP_READY_TIMEOUT_SEC") or llama_cpp.get("runtimeReadyTimeoutSec") or 300))
+    except (TypeError, ValueError):
+      llama_cpp["runtimeReadyTimeoutSec"] = 300
+    llama_cpp["deviceId"] = (
+      normalize_text(os.environ.get("GPU_HOUSEKEEPER_LLAMACPP_DEVICE_ID"))
+      or normalize_text(llama_cpp.get("deviceId"))
+      or ("apple0" if accelerator_memory_backend() == "apple-unified" else "gpu0")
+    )
+    llama_cpp["containerName"] = (
+      normalize_text(os.environ.get("GPU_HOUSEKEEPER_LLAMACPP_CONTAINER"))
+      or normalize_text(llama_cpp.get("containerName"))
+    )
+    llama_command = normalize_text(os.environ.get("GPU_HOUSEKEEPER_LLAMACPP_COMMAND"))
+    if llama_command:
+      llama_cpp["actionDriver"] = "native-process"
+      llama_cpp["runtimeCommand"] = llama_command
+      try:
+        parsed_args = json.loads(os.environ.get("GPU_HOUSEKEEPER_LLAMACPP_ARGS", "[]"))
+        if isinstance(parsed_args, list):
+          llama_cpp["beginAction"] = [str(value) for value in parsed_args]
+      except (TypeError, json.JSONDecodeError):
+        llama_cpp["beginAction"] = []
+    container_name = normalize_text(llama_cpp.get("containerName"))
+    if container_name and normalize_text(llama_cpp.get("actionDriver")).lower() != "native-process":
+      if not isinstance(llama_cpp.get("beginAction"), list) or not llama_cpp["beginAction"]:
+        llama_cpp["beginAction"] = ["start", container_name]
+      if not isinstance(llama_cpp.get("stopAction"), list) or not llama_cpp["stopAction"]:
+        llama_cpp["stopAction"] = ["stop", container_name]
+      if not isinstance(llama_cpp.get("restartAction"), list) or not llama_cpp["restartAction"]:
+        llama_cpp["restartAction"] = ["restart", container_name]
+    if normalize_text(llama_cpp.get("dischargeKind")).lower() != "llama.cpp":
+      if normalize_text(llama_cpp.get("containerName")) or normalize_text(llama_cpp.get("actionDriver")).lower() == "native-process":
+        llama_cpp["dischargeKind"] = "llama.cpp"
   return registry
 
 
@@ -7330,6 +7728,10 @@ class Handler(BaseHTTPRequestHandler):
 
     if self.path == "/runtime/strata/models":
       json_response(self, 200, strata_model_catalog(self.runtime_registry))
+      return
+
+    if self.path == "/runtime/llama.cpp/models":
+      json_response(self, 200, llama_cpp_model_catalog(self.runtime_registry))
       return
 
     if self.path == "/runtime/strata/context":

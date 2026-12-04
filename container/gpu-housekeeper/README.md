@@ -299,6 +299,7 @@ The available managed job features depend on each host's runtime registry:
 | `katago` | Go analysis and runtime lifecycle operations | Check the KataGo entry in `/runtime`. |
 | `huggingface` | The configured Criterion sequence-to-sequence service | Check the Hugging Face entry in `/runtime`. |
 | `strata` | Strata chat/model work on a configured Strata host | Check `/runtime` and `/runtime/strata/models`. |
+| `llama.cpp` | OpenAI-compatible chat requests to a configured llama-server | Check `/runtime` and `/runtime/llama.cpp/models`. |
 | `vliw` | Canonical `pyac-pack-execute` jobs through the Rust/WGPU service | `/runtime/vliw` must report `runtimeMode: rust-vliw-http` and protocol v1. |
 | Kubernetes-managed Ollama | Ollama jobs through the opt-in Kubernetes runtime profile | `/snapshot` reports `capabilities.kubernetesRuntimeControl`; `/runtime` shows `runtimeMode`. |
 
@@ -308,6 +309,31 @@ host but absent from another. Housekeeper does not copy weights between hosts
 or silently pull missing models. Model pulls are explicit, require host-side
 authorization, and can be pinned to a host with `targetHostId`; see
 [model installation and provisioning](#model-installation-and-provisioning).
+
+### llama.cpp server
+
+Set `GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_URL` to the llama-server base URL to
+register the runtime. On Linux, the Housekeeper reaches loopback endpoints
+through its host-network helper; keep llama-server bound to loopback. The
+server must implement `/health`, `/v1/models`, and OpenAI Chat Completions.
+`/runtime/llama.cpp/models` reports its model IDs. Set
+`GPU_HOUSEKEEPER_LLAMACPP_API_KEY` only when the server requires bearer auth.
+
+For lifecycle control, set `GPU_HOUSEKEEPER_LLAMACPP_CONTAINER` to a Docker
+container name; Housekeeper can then start it and stop it after the safe idle
+grace. A host process managed outside Docker remains queryable and GPU-admitted,
+but Housekeeper will not stop it. If the server is in Docker, publish its API
+on host loopback (for example `127.0.0.1:8082:8082`). Configure llama-server's
+GPU offload, such as `--n-gpu-layers`, when starting it. Chat jobs must declare
+an explicit `resourceRequest.vramRequiredMb`; Pyash uses
+`PYA_LLAMACPP_VRAM_REQUIRED_MB` for that value.
+
+Housekeeper can also own a native server process with
+`GPU_HOUSEKEEPER_LLAMACPP_COMMAND` and `GPU_HOUSEKEEPER_LLAMACPP_ARGS`, where
+the latter is a JSON array of `llama-server` arguments. The executable, model,
+and accelerator libraries must be available inside the Housekeeper container;
+in this mode its runtime URL should be `http://127.0.0.1:8082`. Leave the
+command unset to connect to an independently managed server.
 
 Model choice and host choice are separate. A Pyash request names its runtime
 and model; federation chooses an eligible host for that request. It does not
