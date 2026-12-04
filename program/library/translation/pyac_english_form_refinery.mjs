@@ -167,6 +167,7 @@ export function parsePyacEnglishFormRefineryConfig(source) {
   const config = {
     format,
     model: text(metadata.model) || "qwen3.5:9b",
+    housekeeperTargetHostId: text(metadata["housekeeper-target-host-id"]).toLowerCase(),
     promptRevision: text(metadata["prompt-revision"]) || PYAC_ENGLISH_FORM_PROMPT_REVISION,
     batchSize: Number(metadata["batch-size"] ?? 64),
     parallelism: Number(metadata.parallelism ?? 4),
@@ -424,6 +425,7 @@ export function createQueuedMindPyacEnglishFormTransport({
   interpret: interpretFn,
   parse: parseFn,
   model = "qwen3.5:9b",
+  housekeeperTargetHostId = "",
   maxOutputTokens = 512,
   timeoutMs = 1800000
 } = {}) {
@@ -438,6 +440,7 @@ export function createQueuedMindPyacEnglishFormTransport({
     if (!id) throw invalid("queued Pyac English form transport requires a stable handle id");
     const jobSpec = {
       kind: "ollama-generate",
+      ...(text(housekeeperTargetHostId) ? { housekeeperTargetHostId: text(housekeeperTargetHostId).toLowerCase() } : {}),
       prompt: String(input.prompt),
       model: text(model) || "qwen3.5:9b",
       stream: false,
@@ -865,6 +868,7 @@ export async function runPyacEnglishFormRefinery({
     interpret: interpretFn,
     parse: parseFn,
     model: config.model,
+    housekeeperTargetHostId: config.housekeeperTargetHostId,
     maxOutputTokens: config.maxOutputTokens
   });
 

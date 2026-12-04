@@ -1,6 +1,7 @@
 su name translation_pyac_english_form_refinery be map def
 su text "format" ob text "pyac-english-form-refinery-v1" ya
 su text "model" ob text "qwen3.5:9b" ya
+su text "housekeeper-target-host-id" ob text "swac" ya
 su text "prompt-revision" ob text "source-grounded-unique-english-compound-fallback-v2" ya
 su text "source-volume-path" ob text "../pyac/dictionary/reference.pyac" ya
 su text "source-decoder-path" ob text "../pyac/target/release/pyac-dictionary" ya

@@ -2238,6 +2238,16 @@ def select_fastest_route_candidate(
   return next((item for item in equally_viable if item.get("hostId") == host_id), equally_viable[0]), "capacity-score"
 
 
+def local_capacity_wait_active() -> bool:
+  with _LOCK:
+    return any(
+      not bool(job.get("forwarded", False))
+      and normalize_text(job.get("status")).lower() == "queued"
+      and normalize_text(job.get("message")).lower() == "waiting for gpu capacity"
+      for job in _JOBS.values()
+    )
+
+
 def select_route(payload: Dict[str, Any], job: Dict[str, Any], runtime_registry: Dict[str, Dict[str, Any]], host_id: str) -> Dict[str, Any]:
   depth = route_forward_depth(payload)
   visited = set(route_visited_hosts(payload))
@@ -2319,6 +2329,30 @@ def select_route(payload: Dict[str, Any], job: Dict[str, Any], runtime_registry:
       candidates.append(candidate)
 
   immediate = [item for item in candidates if item.get("available") and item.get("immediate")]
+  if depth == 0 and local_capacity_wait_active():
+    remote_available = [
+      item for item in candidates
+      if normalize_text(item.get("hostId")).lower() != normalize_text(host_id).lower()
+      and item.get("available")
+    ]
+    if remote_available:
+      remote_immediate = [item for item in remote_available if item.get("immediate")]
+      if remote_immediate:
+        selected, _selection_policy = select_fastest_route_candidate(remote_immediate, host_id)
+      else:
+        selected = min(remote_available, key=lambda item: (
+          int(item.get("queueDepth") or 0),
+          -int(item.get("score") or 0),
+          -int(item.get("routePriority") or 0),
+          normalize_text(item.get("hostId")).lower()
+        ))
+      return {
+        "selected": selected,
+        "candidates": candidates,
+        "forwarded": True,
+        "reason": "local GPU capacity reserved for a queued job",
+        "selectionPolicy": "local-capacity-reservation"
+      }
   if immediate:
     selected, selection_policy = select_fastest_route_candidate(immediate, host_id)
     return {

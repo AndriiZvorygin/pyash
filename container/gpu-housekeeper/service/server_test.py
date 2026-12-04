@@ -4346,6 +4346,64 @@ class HousekeeperFederationTests(unittest.TestCase):
     self.assertFalse(route["forwarded"])
     self.assertEqual(route["selected"]["hostId"], "mriczo")
 
+  def test_local_capacity_wait_routes_peer_capable_work_to_busy_peer_queue(self):
+    server.configured_peers = lambda: {"swac": "http://swac:18886"}
+    server._JOBS["strata-waiting"] = {
+      "remoteJobId": "strata-waiting",
+      "runtimeName": "strata",
+      "status": "queued",
+      "message": "waiting for GPU capacity",
+      "executionHostId": "mriczo",
+      "forwarded": False
+    }
+    server.local_route_state = lambda _job, _registry, _host: {
+      "hostId": "mriczo", "available": True, "immediate": False,
+      "score": 30, "reason": "local execution slot occupied"
+    }
+    server.peer_route_candidate = lambda host_id, url, _job: {
+      "hostId": host_id, "url": url, "available": True, "immediate": False,
+      "deferable": True, "busy": True, "queueDepth": 1, "score": 120,
+      "reason": "peer execution slot occupied"
+    }
+
+    route = server.select_route(
+      {}, {"runtimeName": "ollama", "profileName": "qwen3.5:9b", "jobSpec": {}},
+      {"ollama": {}}, "mriczo"
+    )
+
+    self.assertTrue(route["forwarded"])
+    self.assertEqual(route["selected"]["hostId"], "swac")
+    self.assertEqual(route["selectionPolicy"], "local-capacity-reservation")
+    self.assertEqual(route["reason"], "local GPU capacity reserved for a queued job")
+
+  def test_local_capacity_wait_falls_back_locally_when_no_peer_can_run_job(self):
+    server.configured_peers = lambda: {"swac": "http://swac:18886"}
+    server._JOBS["strata-waiting"] = {
+      "remoteJobId": "strata-waiting",
+      "runtimeName": "strata",
+      "status": "queued",
+      "message": "waiting for GPU capacity",
+      "executionHostId": "mriczo",
+      "forwarded": False
+    }
+    server.local_route_state = lambda _job, _registry, _host: {
+      "hostId": "mriczo", "available": True, "immediate": False,
+      "score": 30, "reason": "local execution slot occupied"
+    }
+    server.peer_route_candidate = lambda host_id, url, _job: {
+      "hostId": host_id, "url": url, "available": False,
+      "reason": "runtime not managed on peer"
+    }
+
+    route = server.select_route(
+      {}, {"runtimeName": "strata", "profileName": "qwen4", "jobSpec": {}},
+      {"strata": {}}, "mriczo"
+    )
+
+    self.assertFalse(route["forwarded"])
+    self.assertEqual(route["selected"]["hostId"], "mriczo")
+    self.assertEqual(route["selectionPolicy"], "local-queued")
+
   def test_peer_route_includes_its_model_load_estimate(self):
     responses = iter([
       {
