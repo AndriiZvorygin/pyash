@@ -2986,15 +2986,21 @@ class HousekeeperCapacityTests(unittest.TestCase):
     server._JOBS["ollama-waiting"] = {
       "runtimeName": "ollama", "status": "running", "message": "waiting for GPU capacity"
     }
+    server._JOBS["ollama-forwarded-active"] = {
+      "runtimeName": "ollama", "status": "running", "message": "running",
+      "executionHostId": "swac", "forwarded": True
+    }
     server.run_docker = lambda *_args, **_kwargs: {"success": True, "stdout": "quiet"}
-    activity = server.observe_runtime_activity("ollama", server.DEFAULT_RUNTIME_REGISTRY["ollama"])
+    with patch.object(server.Handler, "host_id", "mriczo"):
+      activity = server.observe_runtime_activity("ollama", server.DEFAULT_RUNTIME_REGISTRY["ollama"])
     self.assertEqual(activity["state"], "idle")
 
     server._JOBS["ollama-active"] = {
       "runtimeName": "ollama", "status": "running", "message": "running"
     }
     server.run_docker = lambda *_args, **_kwargs: self.fail("active execution must be checked before logs")
-    activity = server.observe_runtime_activity("ollama", server.DEFAULT_RUNTIME_REGISTRY["ollama"])
+    with patch.object(server.Handler, "host_id", "mriczo"):
+      activity = server.observe_runtime_activity("ollama", server.DEFAULT_RUNTIME_REGISTRY["ollama"])
     self.assertEqual(activity["state"], "active")
 
   def test_ollama_discharge_unloads_and_verifies_models(self):

@@ -3630,7 +3630,17 @@ def comfyui_queue_has_work(queue: Dict[str, Any]) -> bool:
   return False
 
 
+def job_runs_on_this_housekeeper(job: Dict[str, Any]) -> bool:
+  execution_host_id = normalize_text(job.get("executionHostId")).lower()
+  local_host_id = normalize_text(getattr(Handler, "host_id", "")).lower() if "Handler" in globals() else ""
+  if execution_host_id and local_host_id:
+    return execution_host_id == local_host_id
+  return not bool(job.get("forwarded", False))
+
+
 def housekeeper_runtime_job_is_executing(job: Dict[str, Any]) -> bool:
+  if not job_runs_on_this_housekeeper(job):
+    return False
   if normalize_text(job.get("status")).lower() != "running":
     return False
   message = normalize_text(job.get("message")).lower()
@@ -3670,7 +3680,7 @@ def observe_runtime_activity(runtime_name: str, runtime_entry: Dict[str, Any]) -
       active_jobs = [
         job for job in _JOBS.values()
         if normalize_text(job.get("runtimeName")).lower() == runtime_name
-        and normalize_text(job.get("status")).lower() == "running"
+        and housekeeper_runtime_job_is_executing(job)
       ]
       previous = _RUNTIME_ACTIVITY.get(runtime_name, {})
       if active_jobs:
