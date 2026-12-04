@@ -1088,6 +1088,11 @@ export async function inspectPyacEnglishFormRefinery({
   }
   const latest = mapLatestDecisions(decisions);
   const activeKeys = new Set(catalogRows.map((row) => text(row.pyacKey)));
+  const acceptedDecisionKeys = new Set([...latest]
+    .filter(([, row]) => row.status === "accepted-llm")
+    .map(([key]) => key));
+  const acceptedKeys = new Set([...activeKeys, ...acceptedDecisionKeys]);
+  const pendingPromotionCount = [...acceptedDecisionKeys].filter((key) => !activeKeys.has(key)).length;
   const terminalKeys = new Set(activeKeys);
   for (const [key, row] of latest) if (isTerminalStatus(row.status)) terminalKeys.add(key);
   const remainingEntryCount = worklist.filter((row) => !terminalKeys.has(text(row.pyacKey))).length;
@@ -1109,7 +1114,9 @@ export async function inspectPyacEnglishFormRefinery({
     lockOwnerPid,
     eligibleEntryCount: coverage.eligibleEntryCount,
     coverage,
-    acceptedCount: worklist.filter((row) => activeKeys.has(text(row.pyacKey))).length,
+    acceptedCount: acceptedKeys.size,
+    promotedCount: activeKeys.size,
+    pendingPromotionCount,
     uncertainCount: [...latest.values()].filter((row) => row.status === "uncertain-llm").length,
     failedCount: [...latest.values()].filter((row) => row.status === "failed").length,
     remainingEntryCount,
