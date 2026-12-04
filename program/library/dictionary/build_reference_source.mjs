@@ -211,6 +211,13 @@ function decodeJsonRows(rows, label) {
   });
 }
 
+export function parsePyacWordNetCitationRows(source) {
+  return decodeJsonRows(parseMapRows(
+    source,
+    "translation_pyac_wordnet_citations"
+  ).filter((sentence) => sentence.su.text !== "format" && sentence.su.text !== "metadata"), "Pyac WordNet citations");
+}
+
 function buildUniqueTargetIndex(entries, atomRows = pyashWords) {
   const variants = new Map();
   const add = (surface, sequence) => {
@@ -616,6 +623,7 @@ export function buildAcceptedReferenceSource({
   sumoConceptLinkRows = [],
   curatedGlosses = [],
   wiktionaryLinks = [],
+  pyacWordNetCitations = [],
   render = true
 } = {}) {
   const entriesByKey = new Map();
@@ -697,6 +705,53 @@ export function buildAcceptedReferenceSource({
     addWordNetSense(entry, candidate);
     activeSenseToSequence.set(candidate.senseId, [...candidate.pyashSequence]);
   }
+
+  // The Pyac reference dictionary owns source citations for Pyac dictionary
+  // keys. These rows are citation and gloss data, not active atom-to-sense
+  // assignments; the bridge above remains the source for those assignments.
+  for (const entry of entriesByKey.values()) {
+    entry.sourceLinks = entry.sourceLinks.filter((link) => link.dataset !== "wordnet");
+    entry.sourceLinkIdentities = new Set(entry.sourceLinks.map((link) =>
+      `${link.dataset}\u0000${link.release}\u0000${link.identifier}\u0000${link.relation}`
+    ));
+    entry.sourceGlosses = entry.sourceGlosses.filter((gloss) => gloss.dataset !== "wordnet");
+    entry.sourceGlossIdentities = new Set(entry.sourceGlosses.map((gloss) =>
+      `${gloss.language}\u0000${gloss.dataset}\u0000${gloss.release}\u0000${gloss.identifier}\u0000${gloss.text}`
+    ));
+  }
+  const citedKeys = new Set();
+  let pyacWordNetCitationLinkCount = 0;
+  for (const record of pyacWordNetCitations) {
+    if (!Array.isArray(record?.pyashSequence) || record.pyashSequence.length === 0) {
+      throw new Error("Pyac WordNet citation row has no Pyash key sequence");
+    }
+    const sequence = canonicalizeSequence(record.pyashSequence);
+    const key = sequenceKey(sequence);
+    if (citedKeys.has(key)) throw new Error(`Pyac WordNet citation snapshot repeats key ${key}`);
+    citedKeys.add(key);
+    if (!Array.isArray(record.links) || record.links.length === 0) {
+      throw new Error(`Pyac WordNet citation snapshot has no links for ${key}`);
+    }
+    const entry = getEntry(sequence);
+    for (const form of record.englishForms ?? []) {
+      addForm(entry, "en", form.surface);
+    }
+    const glosses = new Map((record.glosses ?? []).map((gloss) => [
+      `${gloss.release}\u0000${gloss.id}\u0000${gloss.language}`,
+      gloss
+    ]));
+    for (const link of record.links) {
+      if (link.relation !== "exact-sense" || !/^[anrvs]:\d{8}-[anrvs]$/u.test(link.id ?? "")) {
+        throw new Error(`Pyac WordNet citation for ${key} is malformed: ${JSON.stringify(link)}`);
+      }
+      const gloss = glosses.get(`${link.release}\u0000${link.id}\u0000en`);
+      if (!gloss?.text) throw new Error(`Pyac WordNet citation ${link.id} has no English gloss`);
+      addSourceLink(entry, "wordnet", link.release, link.id, link.relation);
+      addSourceGloss(entry, gloss.language, "wordnet", gloss.release, gloss.id, gloss.text);
+      pyacWordNetCitationLinkCount += 1;
+    }
+  }
+
   const compoundsWithoutSense = new Map();
   for (const compound of compoundEntries) {
     if (!compound.pyashSequence?.length) continue;
@@ -848,6 +903,8 @@ export function buildAcceptedReferenceSource({
     compoundEntries: compoundEntries.length,
     acceptedWordNetSenseCandidates: selectedSenses.candidateCount,
     selectedWordNetSenses: selectedSenses.winners.length,
+    pyacWordNetCitationEntries: pyacWordNetCitations.length,
+    pyacWordNetCitationLinks: pyacWordNetCitationLinkCount,
     resolvedSenseCollisionGroups: selectedSenses.collisionGroups,
     droppedSenseRows: Object.fromEntries(
       Object.entries(selectedSenses.drops).map(([reason, bucket]) => [reason, bucket.count])
@@ -909,7 +966,8 @@ export async function loadReferenceSourceInputs() {
     legacyDictionaries,
     vocabularyReviewSource,
     curatedGlossSource,
-    wiktionarySource
+    wiktionarySource,
+    pyacWordNetCitationSource
   ] = await Promise.all([
     loadEnglishWordNetBridges(),
     readFile(translation("compound_coverage_curated.pya"), "utf8"),
@@ -934,7 +992,8 @@ export async function loadReferenceSourceInputs() {
     }))),
     readFile(translation("vocabulary_entry_reviews.pya"), "utf8"),
     readFile(translation("curated_glosses.pya"), "utf8"),
-    readFile(translation("wiktionary_links.pya"), "utf8")
+    readFile(translation("wiktionary_links.pya"), "utf8"),
+    readFile(translation("pyac_wordnet_citations.pya"), "utf8")
   ]);
   const curatedEntries = parseCompoundLexicon(curatedSource, {
     name: "translation_compounds_derived_curated",
@@ -1002,6 +1061,7 @@ export async function loadReferenceSourceInputs() {
       if (!pya.length || typeof article !== "string" || !article.trim()) return [];
       return [{ pyashSequence: pya, article: article.trim() }];
     });
+  const pyacWordNetCitations = parsePyacWordNetCitationRows(pyacWordNetCitationSource);
   const harvested = harvestWiktionary(wiktionaryLinks.map((record) => record.article));
   const definitionByArticle = new Map(harvested.map((row) => [row.entry, row.definition]));
   for (const record of wiktionaryLinks) {
@@ -1023,7 +1083,8 @@ export async function loadReferenceSourceInputs() {
     sumoRows,
     sumoConceptLinkRows,
     curatedGlosses: curatedGlossRows,
-    wiktionaryLinks
+    wiktionaryLinks,
+    pyacWordNetCitations
   };
 }
 

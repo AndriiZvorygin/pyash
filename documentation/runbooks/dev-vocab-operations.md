@@ -46,6 +46,7 @@ as PYA_MIND_RESPONSE and PYA_*_FIXTURE are unset.
 | Inspect a sweep decision or prompt | Read the run's <code>.pya</code> artifact with <code>node command/pya_to_json.mjs PATH --pretty</code> | Use <code>progress.pya</code>, <code>component-compositions.pya</code>, <code>sense-compound-decisions.pya</code>, and <code>translation-failures.pya</code>; avoid dumping a large newspaper. |
 | Inspect a translation-to-VLIW run | <code>node command/read_translation_refinery.mjs RUN_ID [CHECKPOINT_CWD]</code> | This reads saved checkpoints; it does not rerun the translation. |
 | Add an atom, compound, or sense link | Follow “Add or update a vocabulary entry” below | Write to the canonical catalog, then run the narrow validation and refresh derived indexes if needed. |
+| Refresh local WordNet citations from Pyac | <code>node command/sync_pyac_wordnet_citations.mjs</code> | Imports exact Pyac dictionary citations and glosses into the generated Pyash reference source; this does not select active Pyash atom senses. |
 
 ### Resolve multiple senses on one atom
 
@@ -324,6 +325,13 @@ catalogs plus the SUMO mapping source
 cannot rebuild it. Do not fabricate the input and do not hand-edit the
 generated snapshot. Rebuild it in an environment that has the source, then
 verify that it matches the promoted catalogs before publishing it.
+
+The generated reference also mirrors WordNet exact-sense citations and glosses
+from the sibling Pyac reference volume. When Pyac publishes citation changes,
+run <code>node command/sync_pyac_wordnet_citations.mjs</code> before rebuilding
+the Pyash reference. The snapshot records the Pyac commit and volume hash. These
+are dictionary source links; active Pyash atom assignments remain controlled by
+the bridge and collision-review catalogs.
 
 The generated catalogs exceed GitHub's 50 MB recommendation. Treat any move to
 Git LFS as its own decision, taken separately from a sweep and never while one

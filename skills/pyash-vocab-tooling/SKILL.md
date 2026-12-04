@@ -76,6 +76,14 @@ supporting evidence rather than identity.
 - Do not commit ignored run artifacts, newspapers, prompts, responses, or
   unpromoted decision history. Publish only intended active vocabulary.
 
+The generated reference dictionary mirrors exact WordNet citations and glosses
+from the authoritative Pyac reference volume. When that volume changes, refresh
+the checked-in citation snapshot with
+<code>node command/sync_pyac_wordnet_citations.mjs</code> before rebuilding the
+Pyash reference. The sync records the Pyac commit and volume hash. It updates
+dictionary source links and glosses only; Pyash's active atom-to-sense
+assignments remain in the bridge and collision-review catalogs.
+
 ## Validation
 
 Run the narrow test group for the changed vocabulary type, query the resulting
