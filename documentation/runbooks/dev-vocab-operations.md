@@ -47,6 +47,45 @@ as PYA_MIND_RESPONSE and PYA_*_FIXTURE are unset.
 | Inspect a translation-to-VLIW run | <code>node command/read_translation_refinery.mjs RUN_ID [CHECKPOINT_CWD]</code> | This reads saved checkpoints; it does not rerun the translation. |
 | Add an atom, compound, or sense link | Follow “Add or update a vocabulary entry” below | Write to the canonical catalog, then run the narrow validation and refresh derived indexes if needed. |
 | Refresh local WordNet citations from Pyac | <code>node command/sync_pyac_wordnet_citations.mjs</code> | Imports exact Pyac dictionary citations and glosses into the generated Pyash reference source; this does not select active Pyash atom senses. |
+| Fill missing unique English forms | Read <code>node command/pyac_english_form_refinery_status.mjs</code>, then run <code>node command/pyac_english_form_refinery.mjs</code> | Reads the authoritative sibling Pyac volume, queues proposals through Housekeeper, and promotes accepted forms to the Pyash catalog. Pyac synchronization is separate. |
+
+### Fill missing unique English forms
+
+Eligibility comes from the compiled sibling volume
+<code>../pyac/dictionary/reference.pyac</code>, decoded by the already-built
+<code>../pyac/target/release/pyac-dictionary</code>. Both paths are configured
+in <code>program/library/translation/pyac_english_form_refinery.pya</code>.
+Do not substitute the generated Pyash reference projection: its volume and
+source-link counts differ from Pyac's authoritative counts.
+
+Inspect progress without starting inference:
+
+~~~sh
+node command/pyac_english_form_refinery_status.mjs
+~~~
+
+Before the first run, status decodes the local Pyac volume and reports the
+coverage and eligible queue size without submitting model work.
+
+Start or resume the bounded queue:
+
+~~~sh
+node command/pyac_english_form_refinery.mjs
+~~~
+
+The worklist contains source-linked Pyac entries without a unique English
+surface. Uniqueness follows case-preserving NFC normalization and
+whitespace/hyphen folding; English forms ending in <code>_</code> are grammar
+markers and do not count. Qwen can propose a specific established English word
+or concise compound using attached citations and glosses. All inference goes
+through GPU Housekeeper.
+
+Accepted rows are promoted incrementally to
+<code>program/library/translation/pyac_english_unique_forms.pya</code>. Each row
+has one form per Pyac key and cites source links attached to that key. Prompts,
+uncertain outcomes, and operational failures remain under ignored
+<code>artifacts/</code>. This workflow updates the Pyash catalog only; the Pyac
+agent owns synchronizing accepted forms into Pyac source data.
 
 ### Resolve multiple senses on one atom
 

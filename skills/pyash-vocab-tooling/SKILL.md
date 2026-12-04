@@ -36,6 +36,9 @@ guide, and never reset, stash, or switch that active checkout.
 - Propose an atom with <code>node command/vocab_atom_suggest.mjs "CONCEPT"</code>.
 - Add a compound from existing atoms with
   <code>node command/compound_catalog_add.mjs "TARGET" "GLOSS" MODIFIER HEAD</code>.
+- Read unique-English-form refinery status with
+  <code>node command/pyac_english_form_refinery_status.mjs</code>; resume its
+  Housekeeper-backed queue with <code>node command/pyac_english_form_refinery.mjs</code>.
 - Review one exact WordNet entry with
   <code>node command/vocabulary_entry_review.mjs ENTRY.pya</code>.
 - For Chinese character links, follow
@@ -83,6 +86,28 @@ the checked-in citation snapshot with
 Pyash reference. The sync records the Pyac commit and volume hash. It updates
 dictionary source links and glosses only; Pyash's active atom-to-sense
 assignments remain in the bridge and collision-review catalogs.
+
+## Unique English forms for Pyac entries
+
+The refinery reads the authoritative sibling Pyac volume at
+<code>../pyac/dictionary/reference.pyac</code>, decoded by the prebuilt
+<code>../pyac/target/release/pyac-dictionary</code>. It does not use the
+generated Pyash reference snapshot to determine eligibility. It considers
+source-linked entries without a unique English form under Pyac lookup:
+case-preserving NFC with whitespace/hyphen folding, excluding grammar-marker
+forms ending in <code>_</code>. Qwen may propose a specific established English
+word or concise compound grounded in the entry's source citations and glosses.
+All inference goes through GPU Housekeeper.
+
+Use the status command to inspect the saved worklist, decisions, active lock,
+and accepted count without starting inference. Before a first run it decodes the
+local Pyac volume to calculate coverage and queue size. The refinery command
+resumes its bounded queue and writes accepted rows incrementally to
+<code>program/library/translation/pyac_english_unique_forms.pya</code>. This
+accepted-only Pyash catalog cites source links attached to the same Pyac key.
+Prompts and nonaccepted history remain in ignored <code>artifacts/</code>.
+Syncing these accepted forms into the Pyac source volume is a separate
+Pyac-owned workflow.
 
 ## Validation
 

@@ -21,6 +21,11 @@ import {
 import { loadEnglishGrammarCatalog } from "../translation/english_grammar.mjs";
 import { collectOperationSignatures } from "./operation_signatures.mjs";
 import { defaultVerbSpelling } from "./verb_defaults.mjs";
+import {
+  normalizePyacEnglishSurface,
+  parsePyacEnglishUniqueFormCatalog,
+  pyacEnglishEvidenceId
+} from "../translation/pyac_english_forms.mjs";
 
 const OUTPUT = new URL("./reference.pya", import.meta.url);
 const RELEASE = "Open English WordNet 2025";
@@ -624,6 +629,7 @@ export function buildAcceptedReferenceSource({
   curatedGlosses = [],
   wiktionaryLinks = [],
   pyacWordNetCitations = [],
+  pyacEnglishUniqueForms = [],
   render = true
 } = {}) {
   const entriesByKey = new Map();
@@ -881,6 +887,52 @@ export function buildAcceptedReferenceSource({
     }
   }
 
+  const pyacEnglishFormKeys = new Set();
+  for (const record of pyacEnglishUniqueForms) {
+    const pyacKey = String(record?.pyacKey ?? "").trim();
+    const surface = String(record?.surface ?? "").normalize("NFC").trim();
+    if (!pyacKey || !surface || record.status !== "accepted-llm") {
+      throw new Error(`Pyac English form catalog row is incomplete: ${JSON.stringify(record)}`);
+    }
+    const sourceKey = sequenceKey(canonicalizeSequence(pyacKey.split(/\s+/u).filter(Boolean)));
+    if (pyacEnglishFormKeys.has(sourceKey)) {
+      throw new Error(`Pyac English form catalog repeats entry ${sourceKey}`);
+    }
+    pyacEnglishFormKeys.add(sourceKey);
+    const entry = entriesByKey.get(sourceKey);
+    if (!entry || entry.sourceLinks.length === 0) {
+      throw new Error(`Pyac English form ${surface} points to a missing or uncited entry ${sourceKey}`);
+    }
+    const linkedEvidence = new Set(entry.sourceLinks.map(pyacEnglishEvidenceId));
+    const supportingSourceIds = Array.isArray(record.supportingSourceIds) ? record.supportingSourceIds : [];
+    if (!supportingSourceIds.length || supportingSourceIds.some((id) => !linkedEvidence.has(String(id)))) {
+      throw new Error(`Pyac English form ${surface} cites evidence not linked by ${sourceKey}`);
+    }
+    addForm(entry, "en", surface);
+  }
+
+  if (pyacEnglishUniqueForms.length > 0) {
+    const ownersByEnglishSurface = new Map();
+    for (const entry of entriesByKey.values()) {
+      for (const form of entry.forms) {
+        if (form.language !== "en" || form.surface.endsWith("_")) continue;
+        const surface = normalizePyacEnglishSurface(form.surface);
+        if (!surface) continue;
+        const owners = ownersByEnglishSurface.get(surface) ?? new Set();
+        owners.add(entry.sequence);
+        ownersByEnglishSurface.set(surface, owners);
+      }
+    }
+    for (const record of pyacEnglishUniqueForms) {
+      const sourceKey = sequenceKey(canonicalizeSequence(record.pyacKey.split(/\s+/u).filter(Boolean)));
+      const surface = normalizePyacEnglishSurface(record.surface);
+      const owners = ownersByEnglishSurface.get(surface);
+      if (!surface || owners?.size !== 1 || !owners.has(sourceKey)) {
+        throw new Error(`Pyac English form ${record.surface} is not unique under Pyac lookup for ${sourceKey}`);
+      }
+    }
+  }
+
   const languages = [...new Set([
     "en", ...Object.keys(LANGUAGE_FILES), "zh-Latn-pinyin", "yue-Latn-jyutping"
   ])].sort();
@@ -905,6 +957,7 @@ export function buildAcceptedReferenceSource({
     selectedWordNetSenses: selectedSenses.winners.length,
     pyacWordNetCitationEntries: pyacWordNetCitations.length,
     pyacWordNetCitationLinks: pyacWordNetCitationLinkCount,
+    pyacEnglishUniqueForms: pyacEnglishUniqueForms.length,
     resolvedSenseCollisionGroups: selectedSenses.collisionGroups,
     droppedSenseRows: Object.fromEntries(
       Object.entries(selectedSenses.drops).map(([reason, bucket]) => [reason, bucket.count])
@@ -967,7 +1020,8 @@ export async function loadReferenceSourceInputs() {
     vocabularyReviewSource,
     curatedGlossSource,
     wiktionarySource,
-    pyacWordNetCitationSource
+    pyacWordNetCitationSource,
+    pyacEnglishUniqueFormSource
   ] = await Promise.all([
     loadEnglishWordNetBridges(),
     readFile(translation("compound_coverage_curated.pya"), "utf8"),
@@ -993,7 +1047,8 @@ export async function loadReferenceSourceInputs() {
     readFile(translation("vocabulary_entry_reviews.pya"), "utf8"),
     readFile(translation("curated_glosses.pya"), "utf8"),
     readFile(translation("wiktionary_links.pya"), "utf8"),
-    readFile(translation("pyac_wordnet_citations.pya"), "utf8")
+    readFile(translation("pyac_wordnet_citations.pya"), "utf8"),
+    readFile(translation("pyac_english_unique_forms.pya"), "utf8")
   ]);
   const curatedEntries = parseCompoundLexicon(curatedSource, {
     name: "translation_compounds_derived_curated",
@@ -1062,6 +1117,7 @@ export async function loadReferenceSourceInputs() {
       return [{ pyashSequence: pya, article: article.trim() }];
     });
   const pyacWordNetCitations = parsePyacWordNetCitationRows(pyacWordNetCitationSource);
+  const pyacEnglishUniqueForms = parsePyacEnglishUniqueFormCatalog(pyacEnglishUniqueFormSource);
   const harvested = harvestWiktionary(wiktionaryLinks.map((record) => record.article));
   const definitionByArticle = new Map(harvested.map((row) => [row.entry, row.definition]));
   for (const record of wiktionaryLinks) {
@@ -1084,7 +1140,8 @@ export async function loadReferenceSourceInputs() {
     sumoConceptLinkRows,
     curatedGlosses: curatedGlossRows,
     wiktionaryLinks,
-    pyacWordNetCitations
+    pyacWordNetCitations,
+    pyacEnglishUniqueForms
   };
 }
 

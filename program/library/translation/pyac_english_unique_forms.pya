@@ -1,0 +1,4 @@
+su name translation_pyac_english_unique_forms be map def
+su text "format" ob text "pyac-english-unique-forms-v1" ya
+su text "meta:normalization" ob text "pyac-vliw-en-nfc-case-preserving-whitespace-hyphen-v1" ya
+prah
