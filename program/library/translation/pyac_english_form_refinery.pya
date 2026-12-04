@@ -1,7 +1,7 @@
 su name translation_pyac_english_form_refinery be map def
 su text "format" ob text "pyac-english-form-refinery-v1" ya
 su text "model" ob text "qwen3.5:9b" ya
-su text "prompt-revision" ob text "source-grounded-unique-english-form-v1" ya
+su text "prompt-revision" ob text "source-grounded-unique-english-compound-fallback-v2" ya
 su text "source-volume-path" ob text "../pyac/dictionary/reference.pyac" ya
 su text "source-decoder-path" ob text "../pyac/target/release/pyac-dictionary" ya
 su text "batch-size" ob num 64 ya
@@ -10,5 +10,5 @@ su text "max-output-tokens" ob num 512 ya
 su text "model-attempts" ob num 2 ya
 su text "collision-repairs" ob num 2 ya
 su text "max-batches-per-launch" ob num 10000 ya
-su text "catalog-flush-batches" ob num 8 ya
+su text "catalog-flush-batches" ob num 1 ya
 prah

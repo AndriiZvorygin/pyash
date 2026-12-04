@@ -40,7 +40,7 @@ import {
 
 export const PYAC_ENGLISH_FORM_REFINERY_NAME = "translation pyac english unique forms";
 export const PYAC_ENGLISH_FORM_REFINERY_FORMAT = "pyac-english-form-refinery-v1";
-export const PYAC_ENGLISH_FORM_PROMPT_REVISION = "source-grounded-unique-english-form-v1";
+export const PYAC_ENGLISH_FORM_PROMPT_REVISION = "source-grounded-unique-english-compound-fallback-v2";
 export const PYAC_ENGLISH_FORM_CONFIG_URL = new URL("./pyac_english_form_refinery.pya", import.meta.url);
 
 const REPOSITORY_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -334,13 +334,15 @@ export function buildPyacEnglishFormPrompt({ entry, blockedForms = [] } = {}) {
     alreadyOwnedBy: Array.isArray(row.owners) ? row.owners.map(text).filter(Boolean) : []
   }));
   return [
-    "Assign one precise English lookup form to this Pyac dictionary entry.",
+    "Assign one precise, unique English lookup form to this Pyac dictionary entry.",
     "Treat the Pyac key as the identity; do not translate or decompose it into Pyash atoms.",
-    "First prefer an established single English lexical word that is more specific than the existing broad or ambiguous forms when the cited meaning supports one.",
-    "If no suitable single word exists, use a concise, natural English compound or multiword term that names this entry.",
+    "Prefer an established single English word when it precisely identifies this entry and is unique in the dictionary.",
+    "If no precise single word exists OR the best single word collides with another entry, you MUST propose a concise, natural English compound or multiword term instead.",
+    "Build that compound from the cited meaning: preserve the core word when useful and add the smallest distinguishing modifier supported by the gloss. A clear descriptive compound is acceptable even if it is not a fixed dictionary headword.",
+    "Examples: a casual viewer who browses -> casual browser; a central-government grant to a local government -> intergovernmental grant; an ancient Greek epic adapted for recitation -> recited Greek epic poem.",
     "Use the cited glosses and source labels as the meaning evidence. Do not invent a definition or add a label based only on a guessed Pyac spelling.",
-    "The proposed form should identify this entry alone. If the available evidence does not support a clear English label, return uncertain.",
-    "When a blocked form is supplied, do not return it or a spelling that differs only by whitespace or hyphenation.",
+    "A blocked form is a collision warning, not a reason to give up: reformulate it as a meaning-specific compound. Do not return the blocked form or a spelling that differs only by whitespace or hyphenation.",
+    "Return uncertain only when the supplied sources contain no usable meaning or directly contradict one another. Do not return uncertain merely because a single word is blocked or no exact single-word synonym comes to mind.",
     "Return one proposal only. Keep rationale to one short sentence.",
     "PYAC ENTRY:",
     JSON.stringify({ key: entry.pyacKey, existingEnglishForms: entry.englishForms ?? [] }, null, 2),
@@ -647,7 +649,7 @@ async function invokeModel(transport, row, config, runId, {
   let previousError;
   let raw = "";
   for (let attempt = 1; attempt <= config.modelAttempts; attempt += 1) {
-    const handleId = `pyac-english-form-${sha256(`${row.pyacKey}\u0000${phase}`).slice(0, 18)}`;
+    const handleId = `pyac-english-form-${sha256(`${runId}\u0000${row.pyacKey}\u0000${phase}`).slice(0, 18)}`;
     try {
       onAttempt();
       raw = await transport({ input, handleId, attempt });
@@ -717,7 +719,7 @@ async function resolveProposal({ row, initial, transport, config, runId, ownersB
         status: "failed",
         surface: "",
         supportingSourceIds: [],
-        rationale: text(error?.message),
+        rationale: text(error?.details?.cause ?? error?.message),
         promptRevision: config.promptRevision,
         blockedForms
       };
