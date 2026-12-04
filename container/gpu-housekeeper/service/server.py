@@ -89,6 +89,28 @@ class RuntimePausedError(RuntimeError):
   pass
 
 
+def parse_job_priority(value: Any) -> int:
+  if isinstance(value, bool):
+    raise ValueError("priority must be an integer")
+  if isinstance(value, int):
+    parsed = value
+  elif isinstance(value, str) and value.strip():
+    try:
+      parsed = int(value.strip())
+    except ValueError as err:
+      raise ValueError("priority must be an integer") from err
+  else:
+    raise ValueError("priority must be an integer")
+  return max(-100_000, min(100_000, parsed))
+
+
+def job_priority(job: Dict[str, Any]) -> int:
+  try:
+    return parse_job_priority(job.get("priority", 0))
+  except ValueError:
+    return 0
+
+
 class DeviceExecutionGate:
   """Shared/exclusive admission for one physical device."""
 
@@ -97,6 +119,8 @@ class DeviceExecutionGate:
     self.shared = 0
     self.shared_vram_mb = 0
     self.exclusive = False
+    self.waiters: Dict[str, Dict[str, Any]] = {}
+    self.next_waiter_order = 0
 
   def acquire(
     self,
@@ -104,38 +128,104 @@ class DeviceExecutionGate:
     vram_required_mb: int = 0,
     can_share=None,
     cancel_event=None,
-    pause_event=None
+    pause_event=None,
+    waiter_id: str = "",
+    priority: int = 0,
+    submitted_at: str = ""
   ) -> None:
+    key = normalize_text(waiter_id) or f"thread-{threading.get_ident()}"
     with self.condition:
-      if shared:
-        while self.exclusive or (
-          self.shared > 0
-          and can_share is not None
-          and not can_share(self.shared_vram_mb)
-        ):
-          if cancel_event is not None and cancel_event.is_set():
-            raise CancelledJobError("job cancelled while waiting for GPU capacity")
-          if pause_event is not None and pause_event.is_set():
-            raise RuntimePausedError("runtime dispatch paused for maintenance")
-          self.condition.wait(timeout=0.1)
+      waiter = self.waiters.get(key)
+      if waiter is None:
+        self.next_waiter_order += 1
+        waiter = {
+          "priority": int(priority),
+          "submittedAt": normalize_text(submitted_at),
+          "order": self.next_waiter_order,
+          "active": True
+        }
+        self.waiters[key] = waiter
+      else:
+        waiter["priority"] = int(priority)
+        waiter["active"] = True
+
+      def remove_waiter() -> None:
+        if self.waiters.pop(key, None) is not None:
+          self.condition.notify_all()
+
+      def is_first_waiter() -> bool:
+        if not self.waiters:
+          return False
+        first = min(
+          self.waiters.items(),
+          key=lambda item: (
+            -int(item[1].get("priority") or 0),
+            normalize_text(item[1].get("submittedAt")),
+            int(item[1].get("order") or 0),
+            item[0]
+          )
+        )[0]
+        return first == key
+
+      def can_acquire() -> bool:
+        if shared:
+          return not self.exclusive and not (
+            self.shared > 0
+            and can_share is not None
+            and not can_share(self.shared_vram_mb)
+          )
+        return not self.exclusive and not self.shared
+
+      while True:
         if cancel_event is not None and cancel_event.is_set():
+          remove_waiter()
           raise CancelledJobError("job cancelled while waiting for GPU capacity")
         if pause_event is not None and pause_event.is_set():
+          remove_waiter()
           raise RuntimePausedError("runtime dispatch paused for maintenance")
-        self.shared += 1
-        self.shared_vram_mb += max(0, int(vram_required_mb or 0))
-        return
-      while self.exclusive or self.shared:
-        if cancel_event is not None and cancel_event.is_set():
-          raise CancelledJobError("job cancelled while waiting for GPU capacity")
-        if pause_event is not None and pause_event.is_set():
-          raise RuntimePausedError("runtime dispatch paused for maintenance")
+        if is_first_waiter() and can_acquire():
+          remove_waiter()
+          if shared:
+            self.shared += 1
+            self.shared_vram_mb += max(0, int(vram_required_mb or 0))
+          else:
+            self.exclusive = True
+          self.condition.notify_all()
+          return
         self.condition.wait(timeout=0.1)
-      if cancel_event is not None and cancel_event.is_set():
-        raise CancelledJobError("job cancelled while waiting for GPU capacity")
-      if pause_event is not None and pause_event.is_set():
-        raise RuntimePausedError("runtime dispatch paused for maintenance")
-      self.exclusive = True
+
+  def enqueue_waiter(self, waiter_id: str, priority: int, submitted_at: str = "") -> None:
+    key = normalize_text(waiter_id)
+    with self.condition:
+      waiter = self.waiters.get(key)
+      if waiter is None:
+        self.next_waiter_order += 1
+        self.waiters[key] = {
+          "priority": int(priority),
+          "submittedAt": normalize_text(submitted_at),
+          "order": self.next_waiter_order,
+          "active": False
+        }
+      else:
+        waiter["priority"] = int(priority)
+      self.condition.notify_all()
+
+  def update_waiter_priority(self, waiter_id: str, priority: int) -> None:
+    key = normalize_text(waiter_id)
+    with self.condition:
+      waiter = self.waiters.get(key)
+      if waiter is not None:
+        if int(priority) <= 0 and not waiter.get("active"):
+          self.waiters.pop(key, None)
+        else:
+          waiter["priority"] = int(priority)
+        self.condition.notify_all()
+
+  def remove_waiter(self, waiter_id: str) -> None:
+    key = normalize_text(waiter_id)
+    with self.condition:
+      if self.waiters.pop(key, None) is not None:
+        self.condition.notify_all()
 
   def release(self, shared: bool, vram_required_mb: int = 0) -> None:
     with self.condition:
@@ -1332,6 +1422,7 @@ def minimal_jobs() -> List[Dict[str, Any]]:
       "handleId": job.get("handleId"),
       "runtimeName": job.get("runtimeName"),
       "profileName": job.get("profileName"),
+      "priority": job_priority(job),
       "deviceId": job.get("deviceId") or "",
       "status": job.get("status"),
       "submittedAt": job.get("submittedAt") or "",
@@ -2487,6 +2578,7 @@ def forward_job_to_peer(payload: Dict[str, Any], job: Dict[str, Any], route: Dic
     "handleId": job["handleId"],
     "runtimeName": job["runtimeName"],
     "profileName": job["profileName"],
+    "priority": job_priority(job),
     "jobSpec": job["jobSpec"],
     "deviceId": selected_device,
     "dischargeAllowed": job.get("dischargeAllowed", True),
@@ -2545,6 +2637,7 @@ def forward_job_to_peer(payload: Dict[str, Any], job: Dict[str, Any], route: Dic
     "accepted": True,
     "remoteJobId": job["remoteJobId"],
     "forwarded": True,
+    "priority": job_priority(job),
     "executionHostId": job["executionHostId"],
     "route": job["route"],
     "source": job.get("source") or {"hostId": "unknown"}
@@ -2694,6 +2787,11 @@ def submit_job(
       "accepted": False,
       "error": "handleId, runtimeName, and profileName are required"
     }
+
+  try:
+    priority = parse_job_priority(payload.get("priority", 0))
+  except ValueError as err:
+    return {"accepted": False, "error": normalize_text(err)}
 
   if not isinstance(job_spec, (dict, str)):
     return {
@@ -2860,6 +2958,7 @@ def submit_job(
     "handleId": handle_id,
     "runtimeName": runtime_name,
     "profileName": profile_name,
+    "priority": priority,
     "jobSpec": job_spec,
     "targetHostId": target_host_id,
     "deviceId": normalize_text(payload.get("deviceId")),
@@ -2902,6 +3001,7 @@ def submit_job(
           "remoteJobId": existing["remoteJobId"],
           "accepted": True,
           "forwarded": bool(existing.get("forwarded", False)),
+          "priority": job_priority(existing),
           "executionHostId": normalize_text(existing.get("executionHostId")),
           "route": existing.get("route") or {},
           "source": existing.get("source") or {"hostId": "unknown"},
@@ -2977,6 +3077,7 @@ def submit_job(
     "remoteJobId": remote_job_id,
     "accepted": True,
     "forwarded": False,
+    "priority": priority,
     "executionHostId": selected_host,
     "route": job["route"],
     "source": source
@@ -3051,6 +3152,7 @@ def job_status(remote_job_id: str) -> Optional[Dict[str, Any]]:
     "handleId": job.get("handleId") or "",
     "runtimeName": job.get("runtimeName") or "",
     "profileName": job.get("profileName") or "",
+    "priority": job_priority(job),
     "status": job.get("status") or "queued",
     "message": job.get("message") or "",
     "result": job.get("result"),
@@ -3063,6 +3165,88 @@ def job_status(remote_job_id: str) -> Optional[Dict[str, Any]]:
     "source": job.get("source") or {"hostId": "unknown"},
     "route": job.get("route") or {},
     "forwarded": bool(job.get("forwarded", False))
+  }
+
+
+def prioritize_job(payload: Dict[str, Any]) -> Dict[str, Any]:
+  remote_job_id = normalize_text(payload.get("remoteJobId"))
+  if not remote_job_id:
+    return {"accepted": False, "error": "remoteJobId is required"}
+  try:
+    priority = parse_job_priority(payload.get("priority"))
+  except ValueError as err:
+    return {"accepted": False, "error": normalize_text(err)}
+
+  with _LOCK:
+    job = _JOBS.get(remote_job_id)
+    if not job:
+      return {"accepted": False, "error": "job not found"}
+    status = normalize_text(job.get("status")).lower()
+    if status in {"success", "fail", "cancelled"}:
+      return {"accepted": False, "error": f"job is already {status}", "status": status}
+    forwarded = bool(job.get("forwarded", False))
+    peer_url = normalize_text(job.get("peerUrl"))
+    peer_job_id = normalize_text(job.get("peerJobId"))
+    peer_host_id = normalize_text(job.get("executionHostId"))
+    device_id = execution_device_id(job)
+
+    if not forwarded:
+      if status != "queued":
+        return {"accepted": False, "error": "only queued jobs can be reprioritized", "status": status}
+      previous_priority = job.get("priority", 0)
+      job["priority"] = priority
+      try:
+        persist_durable_job(job)
+      except Exception as err:
+        job["priority"] = previous_priority
+        return {"accepted": False, "error": f"could not persist job priority: {normalize_text(err)}"}
+
+  if forwarded:
+    if not peer_url or not peer_job_id:
+      return {"accepted": False, "error": "forwarded job has no peer priority route"}
+    try:
+      result = peer_request_json(
+        peer_url,
+        "/prioritize",
+        {"remoteJobId": peer_job_id, "priority": priority},
+        timeout_ms=peer_timeout_ms()
+      )
+    except Exception as err:
+      if peer_host_id:
+        record_peer_failure(peer_host_id, normalize_text(err) or "peer priority update failed")
+      return {"accepted": False, "error": f"peer priority update failed: {normalize_text(err) or 'unknown error'}"}
+    if not result.get("accepted"):
+      return {"accepted": False, "error": result.get("error") or "peer rejected priority update"}
+    if peer_host_id:
+      record_peer_success(peer_host_id)
+    with _LOCK:
+      current = _JOBS.get(remote_job_id)
+      if current:
+        current["priority"] = priority
+        try:
+          persist_durable_job(current)
+        except Exception as err:
+          return {"accepted": False, "error": f"could not persist forwarded job priority: {normalize_text(err)}"}
+  else:
+    gate = execution_gate_for(device_id)
+    if priority > 0:
+      with _LOCK:
+        current = _JOBS.get(remote_job_id) or {}
+        submitted_at = normalize_text(current.get("submittedAt"))
+      gate.enqueue_waiter(remote_job_id, priority, submitted_at)
+      with _LOCK:
+        current = _JOBS.get(remote_job_id) or {}
+        finished = normalize_text(current.get("status")).lower() in {"success", "fail", "cancelled"}
+      if finished:
+        gate.remove_waiter(remote_job_id)
+    else:
+      gate.update_waiter_priority(remote_job_id, priority)
+
+  return {
+    "accepted": True,
+    "remoteJobId": remote_job_id,
+    "priority": priority,
+    "status": status
   }
 
 
@@ -7340,7 +7524,10 @@ def execute_registered_job(remote_job_id: str, runtime_registry: Dict[str, Dict[
       can_share=lambda reserved: shared_vram_can_admit(device_id, vram_required_mb, reserved)
       if shared else None,
       cancel_event=cancel_event,
-      pause_event=pause_event
+      pause_event=pause_event,
+      waiter_id=remote_job_id,
+      priority=job_priority(initial),
+      submitted_at=normalize_text(initial.get("submittedAt"))
     )
     gate_held = True
   except RuntimePausedError:
@@ -7431,7 +7618,10 @@ def execute_registered_job(remote_job_id: str, runtime_registry: Dict[str, Dict[
         can_share=lambda reserved: shared_vram_can_admit(device_id, vram_required_mb, reserved)
         if shared else None,
         cancel_event=cancel_event,
-        pause_event=pause_event
+        pause_event=pause_event,
+        waiter_id=remote_job_id,
+        priority=job_priority(job),
+        submitted_at=normalize_text(job.get("submittedAt"))
       )
       gate_held = True
 
@@ -7468,6 +7658,12 @@ def execute_registered_job(remote_job_id: str, runtime_registry: Dict[str, Dict[
 
       if record_transition:
         record_queue_transition(execution_host_id, "capacity-wait")
+      if job_priority(current) > 0:
+        gate.enqueue_waiter(
+          remote_job_id,
+          job_priority(current),
+          normalize_text(current.get("submittedAt"))
+        )
       if gate_held:
         gate.release(shared, vram_required_mb)
         gate_held = False
@@ -7504,7 +7700,10 @@ def execute_registered_job(remote_job_id: str, runtime_registry: Dict[str, Dict[
               can_share=lambda reserved: shared_vram_can_admit(device_id, vram_required_mb, reserved)
               if shared else None,
               cancel_event=cancel_event,
-              pause_event=pause_event
+              pause_event=pause_event,
+              waiter_id=remote_job_id,
+              priority=job_priority(initial),
+              submitted_at=normalize_text(initial.get("submittedAt"))
             )
             gate_held = True
             with _LOCK:
@@ -7644,6 +7843,7 @@ def execute_registered_job(remote_job_id: str, runtime_registry: Dict[str, Dict[
   finally:
     if getattr(_JOB_CONTEXT, "cancel_event", None) is cancel_event:
       del _JOB_CONTEXT.cancel_event
+    gate.remove_waiter(remote_job_id)
     if gate_held:
       gate.release(shared, vram_required_mb)
     if execution_started is not None:
@@ -7835,6 +8035,12 @@ class Handler(BaseHTTPRequestHandler):
     if self.path == "/cancel":
       payload = read_json_body(self)
       result = cancel_job(payload)
+      json_response(self, 200 if result.get("accepted") else 400, result)
+      return
+
+    if self.path == "/prioritize":
+      payload = read_json_body(self)
+      result = prioritize_job(payload)
       json_response(self, 200 if result.get("accepted") else 400, result)
       return
 

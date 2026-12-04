@@ -144,6 +144,24 @@ that option so it continues polling. It discovers dispatch slots from the
 Housekeeper topology; `PYA_GPU_WORKER_CONCURRENCY` is an optional override for
 worker dispatch fan-out. Housekeeper still controls admission on each device.
 
+Jobs may set an integer `priority` in the `/submit` payload; higher values run
+first among jobs competing for the same device, equal values follow queue order,
+and the default is `0`. Values are clamped to `-100000` through `100000`.
+Priority is non-preemptive: a running job finishes normally. A positive-priority
+job waiting for capacity keeps its place ahead of lower-priority jobs while
+Housekeeper reclaims idle, registered runtimes. To raise an already queued job:
+
+```sh
+curl -fsS -X POST http://mriczo:18886/prioritize \
+  -H 'Content-Type: application/json' \
+  -d '{"remoteJobId":"job-...","priority":1000}'
+```
+
+`/queue` and `/job/<id>` report the current priority. This is per-device job
+scheduling; `route priority` remains a separate setting for choosing a host.
+Forwarded submissions carry this value, and live reprioritization requires the
+execution host to run a Housekeeper version with `/prioritize` support.
+
 ## Configure multiple GPU hosts
 
 Run one Housekeeper per GPU host and give each a unique `GPU_HOUSEKEEPER_HOST_ID`.
