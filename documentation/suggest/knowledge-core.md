@@ -103,7 +103,12 @@ These boundaries matter, because each of them is a thing the project has
 been tempted by:
 
 - **Not a vector store.** Similarity search does not answer "is this the same
-  claim" and cannot express "these two claims conflict".
+  claim" and cannot express "these two claims conflict". The gzip-chat demo
+  recorded in
+  [`reference/gzip-chat-compression-as-prediction.md`](../reference/gzip-chat-compression-as-prediction.md)
+  is the concrete, reproducible form of the failure: normalized compression
+  distance ties "does edo have offspring?" with "does edo have a podcast?"
+  because it matches bytes, not meaning.
 - **Not a general key-value store.** The unit is a claim with a key derived
   from its meaning, not a record under a name.
 - **Not a transcript store.** `program/remember/` and the agent house memory
@@ -847,7 +852,11 @@ outcome is stored.
    merely an implementation limit?
 7. What semantics should `by num` have, and who supplies it: source
    reliability, evidence strength, submitter confidence, or another explicitly
-   defined quantity?
+   defined quantity? The gzip-chat note
+   ([`reference/gzip-chat-compression-as-prediction.md`](../reference/gzip-chat-compression-as-prediction.md))
+   records an independent argument that a threshold over a similarity or
+   confidence score cannot separate "same meaning" from "nothing in common",
+   which bears directly on this question.
 8. **Under "VLIW by default", what happens to a claim that has no proven
    VLIW encoding?** A claim with a validity window carries two dates, and
    dates are explicitly `unsupported-date`. Is such a claim stored as a

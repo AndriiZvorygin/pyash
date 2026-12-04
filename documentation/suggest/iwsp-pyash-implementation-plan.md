@@ -1336,3 +1336,79 @@ layouts, or operation signatures. The post reports a controlled 30B comparison a
 serving claims, but does not provide enough implementation detail to port its full
 architecture directly; treat its reported results as vendor evidence, not independent
 Pyash measurements.
+
+### A.12 KV-cache geometry as the `.pyac` data plane (DeepSeek lineage)
+
+The DeepSeek KV-cache program (V2, 2024, through V4.1-Flash, 2026) is the most
+complete public taxonomy of how to lay out and compress a KV cache. It matters
+here for a specific reason: the two named gaps in this plan are **general
+matrix/tensor execution** (§5.3) and **a scalable model-weight payload in
+`.pyac`** (§9.3), and the DeepSeek lineage is, mechanically, a set of answers to
+"what is the shape of the per-token record, and which parts of it can be shared,
+pooled, or quantized." It is a design reference, not a mechanism to port: every
+DeepSeek compression is trained-in and opaque, whereas an iWSP model is authored
+and must stay readable (E4, §6.6). We take the geometry and keep the
+inspectability.
+
+Primary sources, in order of first use. Configuration values and the per-axis
+framing are quoted from the reports, not secondary summaries:
+
+```bash
+for id in 2405.04434 2412.19437 2509.17722 2606.19348 2609.19969; do
+  curl -sSL -o /dev/null -w "$id %{http_code}\n" "https://arxiv.org/abs/$id"
+done
+```
+
+The lineage attacks one product, `bytes_read = tokens × bytes_per_entry × layers`,
+on independent axes. The axes are the reusable part:
+
+| Axis | DeepSeek mechanism (report) | Idea | Pyash mapping |
+|---|---|---|---|
+| Entry | MLA, DeepSeek-V2 | Cache a low-rank latent `c = W_DKV·h` plus a shared rotary key; reconstruct K, V on demand; absorb up-projections into the query so decode reads the latent directly | Projections are `kl6m psas` dot products over file-backed rank-2 sections (Stage 9 follow-up); the latent is a fixed-width per-token record. No new cache opcode, and general matmul is not required for a small latent. |
+| Sequence | DSA (V3.2), CSA/HCA (V4) | Pool N tokens into one cached entry (4×/128×) and/or select which entries to read | A weighted reduction (`multiply`/`plus`/`tfo2t`), optionally with authored gate weights. This is the "summary" form: a compaction of the sequence axis done at authoring time, not a runtime compact(). |
+| Layer | CSA2, V4.1-Flash | Reuse KV entries across layers (Full/Reindex/Reuse modes) | Tied/repeated blocks (A5, A20): compute a block's KV once and reuse it across passes — the same family as the GLM-5.4 loop reference (A.11). Authored and inspectable, so no fitted mapper. |
+| Precision | fp8 (V3.2) → MXFP4 with QAT (V4.1) | Halve/quarter `bytes_per_element` | §3 numeric-format axis. **Blocked on signed formats**: current `fixed16` is unsigned `n/46656`, range 0..1.4 (§3.1), unsuitable for signed latents and attention scores. |
+
+**Order of adoption, cheapest-first.** These are design choices for a
+Pyash-native transformer, not ladder rungs; they do not reorder Stages 1–11.
+
+1. **Entry axis first (MLA-style low-rank latent).** Smallest structural change,
+   composes with the existing row-dot-product matrix-vector path, and yields a
+   compact, content-addressed per-token record — the shape the `.pyac` data plane
+   needs. The author chooses the latent dimension and writes the down/up
+   projections, so the compressed cache is readable. That is the advantage over
+   DeepSeek's trained latents, not a disadvantage.
+2. **Layer axis next (tied-block KV reuse).** Nearly free: tied blocks already
+   exist (A5/A20) and the GLM-5.4 loop reference (A.11) already describes reusing
+   a shared block's KV and indices across passes. Compute once per tied block.
+3. **Defer the sequence axis (pooling).** Pooling is a serving-scale optimization;
+   iWSP candidates are tiny (paper median 166 parameters, Table A2) and context
+   is small. Build it only when a task is actually context-bound, and prefer
+   authored gates or fixed mean/max over learned ones so it stays auditable.
+4. **Defer FP4/fp8 until signed numeric formats exist and a task measures a
+   benefit** (§3.2, §9.4). Any new format must preserve the shared CPU/GPU/browser
+   semantic contract and land with Rust/JS/GPU/browser conformance (§5.4).
+
+**Relationship to the knowledge core.** A transformer's weights and KV cache are
+working memory of a forward pass, not claims. Keep them out of the knowledge core
+(the gios analysis's "do not build a general memory store" applies here). But
+reuse its discipline: the `.pyac` pack is content-addressed and replayable, so a
+KV/weight record should carry the same hashing, versioning, bounds and parity
+rules as the codelet pack. Because the IR is the pivot (§5.1), expressing the KV
+entry as a VLIW record keeps a model's working memory in the same IR as its
+weights and code.
+
+**Common language at Pyash scale.** Cross-model KV alignment (see
+`swarm-telepathy-latent-communication.md` §2.5) is a real field, but the shared
+rotation geometry is reported absent below roughly 1.6B parameters. iWSP models
+are far below that, so do not rely on emergent cross-model KV commonality. Reuse
+*within* one model (tied blocks, cross-pass) is safe and authored. For meaning
+shared *across* models, use the symbolic common language already present — the
+SUMO knowledge core — and if a latent shared interface is ever wanted across two
+Pyash models, author it as a fixed projection contract rather than assume
+convergence.
+
+**Non-goals.** This section adds no cache opcode, tensor data type, pooling
+operation, or quantized format to the runtime, and it does not change the Stage
+ladder. It records where the DeepSeek geometry belongs when the weight data plane
+is designed.
