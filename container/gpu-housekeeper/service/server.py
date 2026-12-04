@@ -2238,14 +2238,28 @@ def select_fastest_route_candidate(
   return next((item for item in equally_viable if item.get("hostId") == host_id), equally_viable[0]), "capacity-score"
 
 
-def local_capacity_wait_active() -> bool:
+def local_capacity_wait_active(host_id: str) -> bool:
+  local_host_id = normalize_text(host_id).lower()
   with _LOCK:
-    return any(
-      not bool(job.get("forwarded", False))
-      and normalize_text(job.get("status")).lower() == "queued"
-      and normalize_text(job.get("message")).lower() == "waiting for gpu capacity"
-      for job in _JOBS.values()
+    jobs = list(_JOBS.values())
+  for job in jobs:
+    if bool(job.get("forwarded", False)):
+      continue
+    status = normalize_text(job.get("status")).lower()
+    if status not in {"queued", "running"}:
+      continue
+    if status == "queued" and normalize_text(job.get("message")).lower() == "waiting for gpu capacity":
+      return True
+    if not local_host_id:
+      continue
+    route = job.get("route") if isinstance(job.get("route"), dict) else {}
+    pinned_here = normalize_text(job.get("targetHostId")).lower() == local_host_id or (
+      normalize_text(route.get("selectionPolicy")).lower() == "explicit-target"
+      and normalize_text(job.get("executionHostId")).lower() == local_host_id
     )
+    if pinned_here:
+      return True
+  return False
 
 
 def select_route(payload: Dict[str, Any], job: Dict[str, Any], runtime_registry: Dict[str, Dict[str, Any]], host_id: str) -> Dict[str, Any]:
@@ -2329,7 +2343,7 @@ def select_route(payload: Dict[str, Any], job: Dict[str, Any], runtime_registry:
       candidates.append(candidate)
 
   immediate = [item for item in candidates if item.get("available") and item.get("immediate")]
-  if depth == 0 and local_capacity_wait_active():
+  if depth == 0 and local_capacity_wait_active(host_id):
     remote_available = [
       item for item in candidates
       if normalize_text(item.get("hostId")).lower() != normalize_text(host_id).lower()
@@ -2350,7 +2364,7 @@ def select_route(payload: Dict[str, Any], job: Dict[str, Any], runtime_registry:
         "selected": selected,
         "candidates": candidates,
         "forwarded": True,
-        "reason": "local GPU capacity reserved for a queued job",
+        "reason": "local GPU capacity reserved for a pinned job",
         "selectionPolicy": "local-capacity-reservation"
       }
   if immediate:

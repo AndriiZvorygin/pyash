@@ -4374,7 +4374,52 @@ class HousekeeperFederationTests(unittest.TestCase):
     self.assertTrue(route["forwarded"])
     self.assertEqual(route["selected"]["hostId"], "swac")
     self.assertEqual(route["selectionPolicy"], "local-capacity-reservation")
-    self.assertEqual(route["reason"], "local GPU capacity reserved for a queued job")
+    self.assertEqual(route["reason"], "local GPU capacity reserved for a pinned job")
+
+  def test_pinned_local_job_reserves_capacity_during_capacity_check(self):
+    server.configured_peers = lambda: {"swac": "http://swac:18886"}
+    server._JOBS["strata-checking"] = {
+      "remoteJobId": "strata-checking",
+      "runtimeName": "strata",
+      "status": "running",
+      "message": "checking GPU capacity",
+      "targetHostId": "mriczo",
+      "executionHostId": "mriczo",
+      "route": {"selectionPolicy": "explicit-target"},
+      "forwarded": False
+    }
+    server.local_route_state = lambda _job, _registry, _host: {
+      "hostId": "mriczo", "available": True, "immediate": False,
+      "score": 30, "reason": "local execution slot occupied"
+    }
+    server.peer_route_candidate = lambda host_id, url, _job: {
+      "hostId": host_id, "url": url, "available": True, "immediate": False,
+      "deferable": True, "busy": True, "queueDepth": 2, "score": 120,
+      "reason": "peer execution slot occupied"
+    }
+
+    route = server.select_route(
+      {}, {"runtimeName": "ollama", "profileName": "qwen3.5:9b", "jobSpec": {}},
+      {"ollama": {}}, "mriczo"
+    )
+
+    self.assertTrue(route["forwarded"])
+    self.assertEqual(route["selected"]["hostId"], "swac")
+    self.assertEqual(route["selectionPolicy"], "local-capacity-reservation")
+
+  def test_remote_pinned_job_does_not_reserve_this_local_host(self):
+    server._JOBS["remote-strata"] = {
+      "remoteJobId": "remote-strata",
+      "runtimeName": "strata",
+      "status": "running",
+      "message": "checking GPU capacity",
+      "targetHostId": "swac",
+      "executionHostId": "swac",
+      "route": {"selectionPolicy": "explicit-target"},
+      "forwarded": False
+    }
+
+    self.assertFalse(server.local_capacity_wait_active("mriczo"))
 
   def test_local_capacity_wait_falls_back_locally_when_no_peer_can_run_job(self):
     server.configured_peers = lambda: {"swac": "http://swac:18886"}
