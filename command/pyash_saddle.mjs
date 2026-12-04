@@ -50,6 +50,7 @@ import { requestCodingDutyHub, resolveCodingDutyHub } from "../program/agent/cod
 import { createSaddleResizeRedrawHandler, createSaddleTerminalUi } from "../program/agent/coding_saddle_tui.mjs";
 import { createCodingSaddleTrace } from "../program/agent/coding_saddle_trace.mjs";
 import { registerArtifactRun } from "../program/library/artifact_store_lock.mjs";
+import { resolveWorldAgentHouseDirectory } from "../program/library/agent_command_policy.mjs";
 import { rotateWorldNewspapers } from "../program/agent/newspaper_retention.mjs";
 import {
   ensureCodingSaddleHouse,
@@ -454,7 +455,11 @@ export async function prepareSaddle({
   const globalAgentHouse = useGlobalRecentPreference
     ? (resolvedWorldRoot === globalWorldRoot
       ? agentHouse
-      : await ensureCodingSaddleHouse({ worldRoot: globalWorldRoot, cwd: resolvedRuntimeRoot }))
+      : resolveWorldAgentHouseDirectory({
+        worldRoot: globalWorldRoot,
+        agentName: AGENT_NAME,
+        includeFallback: true
+      }))
     : resolveCodingSaddleHousePath({ worldRoot: globalWorldRoot, cwd: resolvedRuntimeRoot });
   await ensureAgentDirs(agentHouse);
   await seedCodingSaddleHouseGuide({ agentHouse, cwd: resolvedCwd });

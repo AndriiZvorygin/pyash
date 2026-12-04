@@ -467,6 +467,8 @@ test("coding saddle routes work through its Bash tool and agent-home workflows",
   assert.ok(DEFAULT_CODING_SADDLE_SYSTEM_PROMPT.includes("active agent house's `identity/TOOLS.md`"));
   assert.ok(DEFAULT_CODING_SADDLE_SYSTEM_PROMPT.includes("A tool error is a result for the active task"));
   assert.ok(DEFAULT_CODING_SADDLE_SYSTEM_PROMPT.includes("do not invent titles or URLs"));
+  assert.ok(DEFAULT_CODING_SADDLE_SYSTEM_PROMPT.includes("command sandbox allows the active project and active agent house"));
+  assert.ok(DEFAULT_CODING_SADDLE_SYSTEM_PROMPT.includes("Write durable agent memory only inside the active agent house"));
   assert.doesNotMatch(DEFAULT_CODING_SADDLE_SYSTEM_PROMPT, /search_zim_library|web_search|command_session_start|read_archive_focus/u);
 });
 
@@ -1439,6 +1441,55 @@ test("coding saddle keeps histories per project while reusing the recent model p
     assert.equal(second.model, "glm-5.3-flash");
     const secondHistory = await loadSaddleSessionHistory({ agentHouse: second.agentHouse, sessionName: "coding" });
     assert.deepEqual(secondHistory.messages, []);
+  } finally {
+    for (const key of envKeys) {
+      if (previousEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = previousEnv[key];
+    }
+    forget();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("coding saddle reads the global recent preference without migrating a stale global house", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "pyash-saddle-stale-global-house-"));
+  const runtimeRoot = path.join(root, "runtime");
+  const cwd = path.join(root, "projects", "biography");
+  const worldRoot = path.join(runtimeRoot, "world");
+  const globalHouse = path.join(worldRoot, "house", "coding saddle");
+  const staleManifest = path.join(worldRoot, "coding-saddle-project.pya");
+  const envKeys = ["PYA_SADDLE_MIND", "PYA_SADDLE_MODEL", "PYA_SADDLE_HOST", "PYA_SADDLE_SESSION_NAME"];
+  const previousEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
+  for (const key of envKeys) delete process.env[key];
+  await fs.mkdir(path.join(runtimeRoot, "configure"), { recursive: true });
+  await fs.mkdir(cwd, { recursive: true });
+  await fs.mkdir(globalHouse, { recursive: true });
+  try {
+    await fs.writeFile(path.join(runtimeRoot, "configure", "default.pya"), [
+      "exists su name mind backend be default ob name ollama command mind ya",
+      'exists su name mind model ob text "qwen3.5:9b" be default ya',
+      'exists su name coding saddle mind ob text "mind" be default ya',
+      'exists su name mind be mind from name "http://localhost:11434" via state "qwen3.5:9b" ya',
+      'exists su name zai be mind from space "https://api.z.ai/api/v1" via state "glm-5.3-flash" ya'
+    ].join("\n") + "\n", "utf8");
+    const originalManifest = `su name coding saddle project cwd ob filename ${JSON.stringify(path.join(root, "old-checkout"))} ya\n`;
+    await fs.writeFile(staleManifest, originalManifest, "utf8");
+    const recentState = setCodingSaddleProfile({}, { sessionName: "__recent_model__" }, {
+      mindName: "zai",
+      backend: "zai",
+      model: "glm-5.3-flash",
+      host: "https://api.z.ai/api/v1",
+      reasoningEffort: "high"
+    });
+    await writeCodingSaddleState(path.join(globalHouse, "conduct", "coding-saddle-recent.pya"), recentState);
+
+    const prepared = await prepareSaddle({ cwd, runtimeRoot });
+
+    assert.equal(prepared.selectionSource, "recent model preference");
+    assert.equal(prepared.mindName, "zai");
+    assert.equal(prepared.model, "glm-5.3-flash");
+    assert.equal(prepared.recentModelStatePath, path.join(globalHouse, "conduct", "coding-saddle-recent.pya"));
+    assert.equal(await fs.readFile(staleManifest, "utf8"), originalManifest);
   } finally {
     for (const key of envKeys) {
       if (previousEnv[key] === undefined) delete process.env[key];

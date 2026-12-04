@@ -12,6 +12,7 @@ import {
   buildSaddleSteeringInput,
   DEFAULT_CODING_SADDLE_SYSTEM_PROMPT
 } from "../program/agent/coding_saddle.mjs";
+import { resolveCodingSaddleHousePath } from "../program/agent/coding_saddle_house.mjs";
 import { resolveSaddleProjectWorldRoot } from "../command/pyash_saddle.mjs";
 
 const runtimeRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -96,6 +97,12 @@ test("saddle CLI preserves a visible Unicode draft, switches Ollama models, and 
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "pyash-saddle-pty-"));
   const projectRoot = path.join(tempRoot, "project");
   const projectWorldRoot = resolveSaddleProjectWorldRoot({ runtimeRoot, cwd: projectRoot });
+  const saddleHouse = resolveCodingSaddleHousePath({ worldRoot: projectWorldRoot, cwd: projectRoot });
+  const memoryFile = path.join(saddleHouse, "memory", "MEMORY.md");
+  const memoryRequest = "save a verified durable note in your own agent memory";
+  const memoryMarker = "SADDLE_OWN_HOUSE_MEMORY_OK";
+  const memoryWriteCommand = String.raw`printf '%s\n' '${memoryMarker}' >> ${JSON.stringify(memoryFile)}`;
+  const memoryVerifyCommand = `grep -q '${memoryMarker}' ${JSON.stringify(memoryFile)}`;
   const usageDir = path.join(tempRoot, "usage");
   const sessionName = `pty-model-switch-${process.pid}-${Date.now()}`;
   const bashMarker = "SADDLE_BASH_PTY_OK";
@@ -295,6 +302,36 @@ test("saddle CLI preserves a visible Unicode draft, switches Ollama models, and 
         } else {
           message = { role: "assistant", content: "Created and verified teaching-story-rubric.md." };
         }
+      } else if (lastUserMessage === memoryRequest) {
+        const memoryWriteResult = currentTurnToolResults.find((tool) => String(tool.content ?? "").includes(memoryWriteCommand));
+        const memoryVerifyResult = currentTurnToolResults.find((tool) => String(tool.content ?? "").includes(memoryVerifyCommand));
+        if (!memoryWriteResult) {
+          message = {
+            role: "assistant",
+            content: "",
+            tool_calls: [{
+              id: "pty-save-own-house-memory",
+              type: "function",
+              function: { name: "bash", arguments: JSON.stringify({ command: memoryWriteCommand }) }
+            }]
+          };
+        } else if (!String(memoryWriteResult.content ?? "").includes("exit code: 0")) {
+          message = { role: "assistant", content: `Could not save the house memory: ${memoryWriteResult.content}` };
+        } else if (!memoryVerifyResult) {
+          message = {
+            role: "assistant",
+            content: "",
+            tool_calls: [{
+              id: "pty-verify-own-house-memory",
+              type: "function",
+              function: { name: "bash", arguments: JSON.stringify({ command: memoryVerifyCommand }) }
+            }]
+          };
+        } else if (String(memoryVerifyResult.content ?? "").includes("exit code: 0")) {
+          message = { role: "assistant", content: "Saved and verified a durable note in the coding-saddle house." };
+        } else {
+          message = { role: "assistant", content: `Could not verify the house memory: ${memoryVerifyResult.content}` };
+        }
       } else if (lastUserMessage === steeringInput) {
         message = { role: "assistant", content: "I'll create agents.md now." };
       } else if (String(lastUserMessage ?? "").includes("Harness completion check: the original code-change request")) {
@@ -491,6 +528,9 @@ test("saddle CLI preserves a visible Unicode draft, switches Ollama models, and 
     await waitForOutputAfter(() => transcript, selectionMarker, "pyash>");
     child.write("hi\r");
     await waitForOutputAfter(() => transcript, "Spark first turn passed after the Bash command returned its output.", "pyash>");
+    child.write(`${memoryRequest}\r`);
+    await waitForOutputAfter(() => transcript, "Saved and verified a durable note in the coding-saddle house.", "pyash>");
+    assert.equal(await fs.readFile(memoryFile, "utf8"), `${memoryMarker}\n`);
     child.write("stderr diagnostics\r");
     await waitForOutputAfter(() => transcript, "exit code 7.", "pyash>");
     child.write(`${cleanupRequest}\r`);
@@ -547,6 +587,14 @@ test("saddle CLI preserves a visible Unicode draft, switches Ollama models, and 
     assert.ok(secondModelSubmissions.some((payload) => payload.messages?.some((message) => message?.role === "tool"
       && String(message.content).includes(bashMarker))),
     "the real command runner output must be returned to the selected model");
+    assert.ok(secondModelSubmissions.some((payload) => payload.messages?.some((message) => message?.role === "tool"
+      && String(message.content).includes(memoryWriteCommand)
+      && String(message.content).includes("exit code: 0"))),
+    "Bash must be able to write verified memory under the active saddle's own house");
+    assert.ok(secondModelSubmissions.some((payload) => payload.messages?.some((message) => message?.role === "tool"
+      && String(message.content).includes(memoryVerifyCommand)
+      && String(message.content).includes("exit code: 0"))),
+    "the saddle must receive the successful verification result from its own house");
     assert.ok(secondModelSubmissions.some((payload) => payload.messages?.some((message) => message?.role === "tool"
       && String(message.content).includes(continuationCreateCommand)
       && String(message.content).includes("exit code: 0"))),
