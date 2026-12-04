@@ -117,6 +117,46 @@ test("frequency anchor resolution rejects aliases whose canonical target is gram
   assert.ok(records.every((record) => record.candidates.length === 0));
 });
 
+test("accepted curated WordNet reviews resolve to their reviewed atom or compound", () => {
+  const resources = { coverage: { byVariant: new Map() } };
+  const reviews = [
+    {
+      reviewId: "review-army-division",
+      reviewStatus: "accepted-curated",
+      target: "divisions",
+      coverageTarget: "divisions",
+      senseId: "n:08230126-n",
+      pyashSequence: ["hyim", "dvis"]
+    },
+    {
+      reviewId: "review-exponentiation",
+      reviewStatus: "accepted-curated",
+      target: "exponential",
+      coverageTarget: "exponential",
+      senseId: "n:00874089-n",
+      pyashSequence: ["swos"]
+    }
+  ];
+  const resolveWord = buildWordResolver(resources, { accepted: [] }, [], reviews);
+
+  assert.deepEqual(resolveWord("divisions", { partOfSpeech: "n", senseId: "n:08230126-n" }), {
+    coverageType: "compound",
+    canonicalEnglish: "divisions",
+    target: "divisions",
+    pyashSequence: ["hyim", "dvis"],
+    id: "review-army-division",
+    senseId: "n:08230126-n"
+  });
+  assert.deepEqual(resolveWord("exponential", { partOfSpeech: "n", senseId: "n:00874089-n" }), {
+    coverageType: "atomic",
+    canonicalEnglish: "exponential",
+    target: "exponential",
+    pyashSequence: ["swos"],
+    id: "review-exponentiation",
+    senseId: "n:00874089-n"
+  });
+});
+
 test("frequency allocation rejects aliases whose canonical compound is grammar for that part of speech", () => {
   const records = buildEnglishWordNetFrequencyAllocationRecords({
     wordnetIndex: {
@@ -735,6 +775,37 @@ test("frequency allocation skips reserved targets and allows a sense to use its 
 
   assert.equal(result.assignments[0].targetId, "atom:alternate");
   assert.equal(result.residual.length, 0);
+});
+
+test("collision-excluded senses stay available to residual compound allocation", () => {
+  const records = [
+    {
+      source: "n:00000091-n",
+      candidates: [{
+        targetKind: "atom", targetId: "atom:swos:n", targetPartOfSpeech: "n",
+        pyashSequence: ["swos"], target: "exponential", lemma: "exponential", rank: 10
+      }]
+    },
+    {
+      source: "n:00000092-n",
+      candidates: [{
+        targetKind: "atom", targetId: "atom:swos:n", targetPartOfSpeech: "n",
+        pyashSequence: ["swos"], target: "exponential", lemma: "exponential", rank: 1
+      }]
+    }
+  ];
+  const allocation = allocateEnglishWordNetAnchors(records, {
+    excludedSources: new Map([[
+      "n:00000092-n",
+      { atom: "swos", winnerSource: "n:00000091-n" }
+    ]])
+  });
+
+  assert.deepEqual(allocation.assignments.map((row) => row.source), ["n:00000091-n"]);
+  assert.deepEqual(allocation.residual.map((row) => [row.source, row.reason]), [[
+    "n:00000092-n",
+    "atom-sense collision refinement retained n:00000091-n for Pyash atom swos"
+  ]]);
 });
 
 test("frequency allocation enforces one target and one assignment per synset", () => {

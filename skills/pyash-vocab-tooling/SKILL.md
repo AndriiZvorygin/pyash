@@ -27,6 +27,10 @@ guide, and never reset, stash, or switch that active checkout.
   or <code>kwon n:07558676-n</code>.
 - Count linked WordNet senses with
   <code>node command/wordnet_link_coverage.mjs</code>.
+- Resolve multiple active WordNet links on one Pyash atom with
+  <code>node command/wordnet_atom_collision_refinery.mjs</code>, when the
+  requested task is to select one atom sense and release the others for
+  compound coverage. Read the artifact and runbook policy first.
 - Read sweep state with the guide's read-only <code>inspectWordnetSweep()</code>
   command. Do not run the refinery to get a status count.
 - Propose an atom with <code>node command/vocab_atom_suggest.mjs "CONCEPT"</code>.
@@ -37,9 +41,12 @@ guide, and never reset, stash, or switch that active checkout.
 - For Chinese character links, follow
   [the Chinese character refinery skill](../pyash-chinese-character-atom-refinery/SKILL.md).
 
-Use a POS-qualified synset as the identity for a WordNet link. A matching
-English lemma or a nearby WordNet relation is evidence, not proof that two
-senses are equivalent.
+Each WordNet link identifies one POS-qualified synset. The collision refinery
+groups those links by Pyash atom spelling, across parts of speech, and chooses
+one anchor per atom. It omits English target labels from the model prompt:
+Pyash identity is the target, and Pyac definitions and citations ground the
+choice. English forms, lemma matches, frequency, and WordNet relations are
+supporting evidence rather than identity.
 
 ## Guardrails
 
@@ -51,6 +58,18 @@ senses are equivalent.
   reading the saved decision and error evidence.
 - Use the configured GPU Housekeeper for model work. Never call Ollama or
   another provider directly.
+- The atom collision refinery leaves one active bridge sense for each
+  colliding atom. If the model response is invalid or says `uncertain` or
+  `no-fit`, the runner uses a deterministic ranked fallback and marks the
+  review with `decisionSource: ranked-fallback`. Review those decisions
+  separately because the fallback ranks evidence but cannot judge semantic fit
+  as well as the model. Accepted curated atom reviews lock their sense and
+  override model selection. Accepted compound reviews preserve their sense as
+  a compound while removing it from the component atom's collision group. The
+  canonical review map reserves removed senses from future atom allocation
+  while leaving them available to compound allocation.
+- This refinery resolves collisions among existing atomic links. It does not
+  create WordNet links for Pyac entries that currently have none.
 - Edit canonical atom, compound, bridge, lemma, or Chinese-link catalogs.
   Generated kwon_*_index.pya files are sidecars; rebuild them with
   <code>node command/vocab_lookup_index.mjs</code> instead of editing them.

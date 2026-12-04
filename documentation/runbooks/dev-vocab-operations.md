@@ -41,10 +41,48 @@ as PYA_MIND_RESPONSE and PYA_*_FIXTURE are unset.
 | --- | --- | --- |
 | Look up an English term or one WordNet sense | <code>kwon TERM</code> or <code>kwon n:07558676-n</code> | A WordNet link is sense-specific; a lemma match alone does not prove a link. |
 | Count currently linked WordNet senses | <code>node command/wordnet_link_coverage.mjs</code> | Read atom links, compound links, overlap, and unresolved bridge rows separately. |
+| Resolve multiple WordNet links on one Pyash atom | <code>node command/wordnet_atom_collision_refinery.mjs</code> | Selects one pertinent sense across all parts of speech; only selected decisions unlink the other atom links. |
 | Check the running compound sweep without starting work | Run the read-only <code>inspectWordnetSweep</code> command below | <code>state</code> and <code>remainingSenseCount</code> describe the configured run; inspect the artifact timestamp and lock too. |
 | Inspect a sweep decision or prompt | Read the run's <code>.pya</code> artifact with <code>node command/pya_to_json.mjs PATH --pretty</code> | Use <code>progress.pya</code>, <code>component-compositions.pya</code>, <code>sense-compound-decisions.pya</code>, and <code>translation-failures.pya</code>; avoid dumping a large newspaper. |
 | Inspect a translation-to-VLIW run | <code>node command/read_translation_refinery.mjs RUN_ID [CHECKPOINT_CWD]</code> | This reads saved checkpoints; it does not rerun the translation. |
 | Add an atom, compound, or sense link | Follow “Add or update a vocabulary entry” below | Write to the canonical catalog, then run the narrow validation and refresh derived indexes if needed. |
+
+### Resolve multiple senses on one atom
+
+The atom collision refinery groups active bridge rows by their resolved Pyash
+atom spelling, across all parts of speech. It uses the Pyac dictionary's forms,
+definitions, and direct citations as evidence, then asks the configured model to
+select the broadest pertinent linked sense. The prompt omits English target
+labels: the Pyash atom is the identity, and Pyac evidence grounds the choice.
+
+Run the command only when the task calls for this reconciliation. It requires
+the sibling <code>../pyac/dictionary</code> source tree configured in
+<code>english_wordnet_atom_collision_refinery.pya</code>, and sends bounded work
+through GPU Housekeeper. The stable run artifacts are stored under
+<code>artifacts/wordnet-atom-collision-*/</code>; inspect its manifest, batch
+records, and <code>activation.pya</code> with
+<code>node command/pya_to_json.mjs PATH --pretty</code>.
+
+The runner must leave one active sense for every collision. If a model response
+is invalid or returns <code>uncertain</code>/<code>no-fit</code>, it uses the
+deterministic ranked fallback and marks the review record with
+<code>decisionSource: ranked-fallback</code>. Review those records separately:
+the fallback ranks Pyac-cited senses first, then WordNet hierarchy support,
+Princeton tag count, and English30k rank; it cannot judge semantic fit as well
+as the model. Accepted curated atom-level Pyash reviews lock their sense and
+take precedence over model selection. Exact accepted compound reviews keep
+their sense mapped to the reviewed compound while it is removed from the
+component atom's collision set. The canonical
+<code>program/library/translation/english_wordnet_atom_collision_reviews.pya</code>
+records the selected source and exclusions. Frequency allocation honors these
+exclusions, so a removed sense cannot silently return as another atom anchor;
+the compound allocator can still consider it when a compound candidate fits.
+This refinery resolves collisions among existing atomic links; it does not add
+WordNet links to Pyac entries that currently have none.
+Do not edit generated bridge indexes to apply the decision. After it completes,
+rebuild the reference dictionary and lookup indexes from the canonical bridge
+with <code>node command/reference_dictionary.mjs rebuild</code> and
+<code>node command/vocab_lookup_index.mjs</code>.
 
 From the repository root on zvorygin, the sweep status command is:
 

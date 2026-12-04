@@ -170,11 +170,15 @@ export function joinOpenEnglishWordNetSenseFrequencies({ entrySenses, frequency 
 
 export function allocateEnglishWordNetAnchors(records = [], {
   reservedTargetIds = [],
-  reservedSources = []
+  reservedSources = [],
+  excludedSources = new Map()
 } = {}) {
   if (!Array.isArray(records)) throw new TypeError("frequency allocation records must be an array");
   const reservedTargets = new Set(reservedTargetIds);
   const reservedSenseKeys = new Set(reservedSources);
+  const excludedSenseKeys = excludedSources instanceof Map
+    ? excludedSources
+    : new Map((Array.isArray(excludedSources) ? excludedSources : []).map((source) => [source, {}]));
   const sourceRows = new Map();
   for (const record of records) {
     const source = String(record?.source ?? "").trim();
@@ -188,6 +192,11 @@ export function allocateEnglishWordNetAnchors(records = [], {
   const ambiguousSources = new Set();
   for (const [source, record] of sourceRows) {
     if (reservedSenseKeys.has(source)) continue;
+    if (excludedSenseKeys.has(source)) {
+      const exclusion = excludedSenseKeys.get(source);
+      residualReasons.set(source, `atom-sense collision refinement retained ${exclusion?.winnerSource ?? "a different sense"} for Pyash atom ${exclusion?.atom ?? ""}`.trim());
+      continue;
+    }
     const candidatesByTarget = new Map();
     for (const candidate of Array.isArray(record?.candidates) ? record.candidates : []) {
       const targetId = String(candidate?.targetId ?? "").trim();
