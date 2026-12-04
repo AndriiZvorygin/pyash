@@ -1,4 +1,4 @@
-# Vocabulary operations on dev-vocab
+# Vocabulary operations
 
 This is the operator guide for agents maintaining Pyash atoms, compounds, English
 forms, WordNet links, Chinese character links, and the active WordNet compound
@@ -8,8 +8,9 @@ order of operations.
 
 ## 1. Confirm the checkout before acting
 
-Vocabulary work belongs on dev-vocab. Do not edit it on dev,
-dev-vliw-backend, or the separate /home/htaf/pyash checkout.
+For ordinary vocabulary edits and reconciliation, use the current working
+branch as allowed by the repository's root <code>AGENTS.md</code>. Preserve
+unrelated changes and do not switch branches for vocabulary work.
 
 In the local workspace, check:
 
@@ -18,18 +19,17 @@ git branch --show-current
 git status --short
 ~~~
 
-For the vocabulary checkout on zvorygin, check:
+For sweep work on zvorygin, check the dedicated sweep checkout:
 
 ~~~sh
 ssh zvorygin 'cd /home/htaf/pyash-vocab-sweep && git branch --show-current && git status --short'
 ~~~
 
-The expected remote checkout is /home/htaf/pyash-vocab-sweep on
-dev-vocab. Stop before editing or running a sweep if the host, path, or branch
-does not match. Preserve every existing change in git status; sweep-owned
-catalogs may be changing while the process runs. Never reset, clean, stash, or
-switch the active sweep checkout to make it look clean. The /home/htaf/pyash
-checkout is a different branch and is not the vocabulary workspace.
+The expected remote sweep checkout is /home/htaf/pyash-vocab-sweep on
+dev-vocab. Stop before running or recovering a sweep if the host, path, or
+branch does not match. Preserve every existing change in git status;
+sweep-owned catalogs may be changing while the process runs. Never reset,
+clean, stash, or switch the active sweep checkout to make it look clean.
 
 Use the configured GPU Housekeeper for every model call. Do not call Ollama or
 another model endpoint directly. For real work, ensure fixture variables such
@@ -224,9 +224,10 @@ Before committing:
    promoted-vocabulary-only policy instead of staging the whole ledger.
 2. Confirm every accepted entry is present in its canonical active catalog and
    every generated index or dictionary projection is reproducible.
-3. Commit on dev-vocab with a short lower-case imperative message. Push with
-   <code>bash command/push_all.sh</code>; never force-push or publish these
-   changes to dev or dev-vliw-backend.
+3. Commit on the current authorized branch with a short lower-case imperative
+   message. Push with <code>bash command/push_all.sh</code> when the repository
+   instructions require publishing; never force-push. For commits made in the
+   dedicated remote sweep checkout, use its configured dev-vocab workflow.
 
 ### Committing promoted output while a sweep is running
 

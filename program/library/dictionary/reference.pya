@@ -165050,9 +165050,6 @@ su name tlat kwon ob text "hdi7s" at text "entry" be text ya
 su name tlat kwon ob text "hdi7s" as text "ar" from text "عناوين" to text "عناوين" at text "lexical-form" be text ya
 su name tlat kwon ob text "hdi7s" as text "en" from text "address" to text "address" at text "lexical-form" be text ya
 su name tlat kwon ob text "hdi7s" as text "en" from text "addresses" to text "addresses" at text "lexical-form" be text ya
-su name tlat kwon ob text "hdi7s" as text "en" from text "computer address" to text "computer address" at text "lexical-form" be text ya
-su name tlat kwon ob text "hdi7s" as text "en" from text "reference" to text "reference" at text "lexical-form" be text ya
-su name tlat kwon ob text "hdi7s" as text "en" from text "turn to" to text "turn to" at text "lexical-form" be text ya
 su name tlat kwon ob text "hdi7s" as text "es" from text "direcciones" to text "direcciones" at text "lexical-form" be text ya
 su name tlat kwon ob text "hdi7s" as text "fi" from text "osoitteet" to text "osoitteet" at text "lexical-form" be text ya
 su name tlat kwon ob text "hdi7s" as text "fr" from text "adresses" to text "adresses" at text "lexical-form" be text ya
@@ -165066,16 +165063,13 @@ su name tlat kwon ob text "hdi7s" as text "ru" from text "адреса" to text 
 su name tlat kwon ob text "hdi7s" as text "tr" from text "adresler" to text "adresler" at text "lexical-form" be text ya
 su name tlat kwon ob text "hdi7s" as text "uk" from text "адреси" to text "адреси" at text "lexical-form" be text ya
 su name tlat kwon ob text "hdi7s" as text "zh" from text "地址" to text "地址" at text "lexical-form" be text ya
-su name tlat kwon ob text "hdi7s" as text "zh" from text "计算机地址" to text "计算机地址" at text "lexical-form" be text ya
+su name tlat kwon ob text "hdi7s" as text "zh" from text "址" to text "址" at text "lexical-form" be text ya
 su name tlat kwon ob text "hdi7s" as text "zh-Latn-pinyin" from text "dì zhǐ" to text "dì zhǐ" at text "lexical-form" be text ya
-su name tlat kwon ob text "hdi7s" as text "sumo" from text "WordNet 3.0 mapping snapshot f0c126842d098a312e390479b38ecfbac018f8ed" to text "AddressFn" by text "equivalent-to" at text "source-link" be text ya
-su name tlat kwon ob text "hdi7s" as text "sumo" from text "WordNet 3.0 mapping snapshot f0c126842d098a312e390479b38ecfbac018f8ed" to text "ContentBearingObject" by text "subsumed-by" at text "source-link" be text ya
-su name tlat kwon ob text "hdi7s" as text "sumo" from text "WordNet 3.0 mapping snapshot f0c126842d098a312e390479b38ecfbac018f8ed" to text "emailAddress" by text "superclass-of" at text "source-link" be text ya
-su name tlat kwon ob text "hdi7s" as text "sumo" from text "WordNet 3.0 mapping snapshot f0c126842d098a312e390479b38ecfbac018f8ed" to text "Lecture" by text "equivalent-to" at text "source-link" be text ya
-su name tlat kwon ob text "hdi7s" as text "wordnet" from text "Open English WordNet 2025" to text "n:06367922-n" by text "exact-sense" at text "source-link" be text ya
-su name tlat kwon ob text "hdi7s" as text "wordnet" from text "Open English WordNet 2025" to text "v:00899077-v" by text "exact-sense" at text "source-link" be text ya
-su name tlat kwon ob text "hdi7s" as text "en" from text "wordnet" to text "Open English WordNet 2025" by text "n:06367922-n" with text "(computer science) the code that identifies where a piece of information is stored" at text "source-gloss" be text ya
-su name tlat kwon ob text "hdi7s" as text "en" from text "wordnet" to text "Open English WordNet 2025" by text "v:00899077-v" with text "speak to; He addressed the crowd outside the window" at text "source-gloss" be text ya
+su name tlat kwon ob text "hdi7s" as text "zh-Latn-pinyin" from text "zhǐ" to text "zhǐ" at text "lexical-form" be text ya
+su name tlat kwon ob text "hdi7s" as text "sumo" from text "WordNet 3.0 mapping snapshot f0c126842d098a312e390479b38ecfbac018f8ed" to text "Communication" by text "subsumed-by" at text "source-link" be text ya
+su name tlat kwon ob text "hdi7s" as text "sumo" from text "WordNet 3.0 mapping snapshot f0c126842d098a312e390479b38ecfbac018f8ed" to text "PostalPlace" by text "equivalent-to" at text "source-link" be text ya
+su name tlat kwon ob text "hdi7s" as text "wordnet" from text "Open English WordNet 2025" to text "n:08508037-n" by text "exact-sense" at text "source-link" be text ya
+su name tlat kwon ob text "hdi7s" as text "en" from text "wordnet" to text "Open English WordNet 2025" by text "n:08508037-n" with text "the place where a person or organization can be found or communicated with" at text "source-gloss" be text ya
 su name tlat kwon ob text "hdi7t" at text "entry" be text ya
 su name tlat kwon ob text "hdi7t" as text "ar" from text "ﻞﻴﻠﻟﺍ ﻒﺼﺘﻨﻣ" to text "ﻞﻴﻠﻟﺍ ﻒﺼﺘﻨﻣ" at text "lexical-form" be text ya
 su name tlat kwon ob text "hdi7t" as text "en" from text "midnight" to text "midnight" at text "lexical-form" be text ya
@@ -377851,6 +377845,13 @@ su name tlat kwon ob text "kcot tcic" as text "en" from text "wordnet" to text "
 su name tlat kwon ob text "kcot tcic" as text "en" from text "wordnet" to text "Open English WordNet 2025" by text "n:03538666-n" with text "a system of components assembled together for a particular purpose" at text "source-gloss" be text ya
 su name tlat kwon ob text "kcot tcic" from text "kcot" at text "component" be text ya
 su name tlat kwon ob text "kcot tcic" from text "tcic" at text "component" be text ya
+su name tlat kwon ob text "kcot tlat" at text "entry" be text ya
+su name tlat kwon ob text "kcot tlat" as text "en" from text "compound morphology" to text "compound morphology" at text "lexical-form" be text ya
+su name tlat kwon ob text "kcot tlat" as text "sumo" from text "WordNet 3.0 mapping snapshot f0c126842d098a312e390479b38ecfbac018f8ed" to text "FieldOfStudy" by text "instance-of" at text "source-link" be text ya
+su name tlat kwon ob text "kcot tlat" as text "wordnet" from text "Open English WordNet 2025" to text "n:06188226-n" by text "exact-sense" at text "source-link" be text ya
+su name tlat kwon ob text "kcot tlat" as text "en" from text "wordnet" to text "Open English WordNet 2025" by text "n:06188226-n" with text "the part of grammar that deals with combinations of simple words into compound words" at text "source-gloss" be text ya
+su name tlat kwon ob text "kcot tlat" from text "kcot" at text "component" be text ya
+su name tlat kwon ob text "kcot tlat" from text "tlat" at text "component" be text ya
 su name tlat kwon ob text "kcot tram" at text "entry" be text ya
 su name tlat kwon ob text "kcot tram" as text "en" from text "frame" to text "frame" at text "lexical-form" be text ya
 su name tlat kwon ob text "kcot tram" as text "en" from text "frame up" to text "frame up" at text "lexical-form" be text ya
@@ -439354,6 +439355,18 @@ su name tlat kwon ob text "kyut hdes" as text "wordnet" from text "Open English 
 su name tlat kwon ob text "kyut hdes" as text "en" from text "wordnet" to text "Open English WordNet 2025" by text "n:06600792-n" with text "(computer science) a database that can be accessed by computers" at text "source-gloss" be text ya
 su name tlat kwon ob text "kyut hdes" from text "kyut" at text "component" be text ya
 su name tlat kwon ob text "kyut hdes" from text "hdes" at text "component" be text ya
+su name tlat kwon ob text "kyut hdi7s" at text "entry" be text ya
+su name tlat kwon ob text "kyut hdi7s" as text "en" from text "address" to text "address" at text "lexical-form" be text ya
+su name tlat kwon ob text "kyut hdi7s" as text "en" from text "computer address" to text "computer address" at text "lexical-form" be text ya
+su name tlat kwon ob text "kyut hdi7s" as text "en" from text "reference" to text "reference" at text "lexical-form" be text ya
+su name tlat kwon ob text "kyut hdi7s" as text "zh" from text "计算机地址" to text "计算机地址" at text "lexical-form" be text ya
+su name tlat kwon ob text "kyut hdi7s" as text "sumo" from text "WordNet 3.0 mapping snapshot f0c126842d098a312e390479b38ecfbac018f8ed" to text "AddressFn" by text "equivalent-to" at text "source-link" be text ya
+su name tlat kwon ob text "kyut hdi7s" as text "sumo" from text "WordNet 3.0 mapping snapshot f0c126842d098a312e390479b38ecfbac018f8ed" to text "ContentBearingObject" by text "subsumed-by" at text "source-link" be text ya
+su name tlat kwon ob text "kyut hdi7s" as text "sumo" from text "WordNet 3.0 mapping snapshot f0c126842d098a312e390479b38ecfbac018f8ed" to text "emailAddress" by text "superclass-of" at text "source-link" be text ya
+su name tlat kwon ob text "kyut hdi7s" as text "wordnet" from text "Open English WordNet 2025" to text "n:06367922-n" by text "exact-sense" at text "source-link" be text ya
+su name tlat kwon ob text "kyut hdi7s" as text "en" from text "wordnet" to text "Open English WordNet 2025" by text "n:06367922-n" with text "(computer science) the code that identifies where a piece of information is stored" at text "source-gloss" be text ya
+su name tlat kwon ob text "kyut hdi7s" from text "kyut" at text "component" be text ya
+su name tlat kwon ob text "kyut hdi7s" from text "hdi7s" at text "component" be text ya
 su name tlat kwon ob text "kyut hfas" at text "entry" be text ya
 su name tlat kwon ob text "kyut hfas" as text "en" from text "computer file" to text "computer file" at text "lexical-form" be text ya
 su name tlat kwon ob text "kyut hfas" as text "sumo" from text "WordNet 3.0 mapping snapshot f0c126842d098a312e390479b38ecfbac018f8ed" to text "AudioVisualFile" by text "superclass-of" at text "source-link" be text ya
@@ -622582,15 +622595,31 @@ su name tlat kwon ob text "tcas hcuk" as text "en" from text "wordnet" to text "
 su name tlat kwon ob text "tcas hcuk" from text "tcas" at text "component" be text ya
 su name tlat kwon ob text "tcas hcuk" from text "hcuk" at text "component" be text ya
 su name tlat kwon ob text "tcas hdi7s" at text "entry" be text ya
+su name tlat kwon ob text "tcas hdi7s" as text "ar" from text "ﺩﻮﺼﻘﻤﻟﺍ ﻥﺎﻜﻤﻟﺍ" to text "ﺩﻮﺼﻘﻤﻟﺍ ﻥﺎﻜﻤﻟﺍ" at text "lexical-form" be text ya
 su name tlat kwon ob text "tcas hdi7s" as text "en" from text "address" to text "address" at text "lexical-form" be text ya
+su name tlat kwon ob text "tcas hdi7s" as text "en" from text "destination" to text "destination" at text "lexical-form" be text ya
 su name tlat kwon ob text "tcas hdi7s" as text "en" from text "direct" to text "direct" at text "lexical-form" be text ya
+su name tlat kwon ob text "tcas hdi7s" as text "en" from text "name and address" to text "name and address" at text "lexical-form" be text ya
+su name tlat kwon ob text "tcas hdi7s" as text "es" from text "destino" to text "destino" at text "lexical-form" be text ya
+su name tlat kwon ob text "tcas hdi7s" as text "fi" from text "määränpää" to text "määränpää" at text "lexical-form" be text ya
+su name tlat kwon ob text "tcas hdi7s" as text "fr" from text "destination" to text "destination" at text "lexical-form" be text ya
+su name tlat kwon ob text "tcas hdi7s" as text "he" from text "דַעַי" to text "דַעַי" at text "lexical-form" be text ya
+su name tlat kwon ob text "tcas hdi7s" as text "hi" from text "गंतव्य" to text "गंतव्य" at text "lexical-form" be text ya
+su name tlat kwon ob text "tcas hdi7s" as text "ia" from text "destination" to text "destination" at text "lexical-form" be text ya
+su name tlat kwon ob text "tcas hdi7s" as text "id" from text "tujuan" to text "tujuan" at text "lexical-form" be text ya
+su name tlat kwon ob text "tcas hdi7s" as text "nl" from text "bestemming" to text "bestemming" at text "lexical-form" be text ya
+su name tlat kwon ob text "tcas hdi7s" as text "ru" from text "место назначения" to text "место назначения" at text "lexical-form" be text ya
+su name tlat kwon ob text "tcas hdi7s" as text "tr" from text "hedef" to text "hedef" at text "lexical-form" be text ya
+su name tlat kwon ob text "tcas hdi7s" as text "uk" from text "призначення" to text "призначення" at text "lexical-form" be text ya
 su name tlat kwon ob text "tcas hdi7s" as text "zh" from text "寄至" to text "寄至" at text "lexical-form" be text ya
+su name tlat kwon ob text "tcas hdi7s" as text "zh" from text "目的地" to text "目的地" at text "lexical-form" be text ya
 su name tlat kwon ob text "tcas hdi7s" as text "zh-Latn-pinyin" from text "jì zhì" to text "jì zhì" at text "lexical-form" be text ya
 su name tlat kwon ob text "tcas hdi7s" as text "sumo" from text "WordNet 3.0 mapping snapshot f0c126842d098a312e390479b38ecfbac018f8ed" to text "Communication" by text "subsumed-by" at text "source-link" be text ya
+su name tlat kwon ob text "tcas hdi7s" as text "sumo" from text "WordNet 3.0 mapping snapshot f0c126842d098a312e390479b38ecfbac018f8ed" to text "PostalAddressText" by text "equivalent-to" at text "source-link" be text ya
 su name tlat kwon ob text "tcas hdi7s" as text "sumo" from text "WordNet 3.0 mapping snapshot f0c126842d098a312e390479b38ecfbac018f8ed" to text "PostalPlace" by text "equivalent-to" at text "source-link" be text ya
-su name tlat kwon ob text "tcas hdi7s" as text "wordnet" from text "Open English WordNet 2025" to text "n:08508037-n" by text "exact-sense" at text "source-link" be text ya
+su name tlat kwon ob text "tcas hdi7s" as text "wordnet" from text "Open English WordNet 2025" to text "n:06800007-n" by text "exact-sense" at text "source-link" be text ya
 su name tlat kwon ob text "tcas hdi7s" as text "wordnet" from text "Open English WordNet 2025" to text "v:00992844-v" by text "exact-sense" at text "source-link" be text ya
-su name tlat kwon ob text "tcas hdi7s" as text "en" from text "wordnet" to text "Open English WordNet 2025" by text "n:08508037-n" with text "the place where a person or organization can be found or communicated with" at text "source-gloss" be text ya
+su name tlat kwon ob text "tcas hdi7s" as text "en" from text "wordnet" to text "Open English WordNet 2025" by text "n:06800007-n" with text "written directions for finding some location" at text "source-gloss" be text ya
 su name tlat kwon ob text "tcas hdi7s" as text "en" from text "wordnet" to text "Open English WordNet 2025" by text "v:00992844-v" with text "put an address on (an envelope)" at text "source-gloss" be text ya
 su name tlat kwon ob text "tcas hdi7s" from text "tcas" at text "component" be text ya
 su name tlat kwon ob text "tcas hdi7s" from text "hdi7s" at text "component" be text ya
@@ -640206,10 +640235,27 @@ su name tlat kwon ob text "tlat hfaf" as text "en" from text "wordnet" to text "
 su name tlat kwon ob text "tlat hfaf" from text "tlat" at text "component" be text ya
 su name tlat kwon ob text "tlat hfaf" from text "hfaf" at text "component" be text ya
 su name tlat kwon ob text "tlat hfam" at text "entry" be text ya
-su name tlat kwon ob text "tlat hfam" as text "en" from text "compound morphology" to text "compound morphology" at text "lexical-form" be text ya
-su name tlat kwon ob text "tlat hfam" as text "sumo" from text "WordNet 3.0 mapping snapshot f0c126842d098a312e390479b38ecfbac018f8ed" to text "FieldOfStudy" by text "instance-of" at text "source-link" be text ya
-su name tlat kwon ob text "tlat hfam" as text "wordnet" from text "Open English WordNet 2025" to text "n:06188226-n" by text "exact-sense" at text "source-link" be text ya
-su name tlat kwon ob text "tlat hfam" as text "en" from text "wordnet" to text "Open English WordNet 2025" by text "n:06188226-n" with text "the part of grammar that deals with combinations of simple words into compound words" at text "source-gloss" be text ya
+su name tlat kwon ob text "tlat hfam" as text "ar" from text "ﻒﺻﺍﻭ" to text "ﻒﺻﺍﻭ" at text "lexical-form" be text ya
+su name tlat kwon ob text "tlat hfam" as text "en" from text "descriptor" to text "descriptor" at text "lexical-form" be text ya
+su name tlat kwon ob text "tlat hfam" as text "en" from text "form" to text "form" at text "lexical-form" be text ya
+su name tlat kwon ob text "tlat hfam" as text "en" from text "signifier" to text "signifier" at text "lexical-form" be text ya
+su name tlat kwon ob text "tlat hfam" as text "en" from text "word form" to text "word form" at text "lexical-form" be text ya
+su name tlat kwon ob text "tlat hfam" as text "es" from text "descriptor" to text "descriptor" at text "lexical-form" be text ya
+su name tlat kwon ob text "tlat hfam" as text "fi" from text "avainsana" to text "avainsana" at text "lexical-form" be text ya
+su name tlat kwon ob text "tlat hfam" as text "fr" from text "descripteur" to text "descripteur" at text "lexical-form" be text ya
+su name tlat kwon ob text "tlat hfam" as text "he" from text "ראתמ" to text "ראתמ" at text "lexical-form" be text ya
+su name tlat kwon ob text "tlat hfam" as text "hi" from text "वर्णनकर्ता" to text "वर्णनकर्ता" at text "lexical-form" be text ya
+su name tlat kwon ob text "tlat hfam" as text "ia" from text "significator" to text "significator" at text "lexical-form" be text ya
+su name tlat kwon ob text "tlat hfam" as text "id" from text "deskripsi" to text "deskripsi" at text "lexical-form" be text ya
+su name tlat kwon ob text "tlat hfam" as text "nl" from text "descriptor" to text "descriptor" at text "lexical-form" be text ya
+su name tlat kwon ob text "tlat hfam" as text "ru" from text "дескриптор" to text "дескриптор" at text "lexical-form" be text ya
+su name tlat kwon ob text "tlat hfam" as text "tr" from text "tanımlayıcı" to text "tanımlayıcı" at text "lexical-form" be text ya
+su name tlat kwon ob text "tlat hfam" as text "uk" from text "дескриптор" to text "дескриптор" at text "lexical-form" be text ya
+su name tlat kwon ob text "tlat hfam" as text "zh" from text "描述符" to text "描述符" at text "lexical-form" be text ya
+su name tlat kwon ob text "tlat hfam" as text "zh-Latn-pinyin" from text "miáo shù fú" to text "miáo shù fú" at text "lexical-form" be text ya
+su name tlat kwon ob text "tlat hfam" as text "sumo" from text "WordNet 3.0 mapping snapshot f0c126842d098a312e390479b38ecfbac018f8ed" to text "Word" by text "subsumed-by" at text "source-link" be text ya
+su name tlat kwon ob text "tlat hfam" as text "wordnet" from text "Open English WordNet 2025" to text "n:06301417-n" by text "exact-sense" at text "source-link" be text ya
+su name tlat kwon ob text "tlat hfam" as text "en" from text "wordnet" to text "Open English WordNet 2025" by text "n:06301417-n" with text "the phonological or orthographic sound or appearance of a word that can be used to describe or identify something" at text "source-gloss" be text ya
 su name tlat kwon ob text "tlat hfam" from text "tlat" at text "component" be text ya
 su name tlat kwon ob text "tlat hfam" from text "hfam" at text "component" be text ya
 su name tlat kwon ob text "tlat hkom" at text "entry" be text ya

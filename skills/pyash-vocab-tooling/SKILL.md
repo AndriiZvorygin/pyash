@@ -1,6 +1,6 @@
 ---
 name: pyash-vocab-tooling
-description: "Operate Pyash vocabulary on dev-vocab: inspect, add, link, validate, and publish atoms, compounds, English forms, and WordNet or Chinese mappings."
+description: "Inspect, add, link, validate, and publish Pyash atoms, compounds, English forms, and WordNet or Chinese mappings."
 ---
 
 # Pyash Vocab Tooling
@@ -8,17 +8,18 @@ description: "Operate Pyash vocabulary on dev-vocab: inspect, add, link, validat
 Use this skill for vocabulary lookup, vocabulary edits, WordNet coverage, or
 compound-sweep operations.
 
-## Start with the operator guide
+## Start with the operator guide for sweep work
 
 Read [the dev-vocab operations guide](../../documentation/runbooks/dev-vocab-operations.md)
-before changing vocabulary or operating a sweep. It is the canonical
-step-by-step workflow for branch and host checks, counts, decision history,
-recovery, promotion, validation, and publishing. Do not rely on chat history.
+before operating a sweep. It is the canonical step-by-step workflow for the
+designated sweep checkout, host checks, counts, decision history, recovery,
+promotion, validation, and publishing. Do not rely on chat history.
 
-Confirm the current branch is dev-vocab before acting. Vocabulary work does
-not belong on dev or dev-vliw-backend. Preserve all dirty files, especially
-in a checkout where the sweep may be writing catalogs. Never reset, stash, or
-switch an active sweep checkout.
+For ordinary vocabulary edits and reconciliation, follow the repository's
+current `AGENTS.md`; work on the current branch and preserve all unrelated
+changes. Do not switch branches to perform vocabulary work. For an active
+remote sweep, use the exact checkout and branch required by the operations
+guide, and never reset, stash, or switch that active checkout.
 
 ## Pick the right operation
 
