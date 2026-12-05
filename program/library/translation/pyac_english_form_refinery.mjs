@@ -63,6 +63,11 @@ function text(value) {
   return typeof value === "string" ? value.normalize("NFC").trim() : "";
 }
 
+function normalizeHousekeeperTargetHostIds(value) {
+  const values = Array.isArray(value) ? value : String(value ?? "").split(/[\s,]+/u);
+  return [...new Set(values.map((hostId) => text(hostId).toLowerCase()).filter(Boolean))];
+}
+
 function sha256(value) {
   return createHash("sha256").update(String(value ?? "")).digest("hex");
 }
@@ -164,10 +169,20 @@ export function parsePyacEnglishFormRefineryConfig(source) {
   if (format !== PYAC_ENGLISH_FORM_REFINERY_FORMAT) {
     throw invalid("Pyac English form refinery config has an unsupported format", { format });
   }
+  const housekeeperTargetHostId = text(metadata["housekeeper-target-host-id"]).toLowerCase();
+  const housekeeperTargetHostIds = normalizeHousekeeperTargetHostIds(
+    metadata["housekeeper-target-host-ids"] || housekeeperTargetHostId
+  );
+  if (housekeeperTargetHostIds.some((hostId) => !/^[a-z0-9][a-z0-9._-]*$/u.test(hostId))) {
+    throw invalid("Pyac English form config contains an invalid Housekeeper target host id", {
+      housekeeperTargetHostIds
+    });
+  }
   const config = {
     format,
     model: text(metadata.model) || "qwen3.5:9b",
-    housekeeperTargetHostId: text(metadata["housekeeper-target-host-id"]).toLowerCase(),
+    housekeeperTargetHostId,
+    housekeeperTargetHostIds,
     promptRevision: text(metadata["prompt-revision"]) || PYAC_ENGLISH_FORM_PROMPT_REVISION,
     batchSize: Number(metadata["batch-size"] ?? 64),
     parallelism: Number(metadata.parallelism ?? 4),
@@ -426,21 +441,29 @@ export function createQueuedMindPyacEnglishFormTransport({
   parse: parseFn,
   model = "qwen3.5:9b",
   housekeeperTargetHostId = "",
+  housekeeperTargetHostIds = [],
   maxOutputTokens = 512,
   timeoutMs = 1800000
 } = {}) {
   if (typeof interpretFn !== "function" || typeof parseFn !== "function") {
     throw invalid("queued Pyac English form transport requires Pyash interpret and parse functions");
   }
+  const targetHostIds = normalizeHousekeeperTargetHostIds(
+    housekeeperTargetHostIds.length ? housekeeperTargetHostIds : housekeeperTargetHostId
+  );
   const runInterpret = serializedInterpreter(interpretFn);
   const waitMs = Math.max(1000, Math.trunc(Number(timeoutMs) || 1800000));
   return async ({ input, handleId, attempt = 1 } = {}) => {
     if (!input?.prompt) throw invalid("queued Pyac English form transport requires a prepared prompt");
     const id = text(handleId);
     if (!id) throw invalid("queued Pyac English form transport requires a stable handle id");
+    const targetIndex = targetHostIds.length
+      ? (Number.parseInt(sha256(id).slice(0, 8), 16) + Math.max(0, Math.trunc(Number(attempt) || 1) - 1)) % targetHostIds.length
+      : -1;
+    const targetHostId = targetIndex >= 0 ? targetHostIds[targetIndex] : "";
     const jobSpec = {
       kind: "ollama-generate",
-      ...(text(housekeeperTargetHostId) ? { housekeeperTargetHostId: text(housekeeperTargetHostId).toLowerCase() } : {}),
+      ...(targetHostId ? { housekeeperTargetHostId: targetHostId } : {}),
       prompt: String(input.prompt),
       model: text(model) || "qwen3.5:9b",
       stream: false,
@@ -474,9 +497,12 @@ export function createQueuedMindPyacEnglishFormTransport({
 export function pyacEnglishFormRunId({
   sourceHash,
   promptRevision = PYAC_ENGLISH_FORM_PROMPT_REVISION,
-  model = "qwen3.5:9b"
+  model = "qwen3.5:9b",
+  housekeeperTargetHostIds = []
 } = {}) {
-  return `pyac-english-forms-${sha256(`${text(sourceHash)}\u0000${text(promptRevision)}\u0000${text(model)}`).slice(0, 24)}`;
+  const targetHostIds = normalizeHousekeeperTargetHostIds(housekeeperTargetHostIds);
+  const routeIdentity = targetHostIds.length ? `\u0000${targetHostIds.join(",")}` : "";
+  return `pyac-english-forms-${sha256(`${text(sourceHash)}\u0000${text(promptRevision)}\u0000${text(model)}${routeIdentity}`).slice(0, 24)}`;
 }
 
 function resolveConfiguredPath(value, repositoryRoot, fallback) {
@@ -823,7 +849,12 @@ export async function runPyacEnglishFormRefinery({
   const sourcePath = resolveConfiguredPath(config.sourceVolumePath, repositoryRoot, "../pyac/dictionary/reference.pyac");
   const decoderPath = resolveConfiguredPath(config.sourceDecoderPath, repositoryRoot, "../pyac/target/release/pyac-dictionary");
   const { entries, sourceHash } = await loadPyacEnglishDictionaryEntries({ sourcePath, decoderPath });
-  const runId = pyacEnglishFormRunId({ sourceHash, promptRevision: config.promptRevision, model: config.model });
+  const runId = pyacEnglishFormRunId({
+    sourceHash,
+    promptRevision: config.promptRevision,
+    model: config.model,
+    housekeeperTargetHostIds: config.housekeeperTargetHostIds
+  });
   const artifactDirectory = join(resolve(artifactRoot), runId);
   await mkdir(artifactDirectory, { recursive: true });
   await onRunReady({ runId, artifactDirectory, sourceHash });
@@ -869,6 +900,7 @@ export async function runPyacEnglishFormRefinery({
     parse: parseFn,
     model: config.model,
     housekeeperTargetHostId: config.housekeeperTargetHostId,
+    housekeeperTargetHostIds: config.housekeeperTargetHostIds,
     maxOutputTokens: config.maxOutputTokens
   });
 
@@ -1053,7 +1085,12 @@ export async function inspectPyacEnglishFormRefinery({
   const sourcePath = resolveConfiguredPath(config.sourceVolumePath, repositoryRoot, "../pyac/dictionary/reference.pyac");
   const decoderPath = resolveConfiguredPath(config.sourceDecoderPath, repositoryRoot, "../pyac/target/release/pyac-dictionary");
   const sourceHash = await hashFile(sourcePath);
-  const runId = pyacEnglishFormRunId({ sourceHash, promptRevision: config.promptRevision, model: config.model });
+  const runId = pyacEnglishFormRunId({
+    sourceHash,
+    promptRevision: config.promptRevision,
+    model: config.model,
+    housekeeperTargetHostIds: config.housekeeperTargetHostIds
+  });
   const artifactDirectory = join(resolve(artifactRoot), runId);
   const [catalogRows, worklistResult, decisions] = await Promise.all([
     readCatalog(catalogPath),

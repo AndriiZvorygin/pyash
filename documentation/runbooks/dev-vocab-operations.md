@@ -87,6 +87,14 @@ uncertain outcomes, and operational failures remain under ignored
 <code>artifacts/</code>. This workflow updates the Pyash catalog only; the Pyac
 agent owns synchronizing accepted forms into Pyac source data.
 
+The refinery config can set <code>housekeeper-target-host-ids</code> to a
+comma-separated set of Housekeeper host IDs. Each Pyac key is assigned
+deterministically across those hosts, and a retry rotates to the next host.
+This pins the work to the configured peers while Housekeeper still owns
+admission, queueing, and device safety. The ordered host list is part of the run
+identity, so changing the routing set starts a separate artifact stream while
+continuing to use already accepted catalog rows.
+
 ### Resolve multiple senses on one atom
 
 The atom collision refinery groups active bridge rows by their resolved Pyash
