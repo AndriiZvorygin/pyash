@@ -44,6 +44,7 @@ import {
   layoutSaddleInput,
   listSaddleBackendOptions,
   listSaddleMindNames,
+  buildSaddleMindRelayProfiles,
   normalizeSaddleThinkSelection,
   resolveSaddleThinkSetting,
   isSaddleCodeChangeRequest,
@@ -1573,7 +1574,41 @@ test("coding saddle selects named Pyash minds without changing global defaults",
     });
     assert.equal(minimaxCall.fromstate.text, "minimax");
 
-    assert.deepEqual(listSaddleMindNames({ minds: allRemember() }), ["mind", "minimax", "openai", "zai"]);
+    const strata = await prepareSaddle({
+      cwd: root,
+      runtimeRoot,
+      worldRoot,
+      mindName: "strata"
+    });
+    assert.equal(strata.mindName, "strata");
+    assert.equal(strata.backend, "strata");
+    assert.equal(strata.model, "strata");
+    assert.equal(strata.host, "http://127.0.0.1:8081");
+    assert.deepEqual(listSaddleMindNames({ minds: allRemember() }), [
+      "mind", "codex5.3", "minimax", "ollama orchestrator", "openai", "strata", "zai"
+    ]);
+    const strataBackend = listSaddleBackendOptions({
+      minds: allRemember(),
+      currentBackend: "zai",
+      currentMindName: "zai",
+      currentModel: "glm-5.3",
+      currentHost: "https://api.z.ai/api/coding/paas/v4"
+    }).find(({ backend }) => backend === "strata");
+    assert.deepEqual(strataBackend && {
+      backend: strataBackend.backend,
+      mindName: strataBackend.mindName,
+      model: strataBackend.model,
+      host: strataBackend.host,
+      label: strataBackend.label,
+      current: strataBackend.current
+    }, {
+      backend: "strata",
+      mindName: "strata",
+      model: "strata",
+      host: "http://127.0.0.1:8081",
+      label: "Strata",
+      current: false
+    });
     await assert.rejects(prepareSaddle({ cwd: root, runtimeRoot, worldRoot, mindName: "missing" }), /Pyash mind not found: missing/);
   } finally {
     forget();
@@ -1662,6 +1697,37 @@ test("coding saddle resolves Pyash mind cases and rejects non-mind facts", () =>
     host: "https://api.z.ai/api/v1"
   });
   assert.throws(() => resolveSaddleMindProfile({ mindName: "ordinary fact", profile: { be: "text" } }), /Pyash mind not found/);
+});
+
+test("coding saddle converts configured relay map entries into selectable mind profiles", () => {
+  const profiles = buildSaddleMindRelayProfiles({
+    be: "map",
+    ob: {
+      map: {
+        "default relay": { ob: { text: "ollama orchestrator" } },
+        "relay strata source": { ob: { text: "strata" } },
+        "relay strata backend": { ob: { text: "strata command mind" } },
+        "relay strata host": { ob: { text: "http://127.0.0.1:8081" } },
+        "relay strata model": { ob: { text: "strata" } },
+        "relay strata reasoning effort": { ob: { text: "" } }
+      }
+    }
+  });
+
+  assert.deepEqual(profiles, [{
+    mood: "ya",
+    su: { name: "strata" },
+    be: "mind",
+    as: { name: "strata" },
+    fromstate: { text: "strata command mind" },
+    from: { text: "http://127.0.0.1:8081" }
+  }]);
+  assert.deepEqual(resolveSaddleMindProfile({ mindName: "strata", profile: profiles[0] }), {
+    mindName: "strata",
+    backend: "strata",
+    model: "strata",
+    host: "http://127.0.0.1:8081"
+  });
 });
 
 test("coding saddle recognizes /mind list and selection commands, not provider commands", () => {

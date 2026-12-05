@@ -101,6 +101,7 @@ import {
   formatSaddleStatus,
   listSaddleBackendOptions,
   listSaddleMindNames,
+  buildSaddleMindRelayProfiles,
   normalizeSaddleBackend,
   normalizeSaddleHost,
   normalizeSaddleModel,
@@ -444,6 +445,10 @@ export async function prepareSaddle({
   setEntryModulePath(resolvedCwd);
   forget();
   await loadDefaultConfig({ cwd: resolvedRuntimeRoot, interpretFn: interpret, entryPath: path.join(resolvedRuntimeRoot, "saddle.pya") });
+  for (const relayProfile of buildSaddleMindRelayProfiles(remember("mind relays"))) {
+    if (remember(relayProfile.su.name)?.be === "mind") continue;
+    doRemember(relayProfile);
+  }
   await importSaddleBashTools();
   const newspaperMaximumBytes = Number(configValue("newspaper maximum bytes", 524288000));
   const newspaperSegmentMaximumBytes = Number(configValue("newspaper segment maximum bytes", 4194304));

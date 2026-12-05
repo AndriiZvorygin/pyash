@@ -694,6 +694,30 @@ export function resolveSaddleMindProfile({
   return { mindName: name, backend, model, host };
 }
 
+export function buildSaddleMindRelayProfiles(relayMap) {
+  const entries = relayMap?.ob?.map ?? relayMap?.map ?? {};
+  const relays = new Map();
+  for (const [key, fact] of Object.entries(entries)) {
+    const match = key.match(/^relay (.+) (source|backend|host|model|reasoning effort)$/u);
+    if (!match) continue;
+    const [, name, field] = match;
+    const relay = relays.get(name) ?? {};
+    relay[field] = mindFieldValue(fact?.ob ?? fact);
+    relays.set(name, relay);
+  }
+
+  return [...relays.entries()]
+    .filter(([, relay]) => normalizeSaddleBackend(relay.backend, ""))
+    .map(([name, relay]) => ({
+      mood: "ya",
+      su: { name },
+      be: "mind",
+      ...(relay.model ? { as: { name: relay.model } } : {}),
+      fromstate: { text: relay.backend },
+      ...(relay.host ? { from: { text: relay.host } } : {})
+    }));
+}
+
 export function listSaddleMindNames({ minds = [], activeMindName = "coding saddle" } = {}) {
   const active = normalizeText(activeMindName).toLowerCase();
   const names = [...new Set((Array.isArray(minds) ? minds : [])
