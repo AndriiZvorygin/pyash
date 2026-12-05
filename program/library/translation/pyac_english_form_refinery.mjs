@@ -40,7 +40,7 @@ import {
 
 export const PYAC_ENGLISH_FORM_REFINERY_NAME = "translation pyac english unique forms";
 export const PYAC_ENGLISH_FORM_REFINERY_FORMAT = "pyac-english-form-refinery-v1";
-export const PYAC_ENGLISH_FORM_PROMPT_REVISION = "source-grounded-unique-english-compound-fallback-v2";
+export const PYAC_ENGLISH_FORM_PROMPT_REVISION = "source-grounded-unique-english-compound-fallback-v4";
 export const PYAC_ENGLISH_FORM_CONFIG_URL = new URL("./pyac_english_form_refinery.pya", import.meta.url);
 
 const REPOSITORY_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -323,6 +323,24 @@ function boundedWorklistRow(row) {
   };
 }
 
+export function restorePyacEnglishFormWorklistRow(row = {}) {
+  return {
+    id: text(row.id),
+    pyacKey: text(row.pyacKey),
+    englishForms: [...new Set(Array.isArray(row.englishForms) ? row.englishForms.map(text).filter(Boolean) : [])]
+      .slice(0, PROMPT_FORM_LIMIT),
+    evidence: (Array.isArray(row.evidence) ? row.evidence : []).map((source) => ({
+      id: text(source?.id),
+      dataset: text(source?.dataset),
+      release: text(source?.release),
+      identifier: text(source?.identifier),
+      relation: text(source?.relation),
+      glosses: [...new Set(Array.isArray(source?.glosses) ? source.glosses.map(text).filter(Boolean) : [])]
+        .map((gloss) => gloss.slice(0, PROMPT_GLOSS_LIMIT))
+    })).filter((source) => source.id)
+  };
+}
+
 export function buildPyacEnglishFormResponseFormat() {
   return {
     type: "object",
@@ -355,6 +373,8 @@ export function buildPyacEnglishFormPrompt({ entry, blockedForms = [] } = {}) {
     "Prefer an established single English word when it precisely identifies this entry and is unique in the dictionary.",
     "If no precise single word exists OR the best single word collides with another entry, you MUST propose a concise, natural English compound or multiword term instead.",
     "Build that compound from the cited meaning: preserve the core word when useful and add the smallest distinguishing modifier supported by the gloss. A clear descriptive compound is acceptable even if it is not a fixed dictionary headword.",
+    "Whenever a cited source has a non-empty gloss, propose a non-empty form grounded in that gloss and cite at least one supporting evidence ID. Do not leave the surface empty or choose uncertain just because the gloss is brief or the obvious word collides.",
+    "When a blocked form leaves no obvious modifier, paraphrase the gloss directly and do not repeat any blocked form. For example, paraphrase 'shrink' as 'become smaller'. Keep the grammatical role indicated by the WordNet part of speech when it is clear.",
     "Examples: a casual viewer who browses -> casual browser; a central-government grant to a local government -> intergovernmental grant; an ancient Greek epic adapted for recitation -> recited Greek epic poem.",
     "Use the cited glosses and source labels as the meaning evidence. Do not invent a definition or add a label based only on a guessed Pyac spelling.",
     "A blocked form is a collision warning, not a reason to give up: reformulate it as a meaning-specific compound. Do not return the blocked form or a spelling that differs only by whitespace or hyphenation.",
@@ -366,7 +386,8 @@ export function buildPyacEnglishFormPrompt({ entry, blockedForms = [] } = {}) {
     JSON.stringify(linkedEvidence, null, 2),
     ...(blocked.length ? ["BLOCKED FORMS:", JSON.stringify(blocked, null, 2)] : []),
     "Return only this JSON shape:",
-    '{"verdict":"propose|uncertain","surface":"English word or compound, or empty","supportingEvidenceIds":["E1"],"rationale":"one short sentence"}'
+    '{"verdict":"propose","surface":"non-empty English word or compound","supportingEvidenceIds":["E1"],"rationale":"one short sentence"}',
+    '{"verdict":"uncertain","surface":"","supportingEvidenceIds":[],"rationale":"no usable meaning evidence or directly contradictory sources"}'
   ].join("\n");
 }
 
@@ -869,7 +890,7 @@ export async function runPyacEnglishFormRefinery({
   let worklist;
   let coverage;
   if (savedWorklist) {
-    worklist = savedWorklist.rows.map(boundedWorklistRow);
+    worklist = savedWorklist.rows.map(restorePyacEnglishFormWorklistRow);
     coverage = {
       dictionaryEntryCount: Number(savedWorklist.metadata["dictionary-entry-count"]),
       sourceLinkedEntryCount: Number(savedWorklist.metadata["source-linked-entry-count"]),
