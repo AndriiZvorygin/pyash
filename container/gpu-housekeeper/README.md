@@ -470,6 +470,11 @@ the native ComfyUI API reports an MPS device before advertising it as a GPU
 runtime. Its unified-memory admission can unload idle Ollama or ComfyUI models
 when a larger job needs the space.
 
+Pyash-managed ComfyUI jobs request 12 GiB by default. A workflow loading an
+AceStep XL UNet requests at least 20 GiB, so a 12 GiB GPU is not selected for
+that workflow. Set `PYA_COMFYUI_VRAM_REQUIRED_MB` to raise the baseline for a
+deployment whose workflows need more memory.
+
 Linux hosts may set `GPU_HOUSEKEEPER_STRATA_KEEP_WARM=true` to keep an idle
 Strata model resident for direct interactive use. This disables only the idle
 reaper for Strata. Capacity admission can still unload Strata after its normal

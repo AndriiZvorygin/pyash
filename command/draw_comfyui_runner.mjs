@@ -3,6 +3,7 @@ import fsSync from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { resolveGpuHousekeeperUrl, submitManagedGpuJob } from "../program/runtime/gpu/managed-ollama.mjs";
+import { resolveComfyUiVramRequiredMb } from "../program/runtime/gpu/comfyui-resources.mjs";
 import { fileURLToPath } from "node:url";
 
 function parseArgs(argv) {
@@ -555,7 +556,7 @@ async function main() {
       managerUrl,
       jobSpec: {
         kind: "comfyui-draw",
-        resourceRequest: { vramRequiredMb: Number.parseInt(String(process.env.PYA_COMFYUI_VRAM_REQUIRED_MB || "12000"), 10) || 12000 },
+        resourceRequest: { vramRequiredMb: resolveComfyUiVramRequiredMb({ prompt: promptObject, configuredVramRequiredMb: process.env.PYA_COMFYUI_VRAM_REQUIRED_MB }) },
         prompt: promptObject,
         clientId: `pyash-${crypto.randomBytes(6).toString("hex")}`,
         timeoutSec: 900,
