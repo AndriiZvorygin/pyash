@@ -1404,7 +1404,7 @@ async function main() {
         ? ["low", "medium", "high", "xhigh", "max"]
         : backend === "zai"
           ? ["low", "high", "max"]
-          : ["none", "low", "medium", "high"];
+          : ["off", "low", "high", "xhigh"];
     thinkPicker = options.map((value) => ({ model: value, value, label: value }));
     const defaultEffortLabel = backend === "minimax"
       ? "provider default"
@@ -1795,7 +1795,7 @@ async function main() {
         writeLine(backend === "ollama"
           ? "Ollama accepts /think on or /think off"
           : backend === "strata"
-            ? "Strata accepts /think none, low, medium, high, on, or off"
+            ? "Strata accepts /think off, low, high, or xhigh; none aliases off and on aliases high"
             : backend === "minimax"
               ? "MiniMax accepts /think low, medium, high, xhigh, or max; thinking cannot be disabled for M3.1 Flash"
               : backend === "zai"

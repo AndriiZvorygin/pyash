@@ -79,10 +79,11 @@ node command/pyash.mjs configure mind --backend strata --host http://127.0.0.1:8
 
 Pyash sends requests to `http://127.0.0.1:8081/v1/chat/completions`. The Strata runner uses a local placeholder bearer token by default so it never falls through to Codex OAuth; if Strata API-key auth is enabled, provide that key through `STRATA_API_KEY` outside the repository.
 
-In the coding saddle, `/think none|low|medium|high` controls Strata's
-per-request reasoning effort; `off` and `on` are aliases for `none` and
-`high`. `/context` reads the supported Strata sizes from Housekeeper. Choosing
-one updates only `--max-context` in the configured Strata launch profile, then
+In the coding saddle, `/think off|low|high|xhigh` controls Strata's
+per-request reasoning effort; `none` and `on` are aliases for `off` and
+`high`. These are the effort values accepted by the Strata endpoint.
+`/context` reads the supported Strata sizes from Housekeeper. Choosing one
+updates only `--max-context` in the configured Strata launch profile, then
 restarts the lazy server while holding the GPU gate. The model stays unloaded
 until the next request. For Ollama, `/context` selects a request-level
 `num_ctx` preset (4K through 64K), and `/think on|off` sends Ollama's boolean

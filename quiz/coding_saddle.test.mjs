@@ -1857,14 +1857,21 @@ test("coding saddle maps Ollama thinking to boolean and Strata thinking to suppo
   });
   assert.equal(normalizeSaddleThinkSelection("medium", "ollama"), null);
   assert.deepEqual(normalizeSaddleThinkSelection("off", "strata"), {
-    value: "none", think: null, reasoningEffort: "none"
+    value: "off", think: null, reasoningEffort: "off"
+  });
+  assert.deepEqual(normalizeSaddleThinkSelection("none", "strata"), {
+    value: "off", think: null, reasoningEffort: "off"
   });
   assert.deepEqual(normalizeSaddleThinkSelection("low", "strata"), {
     value: "low", think: null, reasoningEffort: "low"
   });
+  assert.deepEqual(normalizeSaddleThinkSelection("xhigh", "strata"), {
+    value: "xhigh", think: null, reasoningEffort: "xhigh"
+  });
   assert.deepEqual(normalizeSaddleThinkSelection("on", "strata"), {
     value: "high", think: null, reasoningEffort: "high"
   });
+  assert.equal(normalizeSaddleThinkSelection("medium", "strata"), null);
   assert.deepEqual(normalizeSaddleThinkSelection("low", "zai"), {
     value: "low", think: null, reasoningEffort: "low"
   });
@@ -1881,6 +1888,11 @@ test("coding saddle maps Ollama thinking to boolean and Strata thinking to suppo
     reasoningEffort: "low"
   });
   assert.equal(strataSentence.reasoningEffort, "low");
+  assert.equal(buildSaddleMindSentence({
+    input: "answer without reasoning",
+    backend: "strata",
+    reasoningEffort: "off"
+  }).reasoningEffort, "off");
   const zaiSentence = buildSaddleMindSentence({
     input: "compare effort levels",
     backend: "zai",

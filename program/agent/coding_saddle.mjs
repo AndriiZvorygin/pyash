@@ -639,8 +639,8 @@ export function normalizeSaddleThinkSelection(value, backend) {
     return null;
   }
   if (provider === "strata") {
-    const effort = selected === "off" ? "none" : selected === "on" ? "high" : selected;
-    if (["none", "low", "medium", "high"].includes(effort)) {
+    const effort = ["none", "off"].includes(selected) ? "off" : selected === "on" ? "high" : selected;
+    if (["off", "low", "high", "xhigh"].includes(effort)) {
       return { value: effort, think: null, reasoningEffort: effort };
     }
   }
@@ -1017,7 +1017,7 @@ export function buildSaddleMindSentence({
     sentence.contextWindow = Number(contextWindow);
   }
   if (typeof think === "boolean") sentence.think = think;
-  if (["none", "low", "medium", "high", "xhigh", "max"].includes(String(reasoningEffort ?? "").trim().toLowerCase())) {
+  if (["off", "none", "low", "medium", "high", "xhigh", "max"].includes(String(reasoningEffort ?? "").trim().toLowerCase())) {
     sentence.reasoningEffort = String(reasoningEffort).trim().toLowerCase();
   }
   return sentence;
