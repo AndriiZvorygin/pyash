@@ -448,6 +448,33 @@ Ollama residency is checked through
 /api/ps; idle models are discharged with keep_alive=0 and verified absent
 from that endpoint.
 
+For native Apple Silicon ComfyUI, install the Comfy-Org source checkout with
+an Apple Silicon PyTorch build and verify `torch.backends.mps.is_available()`.
+The Linux CUDA container image does not provide Metal access on macOS. Start
+ComfyUI through Housekeeper so its GPU capacity admission and idle `/free`
+handoff apply. Configure the Mac installer with the native API URL, executable,
+argument array, and working directory:
+
+```sh
+GPU_HOUSEKEEPER_COMFYUI_RUNTIME_URL=http://127.0.0.1:8188 \
+GPU_HOUSEKEEPER_COMFYUI_COMMAND="$HOME/services/ComfyUI/.venv/bin/python" \
+GPU_HOUSEKEEPER_COMFYUI_ARGS='["-u","main.py","--listen","127.0.0.1","--port","8188"]' \
+GPU_HOUSEKEEPER_COMFYUI_WORKING_DIRECTORY="$HOME/services/ComfyUI" \
+container/gpu-housekeeper/command/install-macos.sh
+```
+
+The ComfyUI listener remains loopback-only; federated requests reach it through
+the Mac Housekeeper peer. Install workflow models under the same `models/`
+subdirectories used by the corresponding Linux workflows. Housekeeper confirms
+the native ComfyUI API reports an MPS device before advertising it as a GPU
+runtime. Its unified-memory admission can unload idle Ollama or ComfyUI models
+when a larger job needs the space.
+
+Linux hosts may set `GPU_HOUSEKEEPER_STRATA_KEEP_WARM=true` to keep an idle
+Strata model resident for direct interactive use. This disables only the idle
+reaper for Strata. Capacity admission can still unload Strata after its normal
+idle grace when another managed runtime needs the GPU memory.
+
 Port 18886 is the Housekeeper port. Configure workers and federated peers to
 use this port; Linux Compose publishes only this port.
 
@@ -718,15 +745,15 @@ its configured `GPU_HOUSEKEEPER_PYA_DIR`. A busy or capacity-blocked host is
 skipped so work can run concurrently on the next eligible host; when all hosts
 are busy, existing queue behavior is retained. Update priors after re-running
 the same benchmark following material model, driver, or power-limit changes.
-Measured generation throughput from at least three successful calls for the
-same runtime, model tag, and job kind on every candidate takes precedence over
-static priors. Otherwise, the throughput prior is used when every candidate
-has a valid prior for that exact model; if not, differing configured host
-priorities rank them, followed by warmth/capacity observations when priorities
-tie. The Housekeeper ranks only hosts that support the requested runtime/model
-and can admit that request now. If no peer has an immediate slot, it queues
-locally when the entry host is eligible; if no host is eligible, it reports a
-no-route or capacity failure.
+Different `route priority` values define placement preference among eligible
+hosts, so an explicitly preferred peer can receive small-model work even when
+a different host has higher measured throughput. The Housekeeper uses measured
+throughput after at least three successful calls when priorities tie; matching
+benchmark priors follow when available, then warmth and capacity observations.
+If the preferred peer is occupied but can accept queued work, Housekeeper
+queues there instead of consuming a lower-priority local GPU. It ranks only
+hosts that support the requested runtime/model and can admit or queue that
+request; if no host is eligible, it reports a no-route or capacity failure.
 
 The route priority and throughput prior live in a Pyash record, not JSON. The
 default Linux file is `container/gpu-housekeeper/service/state/routing.pya`;

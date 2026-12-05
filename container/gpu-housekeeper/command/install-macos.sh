@@ -21,6 +21,7 @@ HOUSEKEEPER_PLIST="$LAUNCH_AGENTS/$HOUSEKEEPER_LABEL.plist"
 USER_DOMAIN="user/$(id -u)"
 HOUSEKEEPER_PID_FILE="$INSTALL_DIR/housekeeper.pid"
 HOUSEKEEPER_PORT="${GPU_HOUSEKEEPER_PORT:-18886}"
+IDLE_GRACE_SEC="${GPU_HOUSEKEEPER_IDLE_GRACE_SEC:-60}"
 BIND_HOST="${GPU_HOUSEKEEPER_BIND_HOST:-127.0.0.1}"
 STRATA_RUNTIME_URL="${GPU_HOUSEKEEPER_STRATA_RUNTIME_URL:-}"
 STRATA_BIN="${GPU_HOUSEKEEPER_STRATA_BIN:-$HOME/.local/bin/strata}"
@@ -33,6 +34,10 @@ LLAMACPP_ARGS="${GPU_HOUSEKEEPER_LLAMACPP_ARGS:-[]}"
 LLAMACPP_VRAM_REQUIRED_MB="${GPU_HOUSEKEEPER_LLAMACPP_VRAM_REQUIRED_MB:-0}"
 LLAMACPP_READY_TIMEOUT_SEC="${GPU_HOUSEKEEPER_LLAMACPP_READY_TIMEOUT_SEC:-1800}"
 LLAMACPP_CONTEXT_LENGTH="${GPU_HOUSEKEEPER_LLAMACPP_CONTEXT_LENGTH:-32768}"
+COMFYUI_RUNTIME_URL="${GPU_HOUSEKEEPER_COMFYUI_RUNTIME_URL:-}"
+COMFYUI_COMMAND="${GPU_HOUSEKEEPER_COMFYUI_COMMAND:-}"
+COMFYUI_ARGS="${GPU_HOUSEKEEPER_COMFYUI_ARGS:-[]}"
+COMFYUI_WORKING_DIRECTORY="${GPU_HOUSEKEEPER_COMFYUI_WORKING_DIRECTORY:-}"
 if [[ "$BIND_HOST" == *:* ]]; then
   HOUSEKEEPER_URL="http://[$BIND_HOST]:$HOUSEKEEPER_PORT"
 else
@@ -78,6 +83,11 @@ LLAMACPP_ARGS="$LLAMACPP_ARGS" \
 LLAMACPP_VRAM_REQUIRED_MB="$LLAMACPP_VRAM_REQUIRED_MB" \
 LLAMACPP_READY_TIMEOUT_SEC="$LLAMACPP_READY_TIMEOUT_SEC" \
 LLAMACPP_CONTEXT_LENGTH="$LLAMACPP_CONTEXT_LENGTH" \
+IDLE_GRACE_SEC="$IDLE_GRACE_SEC" \
+COMFYUI_RUNTIME_URL="$COMFYUI_RUNTIME_URL" \
+COMFYUI_COMMAND="$COMFYUI_COMMAND" \
+COMFYUI_ARGS="$COMFYUI_ARGS" \
+COMFYUI_WORKING_DIRECTORY="$COMFYUI_WORKING_DIRECTORY" \
 /usr/bin/python3 - <<'PY'
 import json
 import os
@@ -171,6 +181,38 @@ if llamacpp_url:
         llamacpp_entry["beginAction"] = llamacpp_args
     registry.append(llamacpp_entry)
 
+comfyui_url = os.environ["COMFYUI_RUNTIME_URL"].strip()
+if comfyui_url:
+    comfyui_command = os.environ["COMFYUI_COMMAND"].strip()
+    if not comfyui_command or not os.path.isfile(comfyui_command) or not os.access(comfyui_command, os.X_OK):
+        raise SystemExit("GPU_HOUSEKEEPER_COMFYUI_COMMAND must name an executable when ComfyUI is configured")
+    try:
+        comfyui_args = json.loads(os.environ["COMFYUI_ARGS"])
+    except json.JSONDecodeError as err:
+        raise SystemExit(f"GPU_HOUSEKEEPER_COMFYUI_ARGS must be a JSON array: {err}")
+    if not isinstance(comfyui_args, list) or not all(isinstance(value, str) for value in comfyui_args):
+        raise SystemExit("GPU_HOUSEKEEPER_COMFYUI_ARGS must be a JSON array of strings")
+    comfyui_directory = os.environ["COMFYUI_WORKING_DIRECTORY"].strip()
+    if not comfyui_directory or not os.path.isdir(comfyui_directory):
+        raise SystemExit("GPU_HOUSEKEEPER_COMFYUI_WORKING_DIRECTORY must name the ComfyUI directory")
+    registry.append({
+        "runtimeName": "comfyui",
+        "containerName": "",
+        "runtimeMode": "native-comfyui",
+        "runtimeUrl": comfyui_url,
+        "actionDriver": "native-process",
+        "runtimeCommand": comfyui_command,
+        "beginAction": comfyui_args,
+        "workingDirectory": comfyui_directory,
+        "runtimeLogPath": os.path.join(log_dir, "comfyui.log"),
+        "defaultContextLength": 0,
+        "deviceId": "apple0",
+        "gpuExpected": True,
+        "activityProbe": "comfyui-queue",
+        "dischargeKind": "comfyui",
+        "concurrencySafe": False
+    })
+
 housekeeper = {
     "Label": housekeeper_label,
     "ProgramArguments": [
@@ -186,7 +228,7 @@ housekeeper = {
         "GPU_HOUSEKEEPER_RUNTIME_REGISTRY": json.dumps(registry, separators=(",", ":")),
         "GPU_HOUSEKEEPER_ACCEPT_FORWARDED": "true",
         "GPU_HOUSEKEEPER_APPLE_MEMORY_RESERVE_MB": "8192",
-        "GPU_HOUSEKEEPER_IDLE_GRACE_SEC": "300",
+        "GPU_HOUSEKEEPER_IDLE_GRACE_SEC": os.environ["IDLE_GRACE_SEC"],
         "GPU_HOUSEKEEPER_OLLAMA_GPU_WATCHDOG_INTERVAL_SEC": "300",
         "GPU_HOUSEKEEPER_OLLAMA_MODEL_STORE_PATH": os.path.join(home, ".ollama", "models"),
         "GPU_HOUSEKEEPER_ALLOW_MODEL_PULL": "true",
@@ -216,6 +258,9 @@ if llamacpp_url:
     if llamacpp_command:
         llamacpp_env["GPU_HOUSEKEEPER_LLAMACPP_CONTAINER"] = ""
     housekeeper["EnvironmentVariables"].update(llamacpp_env)
+
+if comfyui_url:
+    housekeeper["EnvironmentVariables"]["COMFYUI_RUNTIME_URL"] = comfyui_url
 
 for path, value in ((os.environ["HOUSEKEEPER_PLIST"], housekeeper),):
     with open(path, "wb") as handle:
@@ -280,4 +325,7 @@ if [[ -n "$LLAMACPP_RUNTIME_URL" ]]; then
   else
     echo "llama.cpp start command: none (Housekeeper queries the externally managed server only)"
   fi
+fi
+if [[ -n "$COMFYUI_RUNTIME_URL" ]]; then
+  echo "ComfyUI API: $COMFYUI_RUNTIME_URL; native Apple Metal/MPS runtime registered on apple0"
 fi

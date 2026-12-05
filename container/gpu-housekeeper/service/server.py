@@ -1800,6 +1800,22 @@ def local_route_state(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str,
           "other local runtimes are not eligible"
         )
       }
+  if normalize_text(runtime_entry.get("runtimeMode")).lower() == "native-comfyui":
+    try:
+      status = parse_runtime_status(runtime_entry)
+    except Exception as err:
+      status = {"status": "unknown", "message": normalize_text(err)}
+    can_start = bool(normalize_text(runtime_entry.get("runtimeCommand")) and runtime_entry.get("beginAction"))
+    if status.get("status") == "running" and status.get("gpuObserved") is not True:
+      can_start = False
+    if status.get("status") not in {"running", "stopped"} or (status.get("status") == "stopped" and not can_start):
+      return {
+        "hostId": host_id,
+        "available": False,
+        "immediate": False,
+        "deviceId": explicit_execution_device_id(job),
+        "reason": normalize_text(status.get("message")) or "native ComfyUI has no verified Apple Metal/MPS device"
+      }
   if normalize_text(runtime_entry.get("actionDriver")).lower() == "kubernetes":
     try:
       status = parse_runtime_status(runtime_entry)
@@ -2113,7 +2129,15 @@ def peer_route_candidate(
       "available": False,
       "reason": normalize_text(runtime.get("message")) or "peer Kubernetes Ollama pod has no verified GPU allocation"
     }
-  if runtime_is_stopped(runtime) and not (runtime_name == "vliw" and vliw_runtime_mode):
+  native_comfyui_mode = runtime_name == "comfyui" and normalize_text(runtime.get("runtimeMode")).lower() == "native-comfyui"
+  if native_comfyui_mode and runtime_status == "running" and runtime.get("gpuObserved") is not True:
+    return {
+      "hostId": peer_host_id,
+      "url": peer_url,
+      "available": False,
+      "reason": normalize_text(runtime.get("message")) or "peer native ComfyUI has no verified Apple Metal/MPS device"
+    }
+  if runtime_is_stopped(runtime) and not (runtime_name == "vliw" and vliw_runtime_mode) and not (native_comfyui_mode and runtime_status == "stopped"):
     return {
       "hostId": peer_host_id,
       "url": peer_url,
@@ -2280,7 +2304,14 @@ def select_fastest_route_candidate(
   candidates: List[Dict[str, Any]],
   host_id: str
 ) -> tuple[Dict[str, Any], str]:
-  """Prefer measured throughput, then benchmark priors, then configured host rank."""
+  """Prefer configured placement rank, then throughput among equally ranked hosts."""
+  priorities = [int(item.get("routePriority") or 0) for item in candidates]
+  if len(candidates) > 1 and max(priorities, default=0) != min(priorities, default=0):
+    return max(candidates, key=lambda item: (
+      int(item.get("routePriority") or 0), int(item.get("score") or 0),
+      item.get("hostId") == host_id, item.get("deviceId") == "gpu0"
+    )), "configured-host-priority"
+
   measured = len(candidates) > 1 and all(
     int(item.get("throughputSampleCount") or 0) >= MIN_ROUTE_THROUGHPUT_SAMPLES
     and isinstance(item.get("measuredTokensPerSecond"), (int, float))
@@ -2303,13 +2334,6 @@ def select_fastest_route_candidate(
       float(item["benchmarkTokensPerSecond"]), int(item.get("score") or 0),
       item.get("hostId") == host_id, item.get("deviceId") == "gpu0"
     )), "benchmark-throughput-prior"
-
-  priorities = [int(item.get("routePriority") or 0) for item in candidates]
-  if len(candidates) > 1 and max(priorities, default=0) != min(priorities, default=0):
-    return max(candidates, key=lambda item: (
-      int(item.get("routePriority") or 0), int(item.get("score") or 0),
-      item.get("hostId") == host_id, item.get("deviceId") == "gpu0"
-    )), "configured-host-priority"
 
   best_score = max(int(item.get("score") or 0) for item in candidates)
   equally_viable = [item for item in candidates if int(item.get("score") or 0) == best_score]
@@ -2439,6 +2463,30 @@ def select_route(payload: Dict[str, Any], job: Dict[str, Any], runtime_registry:
       candidates.append(candidate)
 
   immediate = [item for item in candidates if item.get("available") and item.get("immediate")]
+  preferred_waiting_remote = [
+    item for item in candidates
+    if item.get("available")
+    and normalize_text(item.get("hostId")).lower() != normalize_text(host_id).lower()
+    and not item.get("immediate")
+    and (
+      not local.get("available")
+      or int(item.get("routePriority") or 0) > int(local.get("routePriority") or 0)
+    )
+  ]
+  if preferred_waiting_remote:
+    selected = max(preferred_waiting_remote, key=lambda item: (
+      int(item.get("routePriority") or 0),
+      -int(item.get("queueDepth") or 0),
+      int(item.get("score") or 0),
+      normalize_text(item.get("hostId")).lower()
+    ))
+    return {
+      "selected": selected,
+      "candidates": candidates,
+      "forwarded": True,
+      "reason": "preferred peer is available but occupied; queueing there preserves local GPU capacity",
+      "selectionPolicy": "preferred-host-queue"
+    }
   if can_forward_reserved_work:
     remote_available = [
       item for item in candidates
@@ -3575,6 +3623,39 @@ def parse_runtime_status(runtime_entry: Dict[str, Any]) -> Dict[str, Any]:
       "message": f"native Ollama API running ({version})"
     }
 
+  if runtime_mode == "native-comfyui":
+    try:
+      response = request_comfyui_json("/system_stats", None, timeout_sec=8, runtime_entry=runtime_entry)
+    except Exception as err:
+      return {
+        "runtimeName": runtime_name,
+        "status": "stopped",
+        "containerName": "",
+        "runtimeMode": runtime_mode,
+        "gpuExpected": gpu_expected,
+        "gpuObserved": False,
+        "message": normalize_text(err) or "native ComfyUI API probe failed"
+      }
+    system = response.get("system") if isinstance(response.get("system"), dict) else {}
+    devices = response.get("devices") if isinstance(response.get("devices"), list) else []
+    mps_observed = any(
+      "mps" in normalize_text(device.get("type") or device.get("name")).lower()
+      or "metal" in normalize_text(device.get("type") or device.get("name")).lower()
+      for device in devices if isinstance(device, dict)
+    )
+    return {
+      "runtimeName": runtime_name,
+      "status": "running" if system else "unknown",
+      "containerName": "",
+      "runtimeMode": runtime_mode,
+      "gpuExpected": gpu_expected,
+      "gpuObserved": mps_observed,
+      "loaded": None,
+      "version": normalize_text(system.get("comfyui_version")),
+      "deviceId": normalize_text(runtime_entry.get("deviceId")),
+      "message": "native ComfyUI API running with Apple Metal/MPS" if mps_observed else "native ComfyUI API is reachable but did not report an MPS device"
+    }
+
   if normalize_text(runtime_entry.get("dischargeKind")).lower() == "strata":
     try:
       status = request_strata_json("/v1/status", None, timeout_sec=8)
@@ -4172,6 +4253,21 @@ def runtime_gpu_residency(runtime_name: str, runtime_entry: Dict[str, Any]) -> D
       return {"state": "empty", "reason": "llama.cpp server is stopped"}
     return {"state": "unknown", "reason": status.get("message") or "llama.cpp residency is unavailable"}
   if kind == "comfyui":
+    if normalize_text(runtime_entry.get("runtimeMode")).lower() == "native-comfyui":
+      try:
+        status = request_comfyui_json("/system_stats", None, timeout_sec=8, runtime_entry=runtime_entry)
+      except Exception as err:
+        return {"state": "unknown", "reason": f"native ComfyUI residency probe failed: {normalize_text(err)}"}
+      devices = status.get("devices") if isinstance(status.get("devices"), list) else []
+      mps_observed = any(
+        "mps" in normalize_text(device.get("type") or device.get("name")).lower()
+        or "metal" in normalize_text(device.get("type") or device.get("name")).lower()
+        for device in devices if isinstance(device, dict)
+      )
+      return {
+        "state": "resident" if mps_observed else "unknown",
+        "reason": "native ComfyUI is serving on Apple Metal/MPS" if mps_observed else "native ComfyUI has no confirmed MPS residency"
+      }
     with _LOCK:
       profile_loaded = any(
         normalize_text(profile.get("runtimeName")).lower() == runtime_name
@@ -4201,6 +4297,9 @@ def run_idle_runtime_reaper_once(runtime_registry: Dict[str, Dict[str, Any]]) ->
     entry = runtime_registry[runtime_name]
     kind = normalize_text(entry.get("dischargeKind")).lower()
     probe = normalize_text(entry.get("activityProbe")).lower()
+    if entry.get("keepWarm") is True:
+      outcomes.append({"runtimeName": runtime_name, "state": "kept-warm", "reason": "runtime is configured to stay resident unless capacity is needed"})
+      continue
     if kind not in supported or not probe or probe == "provider-owned":
       outcomes.append({"runtimeName": runtime_name, "state": "unsupported"})
       continue
@@ -4555,7 +4654,11 @@ def capacity_plan_for_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[
       continue
     usage = process_view.get("runtimes", {}).get(runtime_name, {})
     used_memory = int(usage.get("usedMemoryMb") or 0)
-    if discharge_kind in {"strata", "llama.cpp"} and activity.get("state") == "idle" and used_memory <= 0:
+    native_comfyui = (
+      discharge_kind == "comfyui"
+      and normalize_text(entry.get("runtimeMode")).lower() == "native-comfyui"
+    )
+    if (discharge_kind in {"strata", "llama.cpp"} or native_comfyui) and activity.get("state") == "idle" and used_memory <= 0:
       # Host-managed model servers may not map to a Docker container PID.
       # Credit only the current deficit here; ensure_capacity_for_job checks
       # actual free VRAM after the provider's stop/unload action.
@@ -5372,6 +5475,7 @@ def runtime_action(runtime_registry: Dict[str, Dict[str, Any]], runtime_name: st
               stdout=log_handle,
               stderr=subprocess.STDOUT,
               env=env,
+              cwd=normalize_text(entry.get("workingDirectory")) or None,
               start_new_session=True
             )
           finally:
@@ -5453,8 +5557,17 @@ def comfyui_runtime_url() -> str:
   return normalize_text(os.environ.get("COMFYUI_RUNTIME_URL")) or "http://host.docker.internal:8188"
 
 
-def request_comfyui_json(pathname: str, payload: Optional[Dict[str, Any]] = None, timeout_sec: int = 600) -> Dict[str, Any]:
-  base = comfyui_runtime_url().rstrip("/")
+def request_comfyui_json(
+  pathname: str,
+  payload: Optional[Dict[str, Any]] = None,
+  timeout_sec: int = 600,
+  runtime_entry: Optional[Dict[str, Any]] = None
+) -> Dict[str, Any]:
+  base = (
+    normalize_text((runtime_entry or {}).get("runtimeUrl"))
+    or normalize_text(os.environ.get("COMFYUI_RUNTIME_URL"))
+    or "http://host.docker.internal:8188"
+  ).rstrip("/")
   url = f"{base}/{pathname.lstrip('/')}"
   data = None if payload is None else json.dumps(payload).encode("utf-8")
   req = Request(url, data=data, headers={"Content-Type": "application/json"})
@@ -6130,7 +6243,7 @@ def ensure_runtime_ready(runtime_registry: Dict[str, Dict[str, Any]], runtime_na
       raise RuntimeError(status.get("message") or "Rust VLIW runtime did not become ready")
   elif (
     (needs_start or (runtime_mode == "llama.cpp-openai" and status.get("status") == "starting"))
-    and (runtime_mode in {"native-ollama", "kubernetes-ollama", "llama.cpp-openai"} or strata_cli)
+    and (runtime_mode in {"native-ollama", "native-comfyui", "kubernetes-ollama", "llama.cpp-openai"} or strata_cli)
   ):
     timeout_sec = 30
     if strata_cli:
@@ -6148,6 +6261,11 @@ def ensure_runtime_ready(runtime_registry: Dict[str, Dict[str, Any]], runtime_na
         timeout_sec = max(1, int(entry.get("kubernetesReadyTimeoutSec") or 180))
       except (TypeError, ValueError):
         timeout_sec = 180
+    elif runtime_mode == "native-comfyui":
+      try:
+        timeout_sec = max(1, int(entry.get("runtimeReadyTimeoutSec") or 90))
+      except (TypeError, ValueError):
+        timeout_sec = 90
     deadline = time.monotonic() + timeout_sec
     while status.get("status") != "running" and time.monotonic() < deadline:
       time.sleep(0.25)
@@ -6155,10 +6273,15 @@ def ensure_runtime_ready(runtime_registry: Dict[str, Dict[str, Any]], runtime_na
     if status.get("status") != "running":
       label = "Strata" if strata_cli else (
         "Kubernetes Ollama" if runtime_mode == "kubernetes-ollama" else (
-          "llama.cpp" if runtime_mode == "llama.cpp-openai" else "native Ollama"
+          "llama.cpp" if runtime_mode == "llama.cpp-openai" else (
+            "native ComfyUI" if runtime_mode == "native-comfyui" else "native Ollama"
+          )
         )
       )
       raise RuntimeError(status.get("message") or f"{label} did not become available after start")
+
+  if runtime_mode == "native-comfyui" and status.get("gpuObserved") is not True:
+    raise RuntimeError(status.get("message") or "native ComfyUI has no verified Apple Metal/MPS device")
 
   if (
     bool(entry.get("gpuExpected", False))
@@ -7215,12 +7338,13 @@ def load_runtime_registry() -> Dict[str, Dict[str, Any]]:
       external_strata = runtime_name == "strata" and discharge_kind == "strata"
       external_llama_cpp = runtime_name == "llama.cpp" and runtime_mode == "llama.cpp-openai" and bool(runtime_url)
       native_ollama = runtime_name == "ollama" and runtime_mode == "native-ollama"
+      native_comfyui = runtime_name == "comfyui" and runtime_mode == "native-comfyui" and bool(runtime_url)
       kubernetes_ollama = (
         runtime_name == "ollama"
         and runtime_mode == "kubernetes-ollama"
         and action_driver == "kubernetes"
       )
-      if not runtime_name or (not container_name and not external_strata and not external_llama_cpp and not native_ollama and not kubernetes_ollama and not housekeeper_vliw and not rust_vliw_http):
+      if not runtime_name or (not container_name and not external_strata and not external_llama_cpp and not native_ollama and not native_comfyui and not kubernetes_ollama and not housekeeper_vliw and not rust_vliw_http):
         continue
       try:
         default_context_length = max(0, min(1_000_000, int(item.get("defaultContextLength") or 0)))
@@ -7252,6 +7376,7 @@ def load_runtime_registry() -> Dict[str, Dict[str, Any]]:
         "launchdPlist": normalize_text(item.get("launchdPlist")),
         "runtimeCommand": normalize_text(item.get("runtimeCommand")),
         "runtimeLogPath": normalize_text(item.get("runtimeLogPath")),
+        "workingDirectory": normalize_text(item.get("workingDirectory")),
         "runtimeEnvironment": item.get("runtimeEnvironment") if isinstance(item.get("runtimeEnvironment"), dict) else {},
         "defaultContextLength": default_context_length,
         "minimumVramRequiredMb": minimum_vram_required_mb,
@@ -7277,6 +7402,7 @@ def load_runtime_registry() -> Dict[str, Dict[str, Any]]:
         "activityProbe": normalize_text(item.get("activityProbe")) or "unknown",
         "dischargeKind": discharge_kind,
         "concurrencySafe": parse_bool_value(item.get("concurrencySafe", False), False),
+        "keepWarm": parse_bool_value(item.get("keepWarm", False), False),
         "modelStorePath": normalize_text(item.get("modelStorePath")) or DEFAULT_OLLAMA_MODEL_STORE_PATH
       }
 
@@ -7311,6 +7437,10 @@ def load_runtime_registry() -> Dict[str, Dict[str, Any]]:
     })
   if "strata" in registry:
     strata = registry["strata"]
+    strata["keepWarm"] = parse_bool_value(
+      os.environ.get("GPU_HOUSEKEEPER_STRATA_KEEP_WARM", strata.get("keepWarm", False)),
+      False
+    )
     strata["contextConfigPath"] = normalize_text(os.environ.get("GPU_HOUSEKEEPER_STRATA_CONTEXT_CONFIG_PATH"))
     strata["contextSystemdUnit"] = normalize_text(os.environ.get("GPU_HOUSEKEEPER_STRATA_CONTEXT_SYSTEMD_UNIT"))
     strata["contextAgentSocket"] = normalize_text(os.environ.get("GPU_HOUSEKEEPER_STRATA_CONTEXT_AGENT_SOCKET"))
