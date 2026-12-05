@@ -1016,12 +1016,16 @@ async function main() {
 
   const saddleHousekeeper = () => createGpuHousekeeperAdapter({ baseUrl: config.housekeeperUrl });
   const refreshContextWindow = async ({ targetBackend = backend, targetModel = model } = {}) => {
+    const previousContextWindow = contextWindow;
     const result = await resolveSaddleContextWindow({
       backend: targetBackend,
       model: targetModel,
       housekeeperUrl: config.housekeeperUrl
     });
     contextWindow = result.contextWindow;
+    if (targetBackend === "zai" && contextWindow) {
+      contextWindow = Math.min(previousContextWindow || contextWindow, getZaiModelContextLimit({ model: targetModel }));
+    }
     if (targetBackend === "strata" && result.error) {
       writeLine(`Strata context unavailable from Housekeeper: ${result.error}; Saddle will use its conservative 8,192-token estimate until /context can reconnect`);
     }
