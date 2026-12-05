@@ -3658,7 +3658,7 @@ def parse_runtime_status(runtime_entry: Dict[str, Any]) -> Dict[str, Any]:
 
   if normalize_text(runtime_entry.get("dischargeKind")).lower() == "strata":
     try:
-      status = request_strata_json("/v1/status", None, timeout_sec=8)
+      status = request_strata_status()
     except Exception as err:
       return {
         "runtimeName": runtime_name,
@@ -4586,7 +4586,7 @@ def capacity_plan_for_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[
     # become stale after an unload or a failed cold load. Provider status is
     # authoritative even when a previous profile record says the model is warm.
     try:
-      target_loaded = request_strata_json("/v1/status", None, timeout_sec=8).get("loaded") is True
+      target_loaded = request_strata_status().get("loaded") is True
     except Exception:
       target_loaded = False
   if normalize_text(job.get("runtimeName")).lower() == "llama.cpp":
@@ -5059,6 +5059,29 @@ def request_strata_json(pathname: str, payload: Optional[Dict[str, Any]] = None,
     detail = normalize_text(response.pop("_httpBody", ""))
     raise RuntimeError(f"Strata API request failed ({status}): {detail or 'HTTP error'}")
   return response
+
+
+def clear_job_strata_status_cache() -> None:
+  cache = getattr(_JOB_CONTEXT, "strata_status_cache", None)
+  if isinstance(cache, dict):
+    cache.pop("result", None)
+
+
+def request_strata_status() -> Dict[str, Any]:
+  """Reuse one Strata readiness probe across a single job admission/execution."""
+  cache = getattr(_JOB_CONTEXT, "strata_status_cache", None)
+  if not isinstance(cache, dict):
+    return request_strata_json("/v1/status", None, timeout_sec=8)
+
+  if "result" not in cache:
+    try:
+      cache["result"] = (request_strata_json("/v1/status", None, timeout_sec=8), None)
+    except Exception as err:
+      cache["result"] = (None, err)
+  status, error = cache["result"]
+  if error is not None:
+    raise error
+  return status
 
 
 def llama_cpp_runtime_url(runtime_entry: Optional[Dict[str, Any]] = None) -> str:
@@ -6232,6 +6255,8 @@ def ensure_runtime_ready(runtime_registry: Dict[str, Dict[str, Any]], runtime_na
     result = runtime_action(runtime_registry, runtime_name, "beginAction")
     if not result.get("success"):
       raise RuntimeError(result.get("message") or f"runtime begin failed: {runtime_name}")
+    if runtime_name == "strata":
+      clear_job_strata_status_cache()
     status = parse_runtime_status(entry)
   if rust_vliw:
     timeout_sec = max(1, int(entry.get("runtimeReadyTimeoutSec") or 90))
@@ -6891,9 +6916,13 @@ def execute_strata_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str
   loading_seconds = None
   if status.get("loaded") is not True:
     load_started = time.monotonic()
-    request_strata_json("/v1/load", {}, timeout_sec=int(os.environ.get("STRATA_LOAD_TIMEOUT_SEC", "600")))
+    load_result = request_strata_json("/v1/load", {}, timeout_sec=int(os.environ.get("STRATA_LOAD_TIMEOUT_SEC", "600")))
     loading_seconds = max(0, time.monotonic() - load_started)
-    status = parse_runtime_status(runtime_registry.get("strata") or {})
+    if load_result.get("loaded") is True:
+      status = {**status, **load_result, "loaded": True}
+    else:
+      clear_job_strata_status_cache()
+      status = parse_runtime_status(runtime_registry.get("strata") or {})
     if status.get("loaded") is not True:
       raise RuntimeError(status.get("message") or "Strata model did not become ready after load")
 
@@ -7254,10 +7283,13 @@ def execute_job(
       on_capacity_ready()
     return execute_ollama_ensure_model(job, runtime_registry)
   deadline = time.time() + capacity_wait_seconds(job)
+  strata_status_cache = getattr(_JOB_CONTEXT, "strata_status_cache", None)
   while True:
     check_runtime_pause()
     if cancel_event is not None and cancel_event.is_set():
       raise CancelledJobError("job cancelled while waiting for GPU capacity")
+    if isinstance(strata_status_cache, dict):
+      strata_status_cache.clear()
     try:
       ensure_capacity_for_job(job, runtime_registry)
       break
@@ -7681,6 +7713,7 @@ def execute_registered_job(remote_job_id: str, runtime_registry: Dict[str, Dict[
     return
 
   _JOB_CONTEXT.cancel_event = cancel_event
+  _JOB_CONTEXT.strata_status_cache = {}
 
   try:
     while True:
@@ -7973,6 +8006,8 @@ def execute_registered_job(remote_job_id: str, runtime_registry: Dict[str, Dict[
   finally:
     if getattr(_JOB_CONTEXT, "cancel_event", None) is cancel_event:
       del _JOB_CONTEXT.cancel_event
+    if isinstance(getattr(_JOB_CONTEXT, "strata_status_cache", None), dict):
+      del _JOB_CONTEXT.strata_status_cache
     gate.remove_waiter(remote_job_id)
     if gate_held:
       gate.release(shared, vram_required_mb)

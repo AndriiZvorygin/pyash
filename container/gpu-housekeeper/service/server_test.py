@@ -1492,6 +1492,44 @@ class HousekeeperOllamaTests(unittest.TestCase):
     self.assertEqual(plan["decision"], "fits")
     self.assertTrue(plan["targetProfileLoaded"])
 
+  def test_strata_job_reuses_admission_status_for_readiness_and_inference(self):
+    server.parse_nvidia_smi = lambda: {
+      "available": True,
+      "devices": [{"deviceId": "gpu0", "vramTotalMb": 24576, "vramUsedMb": 24000, "vramFreeMb": 576}],
+    }
+    entry = {"runtimeName": "strata", "dischargeKind": "strata"}
+    registry = {"strata": entry}
+    calls = []
+
+    def fake_request(pathname, payload=None, timeout_sec=30):
+      calls.append(pathname)
+      if pathname == "/v1/status":
+        return {"service": "strata", "status": "running", "loaded": True}
+      return {"choices": [{"message": {"content": "warm reply"}}]}
+
+    previous_cache = getattr(server._JOB_CONTEXT, "strata_status_cache", None)
+    server._JOB_CONTEXT.strata_status_cache = {}
+    server.request_strata_json = fake_request
+    try:
+      result = server.execute_job({
+        "runtimeName": "strata",
+        "profileName": "warm-strata-test",
+        "jobSpec": {
+          "kind": "strata-chat",
+          "resourceRequest": {"vramRequiredMb": 20000},
+          "payload": {"model": "warm-strata-test", "messages": []},
+        },
+      }, registry)
+    finally:
+      if previous_cache is None:
+        del server._JOB_CONTEXT.strata_status_cache
+      else:
+        server._JOB_CONTEXT.strata_status_cache = previous_cache
+
+    self.assertEqual(result["choices"][0]["message"]["content"], "warm reply")
+    self.assertEqual(calls.count("/v1/status"), 1)
+    self.assertEqual(calls.count("/v1/chat/completions"), 1)
+
   def test_stale_strata_profile_is_reconciled_against_provider_status(self):
     server.parse_nvidia_smi = lambda: {
       "available": True,

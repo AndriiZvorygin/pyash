@@ -22,7 +22,7 @@ import {
   buildSessionNamePrefix,
   buildSessionNameForDate,
   readSessionMessagesWithFallback,
-  updateSessionSummary,
+  scheduleSessionSummaryUpdate,
   normalizeHistoryWindow,
   beginSessionTurn,
   completeSessionTurn
@@ -798,7 +798,7 @@ export async function mind_to_name_text(sentence, {
           responseText: completedResponse,
           metadata: sessionAssistantMetadata
         });
-        await updateSessionSummary({
+        scheduleSessionSummaryUpdate({
           agentHouse: resolvedSessionAgentHouse,
           mindName,
           backendName,
@@ -883,7 +883,7 @@ export async function mind_to_name_text(sentence, {
       metadata: sessionAssistantMetadata
     });
     const agentHouse = resolvedSessionAgentHouse;
-    await updateSessionSummary({
+    scheduleSessionSummaryUpdate({
       agentHouse,
       mindName,
       backendName,
