@@ -14,7 +14,39 @@ import {
   shouldCompactSaddleContext,
   writeSaddleContextCheckpoint
 } from "../program/agent/coding_saddle_context.mjs";
-import { prepareSaddleContextForTurn } from "../command/pyash_saddle.mjs";
+import { prepareSaddleContextForTurn, resolveSaddleContextWindow } from "../command/pyash_saddle.mjs";
+
+test("coding saddle budgets Strata context from Housekeeper instead of the local 8K fallback", async () => {
+  const agentHouse = await fs.mkdtemp(path.join(os.tmpdir(), "pyash-saddle-strata-context-"));
+  try {
+    const resolved = await resolveSaddleContextWindow({
+      backend: "strata",
+      model: "qwen4-35b-a3b-ud-iq4-xs",
+      housekeeperUrl: "http://housekeeper",
+      housekeeperAdapterFactory: () => ({
+        getStrataContext: async () => ({ contextLength: 262144 })
+      })
+    });
+    assert.deepEqual(resolved, { contextWindow: 262144, error: "" });
+
+    const context = await prepareSaddleContextForTurn({
+      agentHouse,
+      sessionName: "coding",
+      backend: "strata",
+      model: "qwen4-35b-a3b-ud-iq4-xs",
+      contextWindow: resolved.contextWindow,
+      systemPrompt: "Coding agent",
+      userInput: "detail ".repeat(5000),
+      loadHistory: async () => ({ messages: [] }),
+      summarize: async () => assert.fail("13K estimated tokens fit comfortably in the 262K Strata context")
+    });
+    assert.ok(context.pressure.tokens > 8192);
+    assert.equal(context.pressure.budget, 262144);
+    assert.equal(context.compacted, false);
+  } finally {
+    await fs.rm(agentHouse, { recursive: true, force: true });
+  }
+});
 
 test("coding saddle prefers provider usage and compacts at the 80 percent threshold", () => {
   const pressure = measureSaddleContextPressure({

@@ -1582,7 +1582,7 @@ test("coding saddle selects named Pyash minds without changing global defaults",
     });
     assert.equal(strata.mindName, "strata");
     assert.equal(strata.backend, "strata");
-    assert.equal(strata.model, "strata");
+    assert.equal(strata.model, remember("strata")?.as?.name || "strata");
     assert.equal(strata.host, "http://127.0.0.1:8081");
     assert.deepEqual(listSaddleMindNames({ minds: allRemember() }), [
       "mind", "codex5.3", "minimax", "ollama orchestrator", "openai", "strata", "zai"
@@ -1604,7 +1604,7 @@ test("coding saddle selects named Pyash minds without changing global defaults",
     }, {
       backend: "strata",
       mindName: "strata",
-      model: "strata",
+      model: remember("strata")?.as?.name || "strata",
       host: "http://127.0.0.1:8081",
       label: "Strata",
       current: false
@@ -1810,6 +1810,7 @@ test("coding saddle discovers Strata models through Housekeeper, never its provi
     backend: "strata",
     host: "http://127.0.0.1:8081",
     housekeeperUrl: "http://housekeeper:18886",
+    currentModel: "strata",
     fetchFn: async (url) => {
       assert.equal(url, "http://housekeeper:18886/runtime/strata/models");
       return { ok: true, async json() { return { data: [{ id: "qwen3.8-flash-next-iq2_xs" }] }; } };

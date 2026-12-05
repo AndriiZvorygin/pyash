@@ -920,7 +920,10 @@ export async function discoverSaddleModels({
       if (typeof entry === "string") return entry;
       return entry?.id ?? entry?.name ?? entry?.model ?? "";
     }).map(normalizeText).filter(Boolean);
-    const models = [...new Set([...configured, ...discovered])];
+    const configuredModels = normalizedBackend === "strata" && discovered.length
+      ? configured.filter((model) => model.toLowerCase() !== "strata")
+      : configured;
+    const models = [...new Set([...configuredModels, ...discovered])];
     return {
       models,
       modelCatalog: normalizedBackend === "ollama" ? entries : [],
