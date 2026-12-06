@@ -19,6 +19,7 @@ LAUNCH_AGENTS="$HOME/Library/LaunchAgents"
 HOUSEKEEPER_LABEL="com.pyash.gpu-housekeeper"
 SYSTEM_SERVICE_PLIST="/Library/LaunchDaemons/$HOUSEKEEPER_LABEL.plist"
 SYSTEM_INSTALL=false
+SYSTEM_PLIST_BACKUP=""
 HOUSEKEEPER_USER="${GPU_HOUSEKEEPER_SERVICE_USER:-${SUDO_USER:-$(stat -f '%Su' "$HOME")}}"
 SERVICE_UID="$(id -u)"
 HOUSEKEEPER_PLIST="$LAUNCH_AGENTS/$HOUSEKEEPER_LABEL.plist"
@@ -32,6 +33,7 @@ if [[ -f "$SYSTEM_SERVICE_PLIST" ]]; then
   HOUSEKEEPER_PLIST="$SYSTEM_SERVICE_PLIST"
   USER_DOMAIN="system"
   SERVICE_UID="$(id -u "$HOUSEKEEPER_USER")"
+  SYSTEM_PLIST_BACKUP="$SYSTEM_SERVICE_PLIST.before-$(date +%Y%m%d%H%M%S)"
 fi
 HOUSEKEEPER_PID_FILE="$INSTALL_DIR/housekeeper.pid"
 HOUSEKEEPER_PORT="${GPU_HOUSEKEEPER_PORT:-18886}"
@@ -94,6 +96,7 @@ HOME_DIR="$HOME" \
 HOUSEKEEPER_USER="$HOUSEKEEPER_USER" \
 SERVICE_UID="$SERVICE_UID" \
 SYSTEM_INSTALL="$SYSTEM_INSTALL" \
+SYSTEM_PLIST_BACKUP="$SYSTEM_PLIST_BACKUP" \
 HOUSEKEEPER_LABEL="$HOUSEKEEPER_LABEL" \
 BIND_HOST="$BIND_HOST" \
 BIND_PORT="$HOUSEKEEPER_PORT" \
@@ -126,7 +129,6 @@ import json
 import os
 import plistlib
 import shutil
-import time
 
 home = os.environ["HOME_DIR"]
 housekeeper_label = os.environ["HOUSEKEEPER_LABEL"]
@@ -314,8 +316,7 @@ if comfyui_url:
 
 for path, value in ((os.environ["HOUSEKEEPER_PLIST"], housekeeper),):
     if os.environ["SYSTEM_INSTALL"].lower() == "true" and os.path.exists(path):
-        backup = f"{path}.before-{time.strftime('%Y%m%d%H%M%S')}"
-        shutil.copy2(path, backup)
+        shutil.copy2(path, os.environ["SYSTEM_PLIST_BACKUP"])
     with open(path, "wb") as handle:
         plistlib.dump(value, handle)
     os.chmod(path, 0o644 if os.environ["SYSTEM_INSTALL"].lower() == "true" else 0o600)
@@ -330,12 +331,26 @@ if [[ "$SYSTEM_INSTALL" == true && -f "$LAUNCH_AGENTS/$HOUSEKEEPER_LABEL.plist" 
 fi
 
 launchctl bootout "$USER_DOMAIN/$HOUSEKEEPER_LABEL" >/dev/null 2>&1 || true
+if [[ "$SYSTEM_INSTALL" == true ]]; then
+  for _ in $(seq 1 20); do
+    if ! lsof -nP -iTCP:"$HOUSEKEEPER_PORT" -sTCP:LISTEN >/dev/null 2>&1; then
+      break
+    fi
+    sleep 1
+  done
+  if lsof -nP -iTCP:"$HOUSEKEEPER_PORT" -sTCP:LISTEN >/dev/null 2>&1; then
+    echo "The existing system Housekeeper listener did not stop after bootout; leaving its process intact." >&2
+    exit 1
+  fi
+fi
 if launchctl bootstrap "$USER_DOMAIN" "$HOUSEKEEPER_PLIST" >/dev/null 2>&1; then
   rm -f "$HOUSEKEEPER_PID_FILE"
   launchctl kickstart -k "$USER_DOMAIN/$HOUSEKEEPER_LABEL" >/dev/null 2>&1 || true
 else
   if [[ "$SYSTEM_INSTALL" == true ]]; then
-    echo "Could not bootstrap the system Housekeeper LaunchDaemon." >&2
+    cp -p "$SYSTEM_PLIST_BACKUP" "$HOUSEKEEPER_PLIST"
+    launchctl bootstrap "$USER_DOMAIN" "$HOUSEKEEPER_PLIST" >/dev/null 2>&1 || true
+    echo "Could not bootstrap the system Housekeeper LaunchDaemon; restored its previous plist." >&2
     exit 1
   fi
   echo "User launchd bootstrap unavailable; starting headless Housekeeper supervisor."
