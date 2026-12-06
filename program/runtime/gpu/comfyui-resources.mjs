@@ -1,4 +1,5 @@
 const DEFAULT_COMFYUI_VRAM_MB = 12000;
+const QWEN_ASR_VRAM_MB = 8000;
 const ACESTEP_XL_VRAM_MB = 20000;
 
 function positiveInteger(value, fallback) {
@@ -22,8 +23,11 @@ function collectModelNames(value, names = []) {
   return names;
 }
 
-export function resolveComfyUiVramRequiredMb({ prompt, configuredVramRequiredMb } = {}) {
-  const configured = positiveInteger(configuredVramRequiredMb, DEFAULT_COMFYUI_VRAM_MB);
+export function resolveComfyUiVramRequiredMb({ prompt, profileName = "", configuredVramRequiredMb } = {}) {
+  const workflowDefault = String(profileName ?? "").trim() === "qwen3-asr-timestamps-attn2"
+    ? QWEN_ASR_VRAM_MB
+    : DEFAULT_COMFYUI_VRAM_MB;
+  const configured = positiveInteger(configuredVramRequiredMb, workflowDefault);
   const containsAceStepXl = collectModelNames(prompt).some((name) => /acestep[^/\\]*_xl/iu.test(name));
   return containsAceStepXl ? Math.max(configured, ACESTEP_XL_VRAM_MB) : configured;
 }

@@ -2231,7 +2231,12 @@ def peer_route_candidate(
       "dischargeAllowed": job.get("dischargeAllowed", True) is not False,
       "jobSpec": job.get("jobSpec")
     }, timeout_ms=peer_timeout_ms())
-    if not preview.get("feasible"):
+    waitable_capacity = (
+      not preview.get("feasible")
+      and preview.get("waitForCapacity") is True
+      and job.get("dischargeAllowed", True) is not False
+    )
+    if not preview.get("feasible") and not waitable_capacity:
       continue
     target_device = execution_device_id({**job, "deviceId": device_id})
     if isinstance(execution_slots_view, list):
@@ -2257,9 +2262,9 @@ def peer_route_candidate(
       score += 100
     if preview.get("decision") == "fits":
       score += 20
-    elif preview.get("decision") == "reclaim-available":
+    elif preview.get("decision") == "reclaim-available" or waitable_capacity:
       score -= 60
-    capacity_wait = preview.get("decision") == "reclaim-available"
+    capacity_wait = preview.get("decision") == "reclaim-available" or waitable_capacity
     if not busy and not capacity_wait:
       score += 10
     candidates.append({

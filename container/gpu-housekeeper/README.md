@@ -266,7 +266,10 @@ reboot; see [Apple Silicon peer](#apple-silicon-peer).
 Routing is capacity- and runtime-aware, not round-robin. The Housekeeper skips
 busy or ineligible hosts when another peer can run immediately. If no peer can
 start now but the entry host is eligible, it keeps the accepted job queued
-there; if no host supports the request, it reports that no route is available.
+there. A peer whose capacity preview says `waitForCapacity: true` is also a
+valid deferred route when `dischargeAllowed` is true; the accepted job waits in
+that peer's queue for safe capacity recovery. If no host supports the request,
+the Housekeeper reports that no route is available.
 Live throughput
 samples for the same model and job kind, plus matching routing priors, rank
 eligible hosts. See
@@ -474,6 +477,12 @@ Pyash-managed ComfyUI jobs request 12 GiB by default. A workflow loading an
 AceStep XL UNet requests at least 20 GiB, so a 12 GiB GPU is not selected for
 that workflow. Set `PYA_COMFYUI_VRAM_REQUIRED_MB` to raise the baseline for a
 deployment whose workflows need more memory.
+
+The `qwen3-asr-timestamps-attn2` hear workflow requests 8 GiB by default and
+targets the `swac` Housekeeper peer (`hear qwen housekeeper host` in
+`configure/default.pya`). This keeps ASR work on the RTX 3060, where its
+ComfyUI node is installed; it can wait there while managed Ollama work releases
+capacity. Other ComfyUI workflows keep the 12 GiB default.
 
 Linux hosts may set `GPU_HOUSEKEEPER_STRATA_KEEP_WARM=true` to keep an idle
 Strata model resident for direct interactive use. This disables only the idle
