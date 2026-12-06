@@ -622,7 +622,9 @@ start and stop it through the Strata CLI, calls its API directly from macOS,
 and admits Strata work only when the configured unified-memory floor is free.
 This lets a model hand off safely from idle Ollama instead of loading both
 models beside one another. The default Mac profile uses Apple device `apple0`,
-an 8K context, and a 50,000 MiB admission floor.
+family `deepseek41`, an 8K context, and a 50,000 MiB admission floor. The
+installer can also register other Strata families, context sizes, KV formats,
+vision, MTP and reasoning effort.
 
 Install Strata's official Terminal CLI, then check the DeepSeek plan before
 downloading its weights:
@@ -656,6 +658,39 @@ hours for the initial model and engine download. A `strata` mind request is queu
 first checks unified-memory capacity, discharges idle Ollama if needed, starts
 Strata if its API is down, and loads the model for the request. The API remains
 bound to loopback; only the Housekeeper peer is exposed to trusted workers.
+
+For Qwen4-35B-A3B on a 64 GB Apple Silicon Mac, first check the exact disk
+download with Strata's plan command, then configure the Housekeeper profile.
+The UD-IQ4_XS profile at 256K with vision and MTP enabled planned a 36.6 GB
+download on a 64 GB M1 Ultra; Qwen4 has been tested on an M5 Max, while other
+Mac chips remain unverified. The model uses the Mac Metal engine and Housekeeper
+admission, not the NVIDIA-specific expert-cache settings used on the RTX 3090.
+
+```sh
+strata launch --family qwen4-35b-a3b --model ud-iq4_xs --context 256k \
+  --kv int8 --vision on --mtp on --effort off --access local --port 8080 --plan
+
+GPU_HOUSEKEEPER_STRATA_RUNTIME_URL=http://127.0.0.1:8080 \
+GPU_HOUSEKEEPER_STRATA_FAMILY=qwen4-35b-a3b \
+GPU_HOUSEKEEPER_STRATA_MODEL=ud-iq4_xs \
+GPU_HOUSEKEEPER_STRATA_DEFAULT_CONTEXT_LENGTH=262144 \
+GPU_HOUSEKEEPER_STRATA_KV_FORMAT=int8 \
+GPU_HOUSEKEEPER_STRATA_VISION=on \
+GPU_HOUSEKEEPER_STRATA_MTP=on \
+GPU_HOUSEKEEPER_STRATA_EFFORT=off \
+GPU_HOUSEKEEPER_STRATA_VRAM_REQUIRED_MB=45000 \
+container/gpu-housekeeper/command/install-macos.sh
+```
+
+The macOS installer rebuilds the Housekeeper launchd runtime registry from its
+environment. When adding Strata to a Mac that already runs ComfyUI or llama.cpp,
+also pass their existing `GPU_HOUSEKEEPER_COMFYUI_*` and
+`GPU_HOUSEKEEPER_LLAMACPP_*` settings so those runtimes remain registered. If
+the active service is installed as `/Library/LaunchDaemons/com.pyash.gpu-housekeeper.plist`,
+run the installer as root with `HOME` preserved as the service user's home;
+the installer updates that system service and moves any duplicate user LaunchAgent
+aside. Running it unprivileged refuses instead of leaving a stale system process
+and starting a duplicate listener.
 
 Add the Mac as a peer in the GPU Housekeeper host's GPU_HOUSEKEEPER_PEERS
 setting, for example:
