@@ -289,7 +289,7 @@ export const compositionalGrid = {
       axis: "source",
       case: "multiplicative_case_",
       hnuc: "0x6357",
-      pya: "fromindex",
+      pya: "tloh",
       keyword: "times",       // SOURCE + quantity (loop/multiplicative register)
     },
 
@@ -298,7 +298,7 @@ export const compositionalGrid = {
       case: "quantity_way_case_",
       hnuc: "0x619F",
       pya: "dwoh",
-      keyword: "by",
+      keyword: "howmuch",
       // WAY + quantity (step/stride)
     },
 
@@ -384,7 +384,7 @@ const CONTEXT_HINTS = {
   person: ["person", "agent", "speaker", "listener", "user"],
   social: ["group", "community", "social", "organisation", "team"],
   discourse: ["text", "discourse", "quote", "source", "document", "corpus"],
-  quantity: ["quantity", "count", "per", "by", "rate", "times"],
+  quantity: ["quantity", "count", "per", "howmuch", "rate", "times"],
   limit: ["limit", "bound", "range", "atleast", "exactly", "atmost"],
   sequence: ["sequence", "index", "ordered", "position", "fromindex", "toindex"]
 };
