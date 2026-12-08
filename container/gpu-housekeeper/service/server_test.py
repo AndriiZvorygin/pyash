@@ -3572,8 +3572,8 @@ class HousekeeperQwen4FastTests(unittest.TestCase):
       "defaultContextLength": 1048576, "gpuExpected": True
     }
     with patch.object(server, "request_qwen4_fast_json", side_effect=[
-      {"status": "ok", "model": "qwen4-fast-1m-iq3_xxs", "backend": "iq3_xxs (kv=int4, max_seq=1048576)"},
-      {"status": "ok", "model": "qwen4-fast-1m-iq3_xxs", "backend": "iq3_xxs (kv=int4, max_seq=1048576)"},
+      {"status": "ok", "model": "qwen4-fast-1m-iq3_xxs", "backend": "iq3_xxs (kv=int4, max_seq=1048576, gpu=NVIDIA GeForce RTX 3090)"},
+      {"status": "ok", "model": "qwen4-fast-1m-iq3_xxs", "backend": "iq3_xxs (kv=int4, max_seq=1048576, gpu=NVIDIA GeForce RTX 3090)"},
       {"data": [{"id": "qwen4-fast-1m-iq3_xxs"}]}
     ]):
       status = server.parse_runtime_status(entry)
@@ -3582,7 +3582,23 @@ class HousekeeperQwen4FastTests(unittest.TestCase):
     self.assertEqual(status["status"], "running")
     self.assertTrue(status["loaded"])
     self.assertEqual(status["contextLength"], 1048576)
+    self.assertTrue(status["gpuObserved"])
     self.assertEqual(catalog["models"], [{"name": "qwen4-fast-1m-iq3_xxs"}])
+
+  def test_status_rejects_a_runtime_smaller_than_configured_context(self):
+    entry = {
+      "runtimeName": "qwen4_fast", "runtimeMode": "qwen4-fast-openai",
+      "runtimeUrl": "http://qwen4-fast:8082", "defaultContextLength": 1048576
+    }
+    with patch.object(server, "request_qwen4_fast_json", return_value={
+      "status": "ok", "model": "qwen4-fast-1m-iq3_xxs",
+      "backend": "iq3_xxs (kv=int4, max_seq=262144, gpu=NVIDIA GeForce RTX 3090)"
+    }):
+      status = server.parse_runtime_status(entry)
+
+    self.assertEqual(status["status"], "unknown")
+    self.assertEqual(status["contextLength"], 262144)
+    self.assertIn("1048576 configured", status["message"])
 
   def test_qwen4_fast_chat_uses_managed_endpoint_and_records_profile(self):
     entry = {

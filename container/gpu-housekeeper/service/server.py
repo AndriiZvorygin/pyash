@@ -3788,17 +3788,48 @@ def parse_runtime_status(runtime_entry: Dict[str, Any]) -> Dict[str, Any]:
         "contextLength": int(runtime_entry.get("defaultContextLength") or 0),
         "message": "qwen4_fast API is reachable but not ready"
       }
+    backend = normalize_text(response.get("backend"))
+    match = re.search(r"\bmax_seq=(\d+)\b", backend)
+    if not match:
+      return {
+        "runtimeName": runtime_name,
+        "status": "unknown",
+        "containerName": container_name,
+        "runtimeMode": runtime_mode,
+        "gpuExpected": gpu_expected,
+        "gpuObserved": None,
+        "loaded": True,
+        "message": "qwen4_fast health response does not expose its configured max_seq"
+      }
+    context_length = int(match.group(1))
+    configured_context = int(runtime_entry.get("defaultContextLength") or 0)
+    if configured_context and context_length < configured_context:
+      return {
+        "runtimeName": runtime_name,
+        "status": "unknown",
+        "containerName": container_name,
+        "runtimeMode": runtime_mode,
+        "gpuExpected": gpu_expected,
+        "gpuObserved": None,
+        "loaded": True,
+        "contextLength": context_length,
+        "backend": backend,
+        "message": f"qwen4_fast reports {context_length} context tokens; {configured_context} configured"
+      }
+    gpu_match = re.search(r"\bgpu=([^,)]+)", backend, re.IGNORECASE)
+    gpu_name = normalize_text(gpu_match.group(1)) if gpu_match else ""
+    gpu_observed = True if gpu_name and gpu_name.lower() != "cuda" else None
     return {
       "runtimeName": runtime_name,
       "status": "running",
       "containerName": container_name,
       "runtimeMode": runtime_mode,
       "gpuExpected": gpu_expected,
-      "gpuObserved": None,
+      "gpuObserved": gpu_observed,
       "loaded": True,
-      "contextLength": int(runtime_entry.get("defaultContextLength") or 0),
+      "contextLength": context_length,
       "model": normalize_text(response.get("model")),
-      "backend": normalize_text(response.get("backend")),
+      "backend": backend,
       "message": "qwen4_fast OpenAI-compatible API is ready"
     }
 
