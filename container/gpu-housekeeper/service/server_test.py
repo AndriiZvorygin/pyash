@@ -3545,6 +3545,97 @@ class HousekeeperLlamaCppTests(unittest.TestCase):
     runtime_action.assert_not_called()
 
 
+class HousekeeperQwen4FastTests(unittest.TestCase):
+  def test_runtime_registry_records_context_and_caps_ready_time_at_sixty_seconds(self):
+    with patch.dict(os.environ, {
+      "GPU_HOUSEKEEPER_RUNTIME_REGISTRY": "",
+      "GPU_HOUSEKEEPER_QWEN4_FAST_RUNTIME_URL": "http://qwen4-fast:8082",
+      "GPU_HOUSEKEEPER_QWEN4_FAST_CONTAINER": "qwen4-fast",
+      "GPU_HOUSEKEEPER_QWEN4_FAST_CONTEXT_LENGTH": "1048576",
+      "GPU_HOUSEKEEPER_QWEN4_FAST_VRAM_REQUIRED_MB": "22500",
+      "GPU_HOUSEKEEPER_QWEN4_FAST_READY_TIMEOUT_SEC": "600"
+    }, clear=False):
+      entry = server.load_runtime_registry()["qwen4_fast"]
+
+    self.assertEqual(entry["runtimeMode"], "qwen4-fast-openai")
+    self.assertEqual(entry["runtimeUrl"], "http://qwen4-fast:8082")
+    self.assertEqual(entry["containerName"], "qwen4-fast")
+    self.assertEqual(entry["defaultContextLength"], 1048576)
+    self.assertEqual(entry["minimumVramRequiredMb"], 22500)
+    self.assertEqual(entry["runtimeReadyTimeoutSec"], 60)
+    self.assertEqual(entry["dischargeKind"], "qwen4_fast")
+
+  def test_status_and_catalog_read_qwen4_fast_openai_metadata(self):
+    entry = {
+      "runtimeName": "qwen4_fast", "runtimeMode": "qwen4-fast-openai",
+      "runtimeUrl": "http://qwen4-fast:8082", "containerName": "qwen4-fast",
+      "defaultContextLength": 1048576, "gpuExpected": True
+    }
+    with patch.object(server, "request_qwen4_fast_json", side_effect=[
+      {"status": "ok", "model": "qwen4-fast-1m-iq3_xxs", "backend": "iq3_xxs (kv=int4, max_seq=1048576)"},
+      {"status": "ok", "model": "qwen4-fast-1m-iq3_xxs", "backend": "iq3_xxs (kv=int4, max_seq=1048576)"},
+      {"data": [{"id": "qwen4-fast-1m-iq3_xxs"}]}
+    ]):
+      status = server.parse_runtime_status(entry)
+      catalog = server.qwen4_fast_model_catalog({"qwen4_fast": entry})
+
+    self.assertEqual(status["status"], "running")
+    self.assertTrue(status["loaded"])
+    self.assertEqual(status["contextLength"], 1048576)
+    self.assertEqual(catalog["models"], [{"name": "qwen4-fast-1m-iq3_xxs"}])
+
+  def test_qwen4_fast_chat_uses_managed_endpoint_and_records_profile(self):
+    entry = {
+      "runtimeName": "qwen4_fast", "runtimeMode": "qwen4-fast-openai",
+      "runtimeUrl": "http://qwen4-fast:8082", "gpuExpected": True
+    }
+    registry = {"qwen4_fast": entry}
+    profile_name = "qwen4-fast-1m-iq3_xxs"
+    job = {
+      "runtimeName": "qwen4_fast", "profileName": profile_name,
+      "jobSpec": {
+        "kind": "qwen4-fast-chat",
+        "payload": {"messages": [{"role": "user", "content": "hello"}], "resourceRequest": {"vramRequiredMb": 22500}}
+      }
+    }
+    answer = {"choices": [{"message": {"content": "managed qwen answer"}}]}
+    with patch.object(server, "ensure_runtime_ready") as ensure_ready, \
+         patch.object(server, "parse_runtime_status", return_value={"status": "running", "loaded": True}), \
+         patch.object(server, "request_qwen4_fast_json", return_value=answer) as request:
+      result = server.execute_qwen4_fast_job(job, registry)
+
+    ensure_ready.assert_called_once_with(registry, "qwen4_fast")
+    request.assert_called_once()
+    self.assertEqual(request.call_args.args[0], "/v1/chat/completions")
+    self.assertEqual(request.call_args.args[1]["model"], profile_name)
+    self.assertNotIn("resourceRequest", request.call_args.args[1])
+    self.assertFalse(request.call_args.args[1]["stream"])
+    self.assertEqual(result, answer)
+    self.assertTrue(server._PROFILES[profile_name]["loaded"])
+    server._PROFILES.pop(profile_name, None)
+
+  def test_qwen4_fast_job_requires_its_chat_kind(self):
+    result = server.submit_job({
+      "handleId": "qwen4-fast-invalid",
+      "runtimeName": "qwen4_fast",
+      "profileName": "qwen4-fast",
+      "jobSpec": {"kind": "llama.cpp-chat", "payload": {}}
+    })
+
+    self.assertFalse(result["accepted"])
+    self.assertIn("qwen4-fast-chat", result["error"])
+
+  def test_qwen4_fast_discharge_refuses_an_active_server(self):
+    entry = {"runtimeName": "qwen4_fast", "dischargeKind": "qwen4_fast"}
+    with patch.object(server, "observe_runtime_activity", return_value={"state": "active"}), \
+         patch.object(server, "runtime_action") as runtime_action:
+      result = server.discharge_runtime("qwen4_fast", entry)
+
+    self.assertFalse(result["success"])
+    self.assertIn("active", result["reason"])
+    runtime_action.assert_not_called()
+
+
 class HousekeeperComfyuiTests(unittest.TestCase):
   def setUp(self):
     self.orig_parse_runtime_status = server.parse_runtime_status

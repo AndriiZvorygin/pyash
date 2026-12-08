@@ -2906,6 +2906,15 @@ def submit_job(
     if not isinstance(job_spec.get("payload"), dict):
       return {"accepted": False, "error": "llama.cpp-chat jobSpec.payload must be map"}
 
+  if runtime_lower == "qwen4_fast":
+    if not isinstance(job_spec, dict):
+      return {"accepted": False, "error": "qwen4_fast jobSpec must be map"}
+    kind = normalize_text(job_spec.get("kind")).lower()
+    if kind != "qwen4-fast-chat":
+      return {"accepted": False, "error": "qwen4_fast jobSpec.kind must be qwen4-fast-chat"}
+    if not isinstance(job_spec.get("payload"), dict):
+      return {"accepted": False, "error": "qwen4-fast-chat jobSpec.payload must be map"}
+
   if runtime_lower == "comfyui":
     if not isinstance(job_spec, dict):
       return {
@@ -3395,7 +3404,7 @@ def discharge(payload: Dict[str, Any], runtime_registry: Optional[Dict[str, Dict
       else:
         return {"success": True, "profileName": profile_name, "discharged": False, "reason": "profile was not resident"}
       runtime_entry = runtime_registry.get(runtime_name)
-      if not runtime_entry or normalize_text(runtime_entry.get("dischargeKind")).lower() not in {"huggingface", "comfyui", "ollama", "strata", "llama.cpp"}:
+      if not runtime_entry or normalize_text(runtime_entry.get("dischargeKind")).lower() not in {"huggingface", "comfyui", "ollama", "strata", "llama.cpp", "qwen4_fast"}:
         return {"success": True, "profileName": profile_name, "discharged": False, "reason": "runtime has no provider discharge hook"}
     else:
       for name in _PROFILES:
@@ -3736,6 +3745,61 @@ def parse_runtime_status(runtime_entry: Dict[str, Any]) -> Dict[str, Any]:
       "gpuObserved": None,
       "loaded": True,
       "message": "llama.cpp OpenAI-compatible API is ready"
+    }
+
+  if runtime_mode == "qwen4-fast-openai":
+    try:
+      response = request_qwen4_fast_json("/health", None, timeout_sec=5, runtime_entry=runtime_entry)
+    except Exception as err:
+      message = normalize_text(err) or "qwen4_fast health probe failed"
+      match = re.search(r"request failed \((\d{3})\)", message)
+      code = int(match.group(1)) if match else 0
+      probe_status = "unknown" if 400 <= code < 500 else "starting" if code >= 500 else "stopped"
+      if container_name and probe_status == "stopped":
+        inspected = run_docker(["inspect", container_name], timeout_sec=5)
+        if inspected.get("success"):
+          try:
+            containers = json.loads(inspected.get("stdout") or "[]")
+            state = containers[0].get("State", {}) if containers and isinstance(containers[0], dict) else {}
+            if isinstance(state, dict) and state.get("Running"):
+              probe_status = "starting"
+          except (TypeError, ValueError, IndexError):
+            pass
+      return {
+        "runtimeName": runtime_name,
+        "status": probe_status,
+        "containerName": container_name,
+        "runtimeMode": runtime_mode,
+        "gpuExpected": gpu_expected,
+        "gpuObserved": None,
+        "loaded": False if probe_status == "stopped" else None,
+        "contextLength": int(runtime_entry.get("defaultContextLength") or 0),
+        "message": message
+      }
+    if normalize_text(response.get("status")).lower() not in {"ok", "ready", "healthy"}:
+      return {
+        "runtimeName": runtime_name,
+        "status": "starting",
+        "containerName": container_name,
+        "runtimeMode": runtime_mode,
+        "gpuExpected": gpu_expected,
+        "gpuObserved": None,
+        "loaded": False,
+        "contextLength": int(runtime_entry.get("defaultContextLength") or 0),
+        "message": "qwen4_fast API is reachable but not ready"
+      }
+    return {
+      "runtimeName": runtime_name,
+      "status": "running",
+      "containerName": container_name,
+      "runtimeMode": runtime_mode,
+      "gpuExpected": gpu_expected,
+      "gpuObserved": None,
+      "loaded": True,
+      "contextLength": int(runtime_entry.get("defaultContextLength") or 0),
+      "model": normalize_text(response.get("model")),
+      "backend": normalize_text(response.get("backend")),
+      "message": "qwen4_fast OpenAI-compatible API is ready"
     }
 
   if not container_name:
@@ -4174,6 +4238,36 @@ def observe_runtime_activity(runtime_name: str, runtime_entry: Dict[str, Any]) -
       base["reason"] = "llama.cpp Housekeeper idle grace has not elapsed"
     return base
 
+  if probe == "qwen4-fast-housekeeper":
+    with _LOCK:
+      active_jobs = [
+        job for job in _JOBS.values()
+        if normalize_text(job.get("runtimeName")).lower() == runtime_name
+        and housekeeper_runtime_job_is_executing(job)
+      ]
+      previous = _RUNTIME_ACTIVITY.get(runtime_name, {})
+      if active_jobs:
+        _RUNTIME_ACTIVITY[runtime_name] = {"lastActivityAt": utc_now_iso(), "idleSince": 0.0}
+      else:
+        idle_since = float(previous.get("idleSince") or time.time())
+        last_activity = normalize_text(previous.get("lastActivityAt"))
+        _RUNTIME_ACTIVITY[runtime_name] = {"lastActivityAt": last_activity, "idleSince": idle_since}
+    if active_jobs:
+      base["state"] = "active"
+      base["lastActivityAt"] = utc_now_iso()
+      base["reason"] = f"Housekeeper has {len(active_jobs)} executing qwen4_fast job(s)"
+      return base
+    elapsed = max(0.0, time.time() - idle_since)
+    base["lastActivityAt"] = last_activity
+    base["idleSeconds"] = round(elapsed, 3)
+    if elapsed >= idle_grace_seconds():
+      base["state"] = "idle"
+      base["reason"] = "qwen4_fast has no executing Housekeeper job beyond idle grace"
+    else:
+      base["state"] = "cooldown"
+      base["reason"] = "qwen4_fast Housekeeper idle grace has not elapsed"
+    return base
+
   if probe != "comfyui-queue":
     base["state"] = "unknown"
     base["reason"] = "runtime has no safe activity probe"
@@ -4257,6 +4351,13 @@ def runtime_gpu_residency(runtime_name: str, runtime_entry: Dict[str, Any]) -> D
     if runtime_is_stopped(status):
       return {"state": "empty", "reason": "llama.cpp server is stopped"}
     return {"state": "unknown", "reason": status.get("message") or "llama.cpp residency is unavailable"}
+  if kind == "qwen4_fast":
+    status = parse_runtime_status(runtime_entry)
+    if status.get("status") == "running" and status.get("loaded") is True:
+      return {"state": "resident", "reason": "qwen4_fast API reports its model loaded"}
+    if runtime_is_stopped(status):
+      return {"state": "empty", "reason": "qwen4_fast server is stopped"}
+    return {"state": "unknown", "reason": status.get("message") or "qwen4_fast residency is unavailable"}
   if kind == "comfyui":
     if normalize_text(runtime_entry.get("runtimeMode")).lower() == "native-comfyui":
       try:
@@ -4297,7 +4398,7 @@ def runtime_gpu_residency(runtime_name: str, runtime_entry: Dict[str, Any]) -> D
 def run_idle_runtime_reaper_once(runtime_registry: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
   """Unload only registered, resident runtimes whose safe activity probe has elapsed."""
   outcomes: List[Dict[str, Any]] = []
-  supported = {"ollama", "comfyui", "strata", "vliw", "llama.cpp"}
+  supported = {"ollama", "comfyui", "strata", "vliw", "llama.cpp", "qwen4_fast"}
   for runtime_name in sorted(runtime_registry):
     entry = runtime_registry[runtime_name]
     kind = normalize_text(entry.get("dischargeKind")).lower()
@@ -4608,6 +4709,19 @@ def capacity_plan_for_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[
           }
     except Exception:
       target_loaded = False
+  if normalize_text(job.get("runtimeName")).lower() == "qwen4_fast":
+    try:
+      target_loaded = target_profile in qwen4_fast_model_names(runtime_registry.get("qwen4_fast") or {})
+      if target_loaded:
+        with _LOCK:
+          _PROFILES[target_profile] = {
+            **_PROFILES.get(target_profile, {}),
+            "profileName": target_profile,
+            "runtimeName": "qwen4_fast",
+            "loaded": True
+          }
+    except Exception:
+      target_loaded = False
   if target_loaded:
     common["decision"] = "fits"
     common["reason"] = "target profile is already warm; no additional VRAM is required"
@@ -4663,7 +4777,7 @@ def capacity_plan_for_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[
       discharge_kind == "comfyui"
       and normalize_text(entry.get("runtimeMode")).lower() == "native-comfyui"
     )
-    if (discharge_kind in {"strata", "llama.cpp"} or native_comfyui) and activity.get("state") == "idle" and used_memory <= 0:
+    if (discharge_kind in {"strata", "llama.cpp", "qwen4_fast"} or native_comfyui) and activity.get("state") == "idle" and used_memory <= 0:
       # Host-managed model servers may not map to a Docker container PID.
       # Credit only the current deficit here; ensure_capacity_for_job checks
       # actual free VRAM after the provider's stop/unload action.
@@ -4808,6 +4922,47 @@ def discharge_runtime(runtime_name: str, runtime_entry: Dict[str, Any]) -> Dict[
       "success": True,
       "runtimeName": runtime_name,
       "reason": "idle llama.cpp server stopped and verified through its health endpoint"
+    }
+  if kind == "qwen4_fast":
+    activity = observe_runtime_activity(runtime_name, runtime_entry)
+    if activity.get("state") != "idle":
+      return {
+        "success": False,
+        "runtimeName": runtime_name,
+        "reason": "qwen4_fast is active or its Housekeeper idle state could not be verified before stop"
+      }
+    before = parse_runtime_status(runtime_entry)
+    if runtime_is_stopped(before):
+      return {"success": True, "runtimeName": runtime_name, "reason": "qwen4_fast server was already stopped"}
+    stopped = runtime_action({runtime_name: runtime_entry}, runtime_name, "stopAction")
+    if not stopped.get("success"):
+      return {
+        "success": False,
+        "runtimeName": runtime_name,
+        "reason": stopped.get("message") or "qwen4_fast server stop action failed"
+      }
+    timeout_sec = max(1, int(runtime_entry.get("runtimeActionTimeoutSec") or 1800))
+    deadline = time.monotonic() + timeout_sec
+    after = parse_runtime_status(runtime_entry)
+    while not runtime_is_stopped(after) and time.monotonic() < deadline:
+      time.sleep(0.25)
+      after = parse_runtime_status(runtime_entry)
+    if not runtime_is_stopped(after):
+      return {
+        "success": False,
+        "runtimeName": runtime_name,
+        "reason": after.get("message") or "qwen4_fast server did not confirm it stopped"
+      }
+    with _LOCK:
+      for profile in _PROFILES.values():
+        if normalize_text(profile.get("runtimeName")).lower() == runtime_name:
+          profile["loaded"] = False
+          profile["gpuResident"] = False
+      _RUNTIME_ACTIVITY[runtime_name] = {"lastActivityAt": "", "idleSince": time.time()}
+    return {
+      "success": True,
+      "runtimeName": runtime_name,
+      "reason": "idle qwen4_fast server stopped and verified through its health endpoint"
     }
   if kind == "ollama":
     activity = observe_runtime_activity(runtime_name, runtime_entry)
@@ -5174,6 +5329,45 @@ def request_llama_cpp_json(
 
 def llama_cpp_model_names(runtime_entry: Optional[Dict[str, Any]] = None) -> List[str]:
   response = request_llama_cpp_json("/v1/models", None, timeout_sec=8, runtime_entry=runtime_entry)
+  entries = response.get("data") if isinstance(response.get("data"), list) else []
+  return sorted({normalize_text(item.get("id")) for item in entries if isinstance(item, dict) and normalize_text(item.get("id"))})
+
+
+def qwen4_fast_runtime_url(runtime_entry: Optional[Dict[str, Any]] = None) -> str:
+  entry_url = normalize_text((runtime_entry or {}).get("runtimeUrl"))
+  return (entry_url or normalize_text(os.environ.get("GPU_HOUSEKEEPER_QWEN4_FAST_RUNTIME_URL"))).rstrip("/")
+
+
+def request_qwen4_fast_json(
+  pathname: str,
+  payload: Optional[Dict[str, Any]] = None,
+  timeout_sec: int = 30,
+  runtime_entry: Optional[Dict[str, Any]] = None
+) -> Dict[str, Any]:
+  base_url = qwen4_fast_runtime_url(runtime_entry)
+  if not base_url:
+    raise RuntimeError("qwen4_fast runtime URL is not configured")
+  url = f"{base_url}/{pathname.lstrip('/')}"
+  method = "GET" if payload is None else "POST"
+  body = None if payload is None else json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+  request = Request(url, data=body, headers={"Content-Type": "application/json"}, method=method)
+  try:
+    with urlopen(request, timeout=max(1, int(timeout_sec))) as response:
+      parsed = json.loads(response.read().decode("utf-8") or "{}")
+  except HTTPError as err:
+    detail = err.read().decode("utf-8", errors="replace")
+    raise RuntimeError(f"qwen4_fast API request failed ({err.code}): {detail or 'HTTP error'}") from err
+  except URLError as err:
+    raise RuntimeError(f"qwen4_fast API request failed: {err.reason}") from err
+  except (TypeError, json.JSONDecodeError) as err:
+    raise RuntimeError("qwen4_fast API returned invalid JSON") from err
+  if not isinstance(parsed, dict):
+    raise RuntimeError("qwen4_fast API response must be a JSON object")
+  return parsed
+
+
+def qwen4_fast_model_names(runtime_entry: Optional[Dict[str, Any]] = None) -> List[str]:
+  response = request_qwen4_fast_json("/v1/models", None, timeout_sec=8, runtime_entry=runtime_entry)
   entries = response.get("data") if isinstance(response.get("data"), list) else []
   return sorted({normalize_text(item.get("id")) for item in entries if isinstance(item, dict) and normalize_text(item.get("id"))})
 
@@ -5967,6 +6161,25 @@ def llama_cpp_model_catalog(runtime_registry: Dict[str, Dict[str, Any]]) -> Dict
     }
 
 
+def qwen4_fast_model_catalog(runtime_registry: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+  entry = runtime_registry.get("qwen4_fast")
+  status = parse_runtime_status(entry) if entry else {"status": "missing", "message": "qwen4_fast runtime is not registered"}
+  try:
+    if not entry or normalize_text(status.get("status")).lower() not in {"running", "ready", "available"}:
+      raise RuntimeError(normalize_text(status.get("message")) or "qwen4_fast runtime is unavailable")
+    models = [{"name": name} for name in qwen4_fast_model_names(entry)]
+    if not models:
+      raise RuntimeError("qwen4_fast model catalog contains no model IDs")
+    return {"available": True, "models": models, "runtime": status, "error": ""}
+  except Exception as err:
+    return {
+      "available": False,
+      "models": [],
+      "runtime": status,
+      "error": normalize_text(err) or "qwen4_fast model catalog unavailable"
+    }
+
+
 def reset_strata_model_catalog_cache() -> None:
   with _LOCK:
     _STRATA_MODEL_CATALOG_CACHE.clear()
@@ -6256,6 +6469,10 @@ def ensure_runtime_ready(runtime_registry: Dict[str, Dict[str, Any]], runtime_na
       raise RuntimeError(
         status.get("message") or "llama.cpp endpoint is unavailable and has no configured start action"
       )
+  if runtime_mode == "qwen4-fast-openai" and needs_start:
+    can_start = bool(normalize_text(entry.get("containerName"))) or bool(entry.get("beginAction"))
+    if not can_start:
+      raise RuntimeError(status.get("message") or "qwen4_fast endpoint is unavailable and has no configured start action")
   if needs_start:
     result = runtime_action(runtime_registry, runtime_name, "beginAction")
     if not result.get("success"):
@@ -6272,8 +6489,8 @@ def ensure_runtime_ready(runtime_registry: Dict[str, Dict[str, Any]], runtime_na
     if status.get("status") != "running":
       raise RuntimeError(status.get("message") or "Rust VLIW runtime did not become ready")
   elif (
-    (needs_start or (runtime_mode == "llama.cpp-openai" and status.get("status") == "starting"))
-    and (runtime_mode in {"native-ollama", "native-comfyui", "kubernetes-ollama", "llama.cpp-openai"} or strata_cli)
+    (needs_start or (runtime_mode in {"llama.cpp-openai", "qwen4-fast-openai"} and status.get("status") == "starting"))
+    and (runtime_mode in {"native-ollama", "native-comfyui", "kubernetes-ollama", "llama.cpp-openai", "qwen4-fast-openai"} or strata_cli)
   ):
     timeout_sec = 30
     if strata_cli:
@@ -6286,6 +6503,11 @@ def ensure_runtime_ready(runtime_registry: Dict[str, Dict[str, Any]], runtime_na
         timeout_sec = max(1, int(entry.get("runtimeReadyTimeoutSec") or 300))
       except (TypeError, ValueError):
         timeout_sec = 300
+    elif runtime_mode == "qwen4-fast-openai":
+      try:
+        timeout_sec = min(60, max(1, int(entry.get("runtimeReadyTimeoutSec") or 60)))
+      except (TypeError, ValueError):
+        timeout_sec = 60
     elif runtime_mode == "kubernetes-ollama":
       try:
         timeout_sec = max(1, int(entry.get("kubernetesReadyTimeoutSec") or 180))
@@ -6304,7 +6526,9 @@ def ensure_runtime_ready(runtime_registry: Dict[str, Dict[str, Any]], runtime_na
       label = "Strata" if strata_cli else (
         "Kubernetes Ollama" if runtime_mode == "kubernetes-ollama" else (
           "llama.cpp" if runtime_mode == "llama.cpp-openai" else (
-            "native ComfyUI" if runtime_mode == "native-comfyui" else "native Ollama"
+            "qwen4_fast" if runtime_mode == "qwen4-fast-openai" else (
+              "native ComfyUI" if runtime_mode == "native-comfyui" else "native Ollama"
+            )
           )
         )
       )
@@ -6995,6 +7219,46 @@ def execute_llama_cpp_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[
   return result
 
 
+def execute_qwen4_fast_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+  job_spec = job.get("jobSpec")
+  if not isinstance(job_spec, dict) or normalize_text(job_spec.get("kind")).lower() != "qwen4-fast-chat":
+    raise RuntimeError("unsupported qwen4_fast job kind")
+  payload = job_spec.get("payload")
+  if not isinstance(payload, dict):
+    raise RuntimeError("qwen4_fast-chat payload must be a map")
+  profile_name = normalize_text(job.get("profileName"))
+  model = normalize_text(payload.get("model")) or profile_name
+  if not model:
+    raise RuntimeError("qwen4_fast-chat requires a model name or profile")
+
+  ensure_runtime_ready(runtime_registry, "qwen4_fast")
+  runtime_entry = runtime_registry.get("qwen4_fast") or {}
+  status = parse_runtime_status(runtime_entry)
+  if status.get("status") != "running" or status.get("loaded") is not True:
+    raise RuntimeError(status.get("message") or "qwen4_fast model is not ready")
+
+  request = dict(payload)
+  request.pop("resourceRequest", None)
+  request.pop("resource_request", None)
+  request["model"] = model
+  request["stream"] = False
+  timeout_sec = int(job_spec.get("timeoutSec") or os.environ.get("QWEN4_FAST_RUNTIME_TIMEOUT_SEC", "1800"))
+  result = request_qwen4_fast_json(
+    "/v1/chat/completions",
+    request,
+    timeout_sec=timeout_sec,
+    runtime_entry=runtime_entry
+  )
+  profile_name = profile_name or model
+  with _LOCK:
+    _PROFILES[profile_name] = {
+      "profileName": profile_name,
+      "runtimeName": "qwen4_fast",
+      "loaded": True
+    }
+  return result
+
+
 def execute_huggingface_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
   runtime_name = normalize_text(job.get("runtimeName")).lower()
   profile_name = normalize_text(job.get("profileName"))
@@ -7323,6 +7587,8 @@ def execute_job(
     return execute_strata_job(job, runtime_registry)
   if runtime_name == "llama.cpp":
     return execute_llama_cpp_job(job, runtime_registry)
+  if runtime_name == "qwen4_fast":
+    return execute_qwen4_fast_job(job, runtime_registry)
   if runtime_name == "comfyui":
     return execute_comfyui_job(job, runtime_registry)
   if runtime_name == "katago":
@@ -7569,6 +7835,55 @@ def load_runtime_registry() -> Dict[str, Dict[str, Any]]:
     if normalize_text(llama_cpp.get("dischargeKind")).lower() != "llama.cpp":
       if normalize_text(llama_cpp.get("containerName")) or normalize_text(llama_cpp.get("actionDriver")).lower() == "native-process":
         llama_cpp["dischargeKind"] = "llama.cpp"
+
+  qwen_url = normalize_text(os.environ.get("GPU_HOUSEKEEPER_QWEN4_FAST_RUNTIME_URL"))
+  qwen_container = normalize_text(os.environ.get("GPU_HOUSEKEEPER_QWEN4_FAST_CONTAINER"))
+  if qwen_url or qwen_container:
+    registry.setdefault("qwen4_fast", {
+      "runtimeName": "qwen4_fast",
+      "runtimeMode": "qwen4-fast-openai",
+      "runtimeUrl": qwen_url,
+      "containerName": qwen_container,
+      "gpuExpected": True,
+      "beginAction": [],
+      "stopAction": [],
+      "restartAction": [],
+      "activityProbe": "qwen4-fast-housekeeper",
+      "dischargeKind": "qwen4_fast",
+      "concurrencySafe": False,
+      "keepWarm": False
+    })
+  if "qwen4_fast" in registry:
+    qwen = registry["qwen4_fast"]
+    qwen["runtimeMode"] = "qwen4-fast-openai"
+    qwen["runtimeUrl"] = qwen_url or normalize_text(qwen.get("runtimeUrl"))
+    qwen["containerName"] = qwen_container or normalize_text(qwen.get("containerName"))
+    qwen["deviceId"] = normalize_text(os.environ.get("GPU_HOUSEKEEPER_QWEN4_FAST_DEVICE_ID")) or normalize_text(qwen.get("deviceId")) or "gpu0"
+    try:
+      qwen["defaultContextLength"] = max(0, min(1_048_576, int(os.environ.get("GPU_HOUSEKEEPER_QWEN4_FAST_CONTEXT_LENGTH") or qwen.get("defaultContextLength") or 0)))
+    except (TypeError, ValueError):
+      qwen["defaultContextLength"] = 0
+    try:
+      qwen["minimumVramRequiredMb"] = max(0, int(os.environ.get("GPU_HOUSEKEEPER_QWEN4_FAST_VRAM_REQUIRED_MB") or qwen.get("minimumVramRequiredMb") or 0))
+    except (TypeError, ValueError):
+      qwen["minimumVramRequiredMb"] = 0
+    try:
+      qwen["runtimeReadyTimeoutSec"] = min(60, max(1, int(os.environ.get("GPU_HOUSEKEEPER_QWEN4_FAST_READY_TIMEOUT_SEC") or qwen.get("runtimeReadyTimeoutSec") or 60)))
+    except (TypeError, ValueError):
+      qwen["runtimeReadyTimeoutSec"] = 60
+    try:
+      qwen["runtimeActionTimeoutSec"] = max(1, int(qwen.get("runtimeActionTimeoutSec") or 1800))
+    except (TypeError, ValueError):
+      qwen["runtimeActionTimeoutSec"] = 1800
+    qwen["activityProbe"] = "qwen4-fast-housekeeper"
+    qwen["dischargeKind"] = "qwen4_fast" if qwen["containerName"] else ""
+    qwen["gpuExpected"] = True
+    qwen["concurrencySafe"] = False
+    qwen["keepWarm"] = parse_bool_value(qwen.get("keepWarm", False), False)
+    if qwen["containerName"]:
+      for action_key, action in (("beginAction", "start"), ("stopAction", "stop"), ("restartAction", "restart")):
+        if not isinstance(qwen.get(action_key), list) or not qwen[action_key]:
+          qwen[action_key] = [action, qwen["containerName"]]
   return registry
 
 
@@ -8153,6 +8468,10 @@ class Handler(BaseHTTPRequestHandler):
 
     if self.path == "/runtime/llama.cpp/models":
       json_response(self, 200, llama_cpp_model_catalog(self.runtime_registry))
+      return
+
+    if self.path == "/runtime/qwen4_fast/models":
+      json_response(self, 200, qwen4_fast_model_catalog(self.runtime_registry))
       return
 
     if self.path == "/runtime/strata/context":
