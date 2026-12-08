@@ -66,6 +66,48 @@ export function resolveGpuHousekeeperUrl({ ollamaUrl = "", managerUrl = "", env 
   return resolveConfiguredGpuHousekeeperUrl({ cwd, configPaths });
 }
 
+export async function resolveManagedComfyUiProviderUrl({
+  managerUrl = "",
+  providerUrl = "",
+  executionHostId = "",
+  fetchImpl = DEFAULT_FETCH,
+} = {}) {
+  const fallbackUrl = text(providerUrl).replace(/\/+$/u, "");
+  const executionHost = text(executionHostId).toLowerCase();
+  if (!executionHost) return fallbackUrl;
+
+  const manager = text(managerUrl).replace(/\/+$/u, "");
+  if (!manager) {
+    throw new Error("managed ComfyUI output retrieval requires the Housekeeper URL");
+  }
+
+  const snapshot = await requestJson({
+    fetchImpl,
+    url: `${manager}/snapshot`,
+    timeoutMs: 10000,
+  });
+  if (text(snapshot?.hostId).toLowerCase() === executionHost) return fallbackUrl;
+
+  const peers = Array.isArray(snapshot?.federation?.peers) ? snapshot.federation.peers : [];
+  const peer = peers.find((entry) => text(entry?.hostId).toLowerCase() === executionHost);
+  const peerUrl = text(peer?.url).split("|").map((value) => value.trim()).find(Boolean);
+  if (!peerUrl) {
+    throw new Error(`Housekeeper has no provider endpoint for ComfyUI execution host ${executionHost}`);
+  }
+
+  try {
+    const provider = new URL(fallbackUrl);
+    const endpoint = new URL(peerUrl);
+    endpoint.port = provider.port || "8188";
+    endpoint.pathname = "";
+    endpoint.search = "";
+    endpoint.hash = "";
+    return endpoint.origin;
+  } catch (error) {
+    throw new Error(`could not resolve ComfyUI provider for execution host ${executionHost}: ${text(error?.message || error)}`);
+  }
+}
+
 function timeoutSignal(timeoutMs) {
   if (typeof AbortSignal?.timeout === "function") return AbortSignal.timeout(Math.max(1000, timeoutMs));
   const controller = new AbortController();
@@ -241,7 +283,12 @@ async function waitForManagedJob({
     });
     const terminal = terminalStatus(status?.status);
     if (terminal) onStatus?.(status);
-    if (terminal === "success") return resultContent(status);
+    if (terminal === "success") {
+      const content = resultContent(status);
+      if (!content || typeof content !== "object" || Array.isArray(content)) return content;
+      const executionHostId = text(status?.executionHostId);
+      return executionHostId ? { ...content, executionHostId } : content;
+    }
     if (terminal === "fail") {
       const error = new Error(`${jobLabel} failed: ${text(status?.error?.message || status?.error || status?.message || "unknown error")}`);
       error.jobStatus = status;

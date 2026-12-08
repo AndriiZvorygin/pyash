@@ -2,7 +2,11 @@ import fs from "node:fs/promises";
 import fsSync from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { resolveGpuHousekeeperUrl, submitManagedGpuJob } from "../program/runtime/gpu/managed-ollama.mjs";
+import {
+  resolveGpuHousekeeperUrl,
+  resolveManagedComfyUiProviderUrl,
+  submitManagedGpuJob
+} from "../program/runtime/gpu/managed-ollama.mjs";
 import { fileURLToPath } from "node:url";
 
 function parseArgs(argv) {
@@ -547,6 +551,7 @@ async function main() {
   const managerUrl = resolveGpuHousekeeperUrl({ managerUrl: process.env.PYA_GPU_HOUSEKEEPER_URL || "", ollamaUrl: host });
   let promptId = "";
   let image;
+  let outputHost = host;
   if (managerUrl) {
     const managed = await submitManagedGpuJob({
       runtimeName: "comfyui",
@@ -564,6 +569,11 @@ async function main() {
     });
     promptId = String(managed?.promptId || "");
     image = pickFirstImage(managed?.history || managed);
+    outputHost = await resolveManagedComfyUiProviderUrl({
+      managerUrl,
+      providerUrl: host,
+      executionHostId: managed?.executionHostId,
+    });
   } else {
     const queued = await requestJson(`${host.replace(/\/$/, "")}/prompt`, {
       client_id: `pyash-${crypto.randomBytes(6).toString("hex")}`,
@@ -586,7 +596,7 @@ async function main() {
   const subfolder = String(image?.subfolder ?? "");
   const type = String(image?.type ?? "output");
   const viewUrl =
-    `${host.replace(/\/$/, "")}/view?filename=${encodeURIComponent(filename)}` +
+    `${outputHost.replace(/\/$/, "")}/view?filename=${encodeURIComponent(filename)}` +
     `&subfolder=${encodeURIComponent(subfolder)}&type=${encodeURIComponent(type)}`;
   const bytes = await requestBytes(viewUrl);
   await fs.mkdir(path.dirname(outputPath), { recursive: true });
