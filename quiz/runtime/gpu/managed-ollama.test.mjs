@@ -8,6 +8,7 @@ import {
   DEFAULT_TEXT_MODEL,
   ensureManagedOllamaModel,
   requestManagedOllamaChat,
+  resolveManagedComfyUiProviderUrl,
   resolveGpuHousekeeperUrl,
   submitManagedGpuJob,
 } from "../../../program/runtime/gpu/managed-ollama.mjs";
@@ -203,7 +204,11 @@ test("generic ComfyUI jobs use the same manager queue and return the remote resu
   const fetchImpl = async (url, options = {}) => {
     calls.push({ url, body: options.body ? JSON.parse(options.body) : null });
     if (url.endsWith("/submit")) return response({ remoteJobId: "job-comfy" });
-    return response({ status: "completed", result: { promptId: "prompt-1", history: { outputs: {} } } });
+    return response({
+      status: "completed",
+      executionHostId: "macstudio",
+      result: { promptId: "prompt-1", history: { outputs: {} } },
+    });
   };
   const result = await submitManagedGpuJob({
     runtimeName: "comfyui",
@@ -217,6 +222,7 @@ test("generic ComfyUI jobs use the same manager queue and return the remote resu
   });
   assert.equal(result.promptId, "prompt-1");
   assert.equal(result.remoteJobId, "job-comfy");
+  assert.equal(result.executionHostId, "macstudio");
   assert.equal(calls[0].url, "http://test-housekeeper:8090/submit");
   assert.equal(calls[0].body.runtimeName, "comfyui");
   assert.equal(calls[0].body.hostId, "debtcollecting");
@@ -227,6 +233,29 @@ test("generic ComfyUI jobs use the same manager queue and return the remote resu
     processId: process.pid,
   });
   assert.equal(calls[0].body.jobSpec.resourceRequest.vramRequiredMb, 12000);
+});
+
+test("managed ComfyUI output host follows the Housekeeper execution host", async () => {
+  const calls = [];
+  const url = await resolveManagedComfyUiProviderUrl({
+    managerUrl: "http://mriczo:18886",
+    providerUrl: "http://mriczo:8188",
+    executionHostId: "MacStudio",
+    fetchImpl: async (requestUrl) => {
+      calls.push(requestUrl);
+      return response({
+        hostId: "mriczo",
+        federation: {
+          peers: [
+            { hostId: "macstudio", url: "http://[2001:db8::1]:18886|http://172.25.0.1:18887" },
+          ],
+        },
+      });
+    },
+  });
+
+  assert.equal(url, "http://[2001:db8::1]:8188");
+  assert.deepEqual(calls, ["http://mriczo:18886/snapshot"]);
 });
 
 test("managed GPU submit retries transport failures and readiness responses with the same handle", async () => {
