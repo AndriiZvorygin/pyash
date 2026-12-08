@@ -322,7 +322,6 @@ The available managed job features depend on each host's runtime registry:
 | `strata` | Strata chat/model work on a configured Strata host | Check `/runtime` and `/runtime/strata/models`. |
 | `llama.cpp` | OpenAI-compatible chat requests to a configured llama-server | Check `/runtime` and `/runtime/llama.cpp/models`. |
 | `qwen4_fast` | Qwen4 Fast OpenAI-compatible chat with Housekeeper-managed GPU admission and container lifecycle | Check `/runtime/qwen4_fast` and `/runtime/qwen4_fast/models`. |
-| `qwen4_fast` | Qwen4 Fast OpenAI-compatible chat with Housekeeper-managed GPU admission and container lifecycle | Check `/runtime/qwen4_fast` and `/runtime/qwen4_fast/models`. |
 | `vliw` | Canonical `pyac-pack-execute` jobs through the Rust/WGPU service | `/runtime/vliw` must report `runtimeMode: rust-vliw-http` and protocol v1. |
 | Kubernetes-managed Ollama | Ollama jobs through the opt-in Kubernetes runtime profile | `/snapshot` reports `capabilities.kubernetesRuntimeControl`; `/runtime` shows `runtimeMode`. |
 
@@ -378,27 +377,22 @@ serializes inference on its GPU, and may stop it after the idle grace or when
 another admitted job needs the device. Set
 `GPU_HOUSEKEEPER_QWEN4_FAST_CONTEXT_LENGTH` and
 `GPU_HOUSEKEEPER_QWEN4_FAST_VRAM_REQUIRED_MB` to the actual serving profile;
-the ready wait is capped at 60 seconds. `/runtime/qwen4_fast/models` lists the
-model IDs. Submit chat jobs as `runtimeName: qwen4_fast` with
-`jobSpec.kind: qwen4-fast-chat`; pin the request to the host that has the
-runtime registered. For the 3090 1M-token profile, the server must be launched
-with `--max-seq 1048576 --kv int4` and a 22,500 MiB Housekeeper VRAM floor.
+the ready wait is capped at 60 seconds. Set
+`GPU_HOUSEKEEPER_QWEN4_FAST_KEEP_WARM=true` to retain it as the resident
+default after requests; Housekeeper can still reclaim it when a managed job
+needs the 3090. `/runtime/qwen4_fast/models` lists the model IDs. Submit chat
+jobs as `runtimeName: qwen4_fast` with `jobSpec.kind: qwen4-fast-chat`; pin the
+request to the host that has the runtime registered. For the 3090 1M-token
+profile, the server must be launched with `--max-seq 1048576 --kv int4` and a
+22,500 MiB Housekeeper VRAM floor.
 
-### qwen4_fast server
-
-Register this runtime with `GPU_HOUSEKEEPER_QWEN4_FAST_RUNTIME_URL` and
-`GPU_HOUSEKEEPER_QWEN4_FAST_CONTAINER`. The named container must expose the
-Qwen4 Fast `/health`, `/v1/models`, and `/v1/chat/completions` endpoints on a
-network shared with Housekeeper. Housekeeper manages its container lifecycle,
-serializes inference on its GPU, and may stop it after the idle grace or when
-another admitted job needs the device. Set
-`GPU_HOUSEKEEPER_QWEN4_FAST_CONTEXT_LENGTH` and
-`GPU_HOUSEKEEPER_QWEN4_FAST_VRAM_REQUIRED_MB` to the actual serving profile;
-the ready wait is capped at 60 seconds. `/runtime/qwen4_fast/models` lists the
-model IDs. Submit chat jobs as `runtimeName: qwen4_fast` with
-`jobSpec.kind: qwen4-fast-chat`; pin the request to the host that has the
-runtime registered. For the 3090 1M-token profile, the server must be launched
-with `--max-seq 1048576 --kv int4` and a 22,500 MiB Housekeeper VRAM floor.
+For direct OpenAI-compatible clients on the same host, use base URL
+`http://127.0.0.1:8082/v1` and model ID `qwen4-fast-1m-iq3_xxs`. This API port
+is loopback-only and does not require an API key. The configured default is
+8,192 output tokens with reasoning off; clients can override these request
+options. A remote client can use an SSH local forward. Direct API requests do
+not count as Housekeeper jobs, so Housekeeper cannot see an active direct
+request when deciding whether the GPU can be reclaimed.
 
 Model choice and host choice are separate. A Pyash request names its runtime
 and model; federation chooses an eligible host for that request. It does not

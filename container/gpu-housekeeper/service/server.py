@@ -7910,7 +7910,10 @@ def load_runtime_registry() -> Dict[str, Dict[str, Any]]:
     qwen["dischargeKind"] = "qwen4_fast" if qwen["containerName"] else ""
     qwen["gpuExpected"] = True
     qwen["concurrencySafe"] = False
-    qwen["keepWarm"] = parse_bool_value(qwen.get("keepWarm", False), False)
+    qwen["keepWarm"] = parse_bool_value(
+      os.environ.get("GPU_HOUSEKEEPER_QWEN4_FAST_KEEP_WARM", qwen.get("keepWarm", False)),
+      False
+    )
     if qwen["containerName"]:
       for action_key, action in (("beginAction", "start"), ("stopAction", "stop"), ("restartAction", "restart")):
         if not isinstance(qwen.get(action_key), list) or not qwen[action_key]:

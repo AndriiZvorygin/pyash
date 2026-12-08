@@ -3553,6 +3553,7 @@ class HousekeeperQwen4FastTests(unittest.TestCase):
       "GPU_HOUSEKEEPER_QWEN4_FAST_CONTAINER": "qwen4-fast",
       "GPU_HOUSEKEEPER_QWEN4_FAST_CONTEXT_LENGTH": "1048576",
       "GPU_HOUSEKEEPER_QWEN4_FAST_VRAM_REQUIRED_MB": "22500",
+      "GPU_HOUSEKEEPER_QWEN4_FAST_KEEP_WARM": "true",
       "GPU_HOUSEKEEPER_QWEN4_FAST_READY_TIMEOUT_SEC": "600"
     }, clear=False):
       entry = server.load_runtime_registry()["qwen4_fast"]
@@ -3563,6 +3564,7 @@ class HousekeeperQwen4FastTests(unittest.TestCase):
     self.assertEqual(entry["defaultContextLength"], 1048576)
     self.assertEqual(entry["minimumVramRequiredMb"], 22500)
     self.assertEqual(entry["runtimeReadyTimeoutSec"], 60)
+    self.assertTrue(entry["keepWarm"])
     self.assertEqual(entry["dischargeKind"], "qwen4_fast")
 
   def test_status_and_catalog_read_qwen4_fast_openai_metadata(self):
