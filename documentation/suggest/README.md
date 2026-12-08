@@ -69,7 +69,8 @@ substance is carried into the governing document, and the entry in
 | [`sparse-reward-subsystem-probing.md`](sparse-reward-subsystem-probing.md) | Whether our models carry a sparse reward subsystem we could read for confidence, and whether our own model changes would damage it | proposal awaiting review |
 | [`sleep-framework-continual-learning.md`](sleep-framework-continual-learning.md) | Whether the sleep paradigm's consolidation and self-improvement split applies to our evolutionary loop, how our knowledge core answers the same problem differently, and the author's own Recurrent Multi-Agent Dream Architecture as the concrete LoRA/DPO form | proposal awaiting review |
 | [`memo-memory-as-a-model.md`](memo-memory-as-a-model.md) | Whether a trained memory model instead of RAG changes anything for us, whether its results argue for or against external auditable memory, and what the multi-turn interrogation protocol could give the knowledge core | proposal awaiting review |
+| [`iq4-in-place-recursive-training.md`](iq4-in-place-recursive-training.md) | Train the existing IQ4 checkpoint by updating packed weights directly and measure whether verified Pyac tasks improve over successive rounds | proposal awaiting review |
 
-All of them are also posted in the commons room under `world/commons/notes/` for
-live agents to read. See `skills/pyash-world-rooms/SKILL.md` for how that
+Proposals shared with live agents are posted in the commons room under
+`world/commons/notes/`. See `skills/pyash-world-rooms/SKILL.md` for how that
 posting works.
