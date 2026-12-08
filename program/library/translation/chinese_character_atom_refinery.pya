@@ -3,6 +3,7 @@ su text "format" ob text "chinese-character-atom-refinery-v1" ya
 su text "frequency-source" ob text "SUBTLEX-CH primary; Jun Da separate supplemental rank" ya
 su text "translation-sources" ob text "CC-CEDICT, Unicode Unihan, local Shuowen, Analects contexts as attestations" ya
 su text "model" ob text "qwen3.5:9b" ya
+su text "phonetic-provider" ob text "espeak-ng" ya
 su text "refinery-pass" ob text "first-pass" ya
 su text "prompt-revision" ob text "primary-reading-wordnet-sense-cow-frequency-allocated-atom-link-v5" ya
 su text "generation-limit" ob num 64 ya

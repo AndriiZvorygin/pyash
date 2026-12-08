@@ -21,14 +21,13 @@ import {
   buildChineseCharacterAtomProposals,
   buildChineseCharacterAtomWorklist,
   buildChineseCharacterAtomReviewPrompt,
-  buildChineseCharacterPhoneticEvidencePrompt,
+  chineseCharacterAtomPhoneticInputs,
   buildChineseCharacterTranslationPrompt,
   CHINESE_CHARACTER_ATOM_MATCH_RESPONSE_FORMAT,
   CHINESE_CHARACTER_ATOM_FIRST_PASS_REFINERY_NAME,
   CHINESE_CHARACTER_ATOM_REFINERY_CONFIG_URL,
   CHINESE_CHARACTER_ATOM_REFINERY_NAME,
   CHINESE_CHARACTER_ATOM_SOURCE_PATHS,
-  CHINESE_CHARACTER_PHONETIC_RESPONSE_FORMAT,
   CHINESE_CHARACTER_TRANSLATION_RESPONSE_FORMAT,
   DEFAULT_CHINESE_CHARACTER_ATOM_ARTIFACT_ROOT,
   hasCowDirectAtomCandidate,
@@ -37,13 +36,16 @@ import {
   loadChineseCharacterAtomRefineryInputs,
   parseChineseCharacterAtomCheckpointPya,
   parseChineseCharacterAtomReviewResponse,
-  parseChineseCharacterPhoneticResponse,
   parseChineseCharacterTranslationResponse,
   reconcileChineseCharacterAtomLinkConflicts,
   renderChineseCharacterAtomCheckpointPya,
   renderChineseCharacterAtomLinksPya,
   renderChineseCharacterAtomRefineryPya
 } from "../program/library/translation/chinese_character_atom_refinery.mjs";
+import {
+  runEspeakPhoneticTasks,
+  transcribeAtomPhoneticEvidence
+} from "../program/library/translation/espeak_phonetic_evidence.mjs";
 import { removeEnglishGrammarChineseCharacterLinks } from "../program/library/translation/english_grammar.mjs";
 import { createDefaultQueuedMindTranslationVocabularySubmitter } from "../program/library/translation/translation_vocabulary_queue.mjs";
 import { awaitTranslationGpuDuty } from "../program/library/translation/translation_to_vliw_job.mjs";
@@ -84,6 +86,7 @@ function readConfig(source) {
   }
   return {
     model: String(values.get("model") ?? "").trim(),
+    phoneticProvider: String(values.get("phonetic-provider") ?? "espeak-ng").trim().toLowerCase(),
     refineryPass: String(values.get("refinery-pass") ?? "full").trim(),
     promptRevision: String(values.get("prompt-revision") ?? "").trim(),
     generationLimit: Math.max(1, Math.trunc(Number(values.get("generation-limit") ?? 128))),
@@ -106,7 +109,7 @@ function modelName(row) {
 }
 
 function taskKey(recordId, kind, concept = "") {
-  if (kind === "phonetic" && concept) return `phonetic:${sha256(normalizeEnglish(concept)).slice(0, 16)}`;
+  if (kind === "phonetic" && concept) return `phonetic:espeak-ng:${recordId}:${sha256(normalizeEnglish(concept)).slice(0, 16)}`;
   return `${recordId}:${kind}${concept ? `:${sha256(normalizeEnglish(concept)).slice(0, 10)}` : ""}`;
 }
 
@@ -169,7 +172,7 @@ function promptTask(record, kind, concept = "") {
     recordId: record.id,
     kind,
     concept,
-    prompt: buildChineseCharacterPhoneticEvidencePrompt(concept, record)
+    translations: chineseCharacterAtomPhoneticInputs(concept, record)
   };
 }
 
@@ -244,11 +247,11 @@ function specificityReassignmentIds(records, tasks) {
   }).map((record) => record.id));
 }
 
-function phoneticsByConcept(tasks) {
+function phoneticsByRecordConcept(tasks) {
   const result = new Map();
   for (const task of tasks.values()) {
     if (task.kind !== "phonetic" || task.status !== "completed" || !task.result) continue;
-    const key = normalizeEnglish(task.concept);
+    const key = `${task.recordId}\u0000${normalizeEnglish(task.concept)}`;
     const existing = result.get(key) ?? [];
     result.set(key, [...existing, ...task.result.entries]);
   }
@@ -264,6 +267,7 @@ function attachCheckpointResults(proposals, tasks) {
       ...(proposal.phoneticEvidenceRequests ?? []).map((row) => normalizeEnglish(row.concept))
     ]);
     const phonetic = [...tasks.values()].filter((task) => task.kind === "phonetic"
+      && task.recordId === proposal.id
       && task.status === "completed" && concepts.has(normalizeEnglish(task.concept)));
     return {
       ...proposal,
@@ -490,7 +494,7 @@ function responseFor(task, response) {
   try {
     if (task.kind === "match") return parseChineseCharacterAtomReviewResponse(response, task.record);
     if (task.kind === "translation") return parseChineseCharacterTranslationResponse(response, task.record);
-    return parseChineseCharacterPhoneticResponse(response, task.record);
+    throw new Error(`unsupported Housekeeper task kind: ${task.kind}`);
   } catch (error) {
     const responseError = String(error?.message ?? error).slice(0, 500);
     const rawResponse = String(response ?? "").slice(0, 2000);
@@ -500,8 +504,20 @@ function responseFor(task, response) {
     if (task.kind === "translation") {
       return { verdict: "uncertain", translations: [], responseError, rawResponse };
     }
-    return { entries: [], responseError, rawResponse };
+    throw error;
   }
+}
+
+async function dispatchEspeakPhoneticTasks(tasks, context, transcribe = transcribeAtomPhoneticEvidence) {
+  const pending = tasks.filter((task) => !context.checkpoint.tasks.get(task.key)?.result);
+  process.stderr.write(`[chinese-character-atom] ${pending.length} local eSpeak-NG phonetic tasks pending\n`);
+  await runEspeakPhoneticTasks(tasks, {
+    checkpointTasks: context.checkpoint.tasks,
+    parallelism: context.config.parallelism,
+    transcribe,
+    persist: () => persistCheckpoint(context),
+    onProgress: ({ completed, total }) => process.stderr.write(`[chinese-character-atom] completed ${completed}/${total} local eSpeak-NG tasks\n`)
+  });
 }
 
 function outputHandle(sentence) {
@@ -557,9 +573,7 @@ async function dispatchTasks(tasks, context) {
       if (existing?.status === "queued") return { task, handleId, submitted: false };
       const responseFormat = task.kind === "match"
         ? CHINESE_CHARACTER_ATOM_MATCH_RESPONSE_FORMAT
-        : task.kind === "translation"
-          ? CHINESE_CHARACTER_TRANSLATION_RESPONSE_FORMAT
-          : CHINESE_CHARACTER_PHONETIC_RESPONSE_FORMAT;
+        : CHINESE_CHARACTER_TRANSLATION_RESPONSE_FORMAT;
       const queued = await context.housekeeper.submit({ handleId, prompt: task.prompt, responseFormat });
       if (String(queued?.status ?? queued?.ob?.text ?? "").trim().toLowerCase() !== "queued") {
         throw new Error(`Housekeeper did not queue ${task.key}: ${String(queued?.status ?? queued?.ob?.text ?? "unknown")}`);
@@ -683,7 +697,7 @@ async function runStage(sentence, context) {
       : await buildChineseCharacterAtomProposals(modelRecords, context.inputs, {
         generationLimit: context.config.generationLimit,
         translationsByCharacter: translationsByCharacter(context.checkpoint.tasks),
-        phoneticsByConcept: phoneticsByConcept(context.checkpoint.tasks),
+        phoneticsByRecordConcept: phoneticsByRecordConcept(context.checkpoint.tasks),
         noFitCharacters: noFitCharacterIds(context.checkpoint.tasks),
         specificityReassignments: specificityReassignmentIds(records, context.checkpoint.tasks)
       });
@@ -715,7 +729,7 @@ async function runStage(sentence, context) {
     let proposals = await buildChineseCharacterAtomProposals(records, context.inputs, {
       generationLimit: context.config.generationLimit,
       translationsByCharacter: completedTranslations,
-      phoneticsByConcept: phoneticsByConcept(context.checkpoint.tasks),
+      phoneticsByRecordConcept: phoneticsByRecordConcept(context.checkpoint.tasks),
       noFitCharacters: noFitCharacterIds(context.checkpoint.tasks),
       specificityReassignments: specificityReassignmentIds(records, context.checkpoint.tasks)
     });
@@ -723,15 +737,15 @@ async function runStage(sentence, context) {
     proposals = await buildChineseCharacterAtomProposals(records, context.inputs, {
       generationLimit: context.config.generationLimit,
       translationsByCharacter: completedTranslations,
-      phoneticsByConcept: phoneticsByConcept(context.checkpoint.tasks),
+      phoneticsByRecordConcept: phoneticsByRecordConcept(context.checkpoint.tasks),
       noFitCharacters: noFitCharacterIds(context.checkpoint.tasks),
       specificityReassignments: specificityReassignmentIds(records, context.checkpoint.tasks)
     });
-    await dispatchTasks(phoneticTasksFor(proposals, context.checkpoint.tasks), context);
+    await dispatchEspeakPhoneticTasks(phoneticTasksFor(proposals, context.checkpoint.tasks), context);
     proposals = await buildChineseCharacterAtomProposals(records, context.inputs, {
       generationLimit: context.config.generationLimit,
       translationsByCharacter: completedTranslations,
-      phoneticsByConcept: phoneticsByConcept(context.checkpoint.tasks),
+      phoneticsByRecordConcept: phoneticsByRecordConcept(context.checkpoint.tasks),
       noFitCharacters: noFitCharacterIds(context.checkpoint.tasks),
       specificityReassignments: specificityReassignmentIds(records, context.checkpoint.tasks)
     });
@@ -834,6 +848,9 @@ export async function runChineseCharacterAtomRefinery() {
   const configSource = await fs.readFile(CHINESE_CHARACTER_ATOM_REFINERY_CONFIG_URL, "utf8");
   const config = readConfig(configSource);
   if (!config.model || !config.promptRevision) throw new Error("Chinese character atom refinery config must name a model and prompt revision");
+  if (config.phoneticProvider !== "espeak-ng") {
+    throw new Error(`unsupported Chinese character atom phonetic provider: ${config.phoneticProvider}`);
+  }
   if (!["first-pass", "full"].includes(config.refineryPass)) {
     throw new Error(`unsupported Chinese character atom refinery pass: ${config.refineryPass}`);
   }
@@ -856,6 +873,7 @@ export async function runChineseCharacterAtomRefinery() {
   const configHash = sha256(JSON.stringify({
     refineryPass: config.refineryPass,
     model: config.model,
+    phoneticProvider: config.phoneticProvider,
     promptRevision: config.promptRevision,
     maxOutputTokens: config.maxOutputTokens
   })).slice(0, 10);
