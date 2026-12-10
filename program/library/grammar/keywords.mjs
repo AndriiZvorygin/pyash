@@ -31,6 +31,10 @@ export const ROLE_KEYS = [
   "obj",
   "vyah",
   "via",
+  // "by" is the instrumental/agentive role marker (instrumental_case_, yu);
+  // it is intentionally not a compositional grid keyword (quantity.way uses
+  // "howmuch"), so it must stay a base role token for the parser to bound on.
+  "by",
   ...COMPOSITIONAL_KEYWORDS,
   ...COMPOSITIONAL_ALIAS_KEYS
 ];
