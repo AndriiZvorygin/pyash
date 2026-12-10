@@ -37,7 +37,7 @@ test("context-specific source cases have distinct HNUCs and registers", () => {
 
 test("newly assigned grid cells retain their allocated identities in virtual slots", () => {
   const allocatedCells = {
-    by: { case: "quantity_way_case_", hnuc: "0x619F", pya: "dwoh" },
+    howmuch: { case: "quantity_way_case_", hnuc: "0x619F", pya: "dwoh" },
     per: { case: "quantity_destination_case_", hnuc: "0x598F", pya: "bweh" },
     atleast: { case: "limit_source_case_", hnuc: "0x5117", pya: "kwuh" },
     exactly: { case: "limit_way_case_", hnuc: "0x5127", pya: "pwuh" },
