@@ -171,7 +171,7 @@ test("saddle CLI preserves a visible Unicode draft, switches Ollama models, and 
       return;
     }
     if (req.method === "GET" && req.url.startsWith("/job/pty-saddle-job-")) {
-      const remoteJobId = decodeURIComponent(req.url.slice("/job/".length));
+      const remoteJobId = decodeURIComponent(req.url.slice("/job/".length).split(/[/?]/u)[0]);
       const payload = jobs.get(remoteJobId) ?? {};
       if (payload.model === secondModel && !Number(payload.options?.num_ctx)) {
         res.end(JSON.stringify({

@@ -70,9 +70,9 @@ test("managed llama.cpp chat submits through Housekeeper with an explicit VRAM r
 
     assert.equal(result.code, 0, result.stderr);
     assert.equal(JSON.parse(result.stdout.trim()).choices[0].message.content, "queued llama.cpp");
-    assert.deepEqual(api.calls.map((call) => `${call.method} ${call.path}`), [
+    assert.deepEqual(api.calls.map((call) => `${call.method} ${call.path.split("?")[0]}`), [
       "POST /submit",
-      "GET /job/job-llamacpp-test"
+      "GET /job/job-llamacpp-test/wait"
     ]);
     const submission = JSON.parse(api.calls[0].body);
     assert.equal(submission.runtimeName, "llama.cpp");
