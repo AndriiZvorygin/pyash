@@ -54,6 +54,20 @@ class HousekeeperServerConfigTests(unittest.TestCase):
     self.assertIs(peer_request.call_args_list[0].args[2], payload)
     self.assertIs(peer_request.call_args_list[1].args[2], payload)
 
+  def test_forwarded_submit_retry_window_and_attempt_timeout_are_short_and_bounded(self):
+    with patch.dict(os.environ, {
+      "GPU_HOUSEKEEPER_FORWARD_SUBMIT_RETRY_SECONDS": "",
+      "GPU_HOUSEKEEPER_FORWARD_SUBMIT_TIMEOUT_MS": ""
+    }, clear=False):
+      self.assertEqual(server.peer_forward_submit_retry_seconds(), 3)
+      self.assertEqual(server.peer_forward_submit_timeout_ms(), 1500)
+    with patch.dict(os.environ, {
+      "GPU_HOUSEKEEPER_FORWARD_SUBMIT_RETRY_SECONDS": "90",
+      "GPU_HOUSEKEEPER_FORWARD_SUBMIT_TIMEOUT_MS": "9000"
+    }, clear=False):
+      self.assertEqual(server.peer_forward_submit_retry_seconds(), 30)
+      self.assertEqual(server.peer_forward_submit_timeout_ms(), 5000)
+
   def test_ipv4_and_ipv6_housekeeper_listeners_bind_same_port(self):
     ipv4 = server.create_housekeeper_server("0.0.0.0", 0)
     ipv6 = None
@@ -4113,6 +4127,7 @@ class HousekeeperFederationTests(unittest.TestCase):
     self.orig_configured_peers = server.configured_peers
     self.orig_local_route_state = server.local_route_state
     self.orig_peer_route_candidate = server.peer_route_candidate
+    self.orig_peer_route_candidate_quick = server.peer_route_candidate_quick
     self.orig_peer_request_json = server.peer_request_json
     self.orig_ollama_running_model_status = server.ollama_running_model_status
     self.orig_ollama_model_catalog = server.ollama_model_catalog
@@ -4127,12 +4142,30 @@ class HousekeeperFederationTests(unittest.TestCase):
     self.orig_peer_cooldown = os.environ.get("GPU_HOUSEKEEPER_PEER_COOLDOWN_SEC")
     server._JOBS.clear()
     server._PEER_HEALTH.clear()
+    server._PEER_ROUTE_CACHE.clear()
+    server._PEER_ROUTE_INFLIGHT.clear()
     server.Handler.host_id = "mriczo"
+    # Keep the federation fixtures synchronous and drive them through the same
+    # capacity responses that the production async candidate cache consumes.
+    def quick_candidate(host_id, urls, job):
+      endpoints = [server.normalize_text(item) for item in urls.split("|") if server.normalize_text(item)]
+      try:
+        return server.peer_route_candidate_with_fallback(host_id, urls, job)
+      except Exception as err:
+        return {
+          "hostId": host_id,
+          "url": endpoints[0] if endpoints else "",
+          "available": False,
+          "immediate": False,
+          "reason": server.normalize_text(err) or "peer route probe failed"
+        }
+    server.peer_route_candidate_quick = quick_candidate
 
   def tearDown(self):
     server.configured_peers = self.orig_configured_peers
     server.local_route_state = self.orig_local_route_state
     server.peer_route_candidate = self.orig_peer_route_candidate
+    server.peer_route_candidate_quick = self.orig_peer_route_candidate_quick
     server.peer_request_json = self.orig_peer_request_json
     server.ollama_running_model_status = self.orig_ollama_running_model_status
     server.ollama_model_catalog = self.orig_ollama_model_catalog
@@ -4886,17 +4919,28 @@ class HousekeeperFederationTests(unittest.TestCase):
     server._JOBS["measured-job"] = {
       "remoteJobId": "measured-job", "runtimeName": "ollama", "profileName": "qwen",
       "executionHostId": "mriczo", "deviceId": "gpu0", "status": "queued", "forwarded": False,
+      "submittedEpoch": time.time() - 1, "route": {"routeElapsedMs": 4.5},
       "jobSpec": {"kind": "ollama-chat", "payload": {"model": "qwen3.5:9b"}}
     }
     def fake_execute(_job, _registry, **callbacks):
       callbacks["on_capacity_ready"]()
-      return {"response": "ok", "eval_count": 40, "eval_duration": 2_000_000_000}
+      return {
+        "response": "ok",
+        "eval_count": 40,
+        "eval_duration": 2_000_000_000,
+        "usage": {
+          "prompt_tokens": 123,
+          "completion_tokens": 40,
+          "prompt_tokens_details": {"cached_tokens": 50}
+        }
+      }
 
     server.execute_job = fake_execute
     try:
       server.execute_registered_job("measured-job", {"ollama": {"concurrencySafe": False}})
       estimate = server.model_call_estimate("ollama", "qwen3.5:9b", "ollama-chat")
       completed = server._JOBS["measured-job"]["status"]
+      timings = server.job_status("measured-job")["timings"]
     finally:
       server.execute_job = original_execute_job
       server._JOBS.clear()
@@ -4908,6 +4952,10 @@ class HousekeeperFederationTests(unittest.TestCase):
     self.assertGreater(estimate["averageExecutionSeconds"], 0)
     self.assertEqual(estimate["throughputSampleCount"], 1)
     self.assertEqual(estimate["averageTokensPerSecond"], 20)
+    self.assertEqual(estimate["cachedPromptShare"], 50 / 123)
+    self.assertEqual(timings["routeMs"], 4.5)
+    self.assertGreaterEqual(timings["queueWaitMs"], 500)
+    self.assertGreater(timings["runtimeMs"], 0)
 
   def test_soft_queue_cap_is_observational_and_queue_metrics_are_event_sampled(self):
     original_over = server._LAST_QUEUE_OVER_SOFT_CAP
@@ -5713,6 +5761,316 @@ class HousekeeperVliwRuntimeMaintenanceTests(unittest.TestCase):
     self.assertEqual(outcomes[0]["state"], "discharged")
     action.assert_called_once_with(registry, "vliw", "stopAction")
     self.assertFalse(gate.exclusive)
+
+class HousekeeperLatencyAndAffinityTests(unittest.TestCase):
+  def setUp(self):
+    self.original_pya_dir = os.environ.get("GPU_HOUSEKEEPER_PYA_DIR")
+    self.temp_dir = tempfile.TemporaryDirectory(prefix="gpu-housekeeper-affinity-")
+    os.environ["GPU_HOUSEKEEPER_PYA_DIR"] = self.temp_dir.name
+    server._JOBS.clear()
+    server._JOB_CANCEL_EVENTS.clear()
+    server._JOB_STATUS_EVENTS.clear()
+    server._SESSION_AFFINITY.clear()
+    server._PEER_ROUTE_CACHE.clear()
+    server._PEER_ROUTE_INFLIGHT.clear()
+    server._PEER_ROUTE_STATS.update({"cacheHits": 0, "probeDeferrals": 0, "completedProbes": 0})
+    server._LATENCY_OBSERVATIONS.clear()
+    with server._STRATA_CACHE_METRICS_LOCK:
+      server._STRATA_CACHE_METRICS.update({
+        "available": False,
+        "observedAt": "",
+        "conversationCache": None,
+        "error": "not sampled"
+      })
+
+  def tearDown(self):
+    server._JOBS.clear()
+    server._JOB_CANCEL_EVENTS.clear()
+    server._JOB_STATUS_EVENTS.clear()
+    server._SESSION_AFFINITY.clear()
+    server._PEER_ROUTE_CACHE.clear()
+    server._PEER_ROUTE_INFLIGHT.clear()
+    server._PEER_ROUTE_STATS.update({"cacheHits": 0, "probeDeferrals": 0, "completedProbes": 0})
+    server._LATENCY_OBSERVATIONS.clear()
+    with server._STRATA_CACHE_METRICS_LOCK:
+      server._STRATA_CACHE_METRICS.update({
+        "available": False,
+        "observedAt": "",
+        "conversationCache": None,
+        "error": "not sampled"
+      })
+    if self.original_pya_dir is None:
+      os.environ.pop("GPU_HOUSEKEEPER_PYA_DIR", None)
+    else:
+      os.environ["GPU_HOUSEKEEPER_PYA_DIR"] = self.original_pya_dir
+    self.temp_dir.cleanup()
+
+  def test_session_affinity_is_private_deterministic_and_model_scoped(self):
+    payload = {
+      "runtimeName": "strata",
+      "profileName": "qwen4-iq4",
+      "sessionAffinityKey": "coding-session-7"
+    }
+    affinity = server.session_affinity_id(payload)
+    self.assertEqual(len(affinity), 64)
+    self.assertEqual(affinity, server.session_affinity_id(payload))
+    self.assertNotIn("coding-session-7", affinity)
+    self.assertNotEqual(
+      affinity,
+      server.session_affinity_id({**payload, "profileName": "different-model"})
+    )
+    with self.assertRaisesRegex(ValueError, "at most 2048"):
+      server.session_affinity_id({**payload, "sessionAffinityKey": "x" * 2049})
+
+  def test_session_affinity_remembers_host_and_expires_old_entries(self):
+    server.remember_session_affinity("a" * 64, "SWAC")
+    self.assertEqual(server.session_affinity_owner("a" * 64), "swac")
+    with server._LOCK:
+      server._SESSION_AFFINITY["b" * 64] = {
+        "hostId": "mriczo",
+        "lastUsed": time.monotonic() - server._SESSION_AFFINITY_TTL_SEC - 1
+      }
+    self.assertEqual(server.session_affinity_owner("b" * 64), "")
+
+  def test_session_affinity_state_survives_housekeeper_restart(self):
+    affinity = server.session_affinity_id({
+      "runtimeName": "strata",
+      "profileName": "qwen4-iq4",
+      "sessionAffinityKey": "coding-session-7"
+    })
+    server.remember_session_affinity(affinity, "SWAC")
+    state_path = server.persist_session_affinity_state()
+    server._SESSION_AFFINITY.clear()
+
+    restored = server.restore_session_affinity_state()
+
+    self.assertEqual(restored, 1)
+    self.assertEqual(server.session_affinity_owner(affinity), "swac")
+    self.assertEqual(state_path.name, "session-affinity.pya")
+    state_text = state_path.read_text(encoding="utf-8")
+    self.assertIn("gpu housekeeper session affinity state", state_text)
+    self.assertNotIn("coding-session-7", state_text)
+
+  def test_session_affinity_keeps_a_queued_owner_instead_of_losing_its_cache(self):
+    affinity = "d" * 64
+    server.remember_session_affinity(affinity, "swac")
+    job = {
+      "runtimeName": "strata",
+      "profileName": "qwen4-iq4",
+      "sessionAffinityId": affinity,
+      "jobSpec": {"kind": "strata-chat", "payload": {"model": "qwen4-iq4"}}
+    }
+    local = {
+      "hostId": "mriczo", "deviceId": "gpu0", "available": True,
+      "immediate": True, "warm": True, "estimatedCallSeconds": 10,
+      "estimatedLoadSeconds": 0
+    }
+    owner = {
+      "hostId": "swac", "url": "http://swac:18886", "deviceId": "gpu0",
+      "available": True, "immediate": False, "warm": True, "queueDepth": 2,
+      "estimatedCallSeconds": 100
+    }
+    with patch.object(server, "configured_peers", return_value={"swac": "http://swac:18886"}), \
+         patch.object(server, "local_route_state", return_value=local), \
+         patch.object(server, "peer_route_candidate_quick", return_value=owner):
+      route = server.select_route({}, job, {"strata": {}}, "mriczo")
+
+    self.assertEqual(route["selected"]["hostId"], "swac")
+    self.assertEqual(route["selectionPolicy"], "session-affinity")
+
+  def test_session_affinity_waits_for_owner_probe_instead_of_using_another_host(self):
+    affinity = "f" * 64
+    server.remember_session_affinity(affinity, "swac")
+    job = {
+      "runtimeName": "strata",
+      "profileName": "qwen4-iq4",
+      "sessionAffinityId": affinity,
+      "jobSpec": {"kind": "strata-chat", "payload": {"model": "qwen4-iq4"}}
+    }
+    local = {"hostId": "mriczo", "available": True, "immediate": True, "warm": True}
+    with patch.object(server, "configured_peers", return_value={"swac": "http://swac:18886"}), \
+         patch.object(server, "local_route_state", return_value=local), \
+         patch.object(server, "peer_route_candidate_quick", return_value=None):
+      route = server.select_route({}, job, {"strata": {}}, "mriczo")
+
+    self.assertIsNone(route["selected"])
+    self.assertTrue(route["retryable"])
+    self.assertEqual(route["selectionPolicy"], "session-affinity-probe")
+
+  def test_session_affinity_prefers_the_owner_when_it_is_immediate(self):
+    affinity = "e" * 64
+    server.remember_session_affinity(affinity, "swac")
+    job = {
+      "runtimeName": "strata",
+      "profileName": "qwen4-iq4",
+      "sessionAffinityId": affinity,
+      "jobSpec": {"kind": "strata-chat", "payload": {"model": "qwen4-iq4"}}
+    }
+    local = {"hostId": "mriczo", "available": True, "immediate": True, "warm": True}
+    owner = {
+      "hostId": "swac", "url": "http://swac:18886", "available": True,
+      "immediate": True, "warm": True
+    }
+    with patch.object(server, "configured_peers", return_value={"swac": "http://swac:18886"}), \
+         patch.object(server, "local_route_state", return_value=local), \
+         patch.object(server, "peer_route_candidate_quick", return_value=owner):
+      route = server.select_route({}, job, {"strata": {}}, "mriczo")
+
+    self.assertEqual(route["selected"]["hostId"], "swac")
+    self.assertEqual(route["selectionPolicy"], "session-affinity")
+
+  def test_peer_route_candidate_uses_fresh_cache_without_blocking_probe(self):
+    job = {
+      "runtimeName": "strata",
+      "profileName": "qwen4-iq4",
+      "jobSpec": {"kind": "strata-chat", "payload": {"model": "qwen4-iq4"}}
+    }
+    key = ("swac", ("http://swac:18886",), server.peer_route_cache_signature(job))
+    candidate = {"hostId": "swac", "url": "http://swac:18886", "available": True, "immediate": True}
+    server._PEER_ROUTE_CACHE[key] = {"observedAt": time.monotonic(), "candidate": candidate}
+    result = server.peer_route_candidate_quick("swac", "http://swac:18886", job)
+    self.assertEqual(result, candidate)
+    self.assertEqual(server._PEER_ROUTE_STATS["cacheHits"], 1)
+
+  def test_cold_peer_probe_is_deferred_after_a_bounded_wait(self):
+    job = {
+      "runtimeName": "strata",
+      "profileName": "qwen4-iq4",
+      "jobSpec": {"kind": "strata-chat", "payload": {"model": "qwen4-iq4"}}
+    }
+    started = threading.Event()
+    release = threading.Event()
+    candidate = {"hostId": "swac", "url": "http://swac:18886", "available": True, "immediate": True}
+
+    def slow_probe(*_args):
+      started.set()
+      release.wait(timeout=1)
+      return candidate
+
+    started_at = time.monotonic()
+    with patch.object(server, "peer_route_candidate_with_fallback", side_effect=slow_probe):
+      result = server.peer_route_candidate_quick(
+        "swac", "http://swac:18886", job, wait_seconds=0.01
+      )
+      elapsed = time.monotonic() - started_at
+      self.assertIsNone(result)
+      self.assertTrue(started.wait(timeout=0.2))
+      key = ("swac", ("http://swac:18886",), server.peer_route_cache_signature(job))
+      future = server._PEER_ROUTE_INFLIGHT[key]
+      release.set()
+      future.result(timeout=1)
+
+    self.assertLess(elapsed, 0.075)
+    self.assertEqual(server._PEER_ROUTE_STATS["probeDeferrals"], 1)
+    self.assertEqual(server.peer_route_candidate_quick("swac", "http://swac:18886", job), candidate)
+
+  def test_latency_snapshot_reports_percentiles_and_session_affinity_counts(self):
+    server.record_housekeeper_latency("route", 10)
+    server.record_housekeeper_latency("route", 30)
+    server.remember_session_affinity("c" * 64, "swac")
+    metrics = server.routing_metrics()
+    self.assertEqual(metrics["latency"]["route"]["sampleCount"], 2)
+    self.assertEqual(metrics["latency"]["route"]["p50Ms"], 10)
+    self.assertEqual(metrics["latency"]["route"]["p95Ms"], 30)
+    self.assertEqual(metrics["sessionAffinity"]["activeEntries"], 1)
+
+  def test_chat_usage_metrics_expose_cached_prompt_share(self):
+    usage = server.chat_generation_metrics({
+      "usage": {
+        "prompt_tokens": 100,
+        "completion_tokens": 15,
+        "prompt_tokens_details": {"cached_tokens": 75}
+      }
+    })
+    self.assertEqual(usage, {
+      "prompt_tokens": 100,
+      "cached_prompt_tokens": 75,
+      "output_tokens": 15
+    })
+    estimate = server.model_call_estimates([{
+      "runtime name": "strata",
+      "model name": "qwen4-iq4",
+      "job kind": "strata-chat",
+      "execution seconds": 2,
+      "outcome": "success",
+      "prompt tokens": usage["prompt_tokens"],
+      "cached prompt tokens": usage["cached_prompt_tokens"],
+      "observed timestamp": "2026-12-10T00:00:00Z"
+    }])[0]
+    self.assertEqual(estimate["cachedPromptShare"], 0.75)
+
+  def test_strata_conversation_cache_metrics_are_sampled_outside_snapshot_requests(self):
+    conversation_cache = {"parked": 3, "restored": 8, "evicted": 1, "prompt_tokens_reused": 22000}
+    with patch.object(server, "parse_runtime_status", return_value={"status": "running", "loaded": True}), \
+         patch.object(server, "request_strata_json", return_value={"conversation_cache": conversation_cache}) as request_metrics:
+      result = server.sample_strata_cache_metrics_once({"strata": {"runtimeName": "strata"}})
+
+    self.assertTrue(result["available"])
+    self.assertEqual(result["conversationCache"], conversation_cache)
+    request_metrics.assert_called_once_with("/metrics", timeout_sec=3)
+    self.assertEqual(server.strata_cache_metrics_snapshot(), result)
+
+  def test_job_wait_endpoint_returns_when_status_event_signals_completion(self):
+    remote_job_id = "job-long-poll"
+    server._JOBS[remote_job_id] = {
+      "remoteJobId": remote_job_id,
+      "runtimeName": "test-runtime",
+      "profileName": "test-profile",
+      "jobSpec": {"kind": "test-job"},
+      "status": "queued",
+      "submittedAt": "now",
+      "submittedEpoch": time.time(),
+      "executionHostId": "mriczo"
+    }
+    server._JOB_STATUS_EVENTS[remote_job_id] = threading.Event()
+    listener = server.create_housekeeper_server("127.0.0.1", 0)
+    thread = threading.Thread(target=listener.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{listener.server_address[1]}"
+
+    def finish_job():
+      time.sleep(0.05)
+      with server._LOCK:
+        server._JOBS[remote_job_id]["status"] = "success"
+        server._JOBS[remote_job_id]["result"] = {"ok": True}
+        server.persist_durable_job(server._JOBS[remote_job_id])
+
+    finisher = threading.Thread(target=finish_job, daemon=True)
+    finisher.start()
+    try:
+      with urlopen(f"{base_url}/job/{remote_job_id}/wait?timeoutMs=1000", timeout=2) as response:
+        status = json.loads(response.read().decode("utf-8"))
+      self.assertEqual(status["status"], "success")
+      self.assertEqual(status["result"], {"ok": True})
+      self.assertNotIn(remote_job_id, server._JOB_STATUS_EVENTS)
+    finally:
+      listener.shutdown()
+      listener.server_close()
+      thread.join(timeout=2)
+      finisher.join(timeout=2)
+
+  def test_retryable_no_route_submit_is_returned_as_http_503(self):
+    listener = server.create_housekeeper_server("127.0.0.1", 0)
+    thread = threading.Thread(target=listener.serve_forever, daemon=True)
+    thread.start()
+    request = Request(
+      f"http://127.0.0.1:{listener.server_address[1]}/submit",
+      data=b'{}',
+      headers={"Content-Type": "application/json"},
+      method="POST"
+    )
+    try:
+      with patch.object(server, "submit_job", return_value={"accepted": False, "retryable": True, "error": "peer warming"}):
+        with self.assertRaises(HTTPError) as error:
+          urlopen(request, timeout=2)
+      self.assertEqual(error.exception.code, 503)
+      self.assertEqual(error.exception.headers.get("Retry-After"), "1")
+      self.assertTrue(json.loads(error.exception.read())["retryable"])
+    finally:
+      listener.shutdown()
+      listener.server_close()
+      thread.join(timeout=2)
+
 
 if __name__ == "__main__":
   unittest.main()

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { remember } from "../../remember/index.mjs";
 import { sentenceToPyash } from "../../beautiful.mjs";
 import { buildErrorSentence, throwErrorSentence, surfaceErrorSentence } from "../../error.mjs";
@@ -18,6 +19,15 @@ import { isInternalMindRunnerCommand } from "../command/execute.mjs";
 
 const ZAI_TOOL_RESULT_CONTEXT_BUDGET = 96 * 1024;
 const ZAI_TOOL_RESULT_MESSAGE_LIMIT = 12 * 1024;
+
+function sessionAffinityKeyFromSentence(sentence, mindName) {
+  const fromtext = sentence?.fromtext && typeof sentence.fromtext === "object" ? sentence.fromtext : {};
+  const sessionIdentity = String(fromtext.filename ?? fromtext.name ?? fromtext.text ?? "").trim();
+  if (!sessionIdentity) return "";
+  return createHash("sha256")
+    .update(`${String(mindName ?? "").trim()}\0${sessionIdentity}`)
+    .digest("hex");
+}
 
 function buildPromptText(messages) {
   if (!Array.isArray(messages)) return "";
@@ -484,6 +494,7 @@ export async function runToolChat({
   callBackend = callMindBackend,
   callStream = callStreamingToolTurn
 } = {}) {
+  const sessionAffinityKey = sessionAffinityKeyFromSentence(sentence, mindName);
   const applySampling = (payload) => {
     if (!payload || typeof payload !== "object") return;
     const tuning = modelTuning && typeof modelTuning === "object" ? modelTuning : {};
@@ -569,7 +580,14 @@ export async function runToolChat({
   };
 
   const buildRequestPayload = (requestTools = tools) => {
-    const requestPayload = { mode: "chat", model, messages, tools: requestTools, stream: stream === true };
+    const requestPayload = {
+      mode: "chat",
+      model,
+      messages,
+      tools: requestTools,
+      stream: stream === true,
+      ...(sessionAffinityKey ? { sessionAffinityKey } : {})
+    };
     requestPayload.prompt = buildPromptText(messages);
     const selectedToolMapName = String(toolMapName ?? "").trim();
     if (selectedToolMapName) requestPayload.toolMapName = selectedToolMapName;

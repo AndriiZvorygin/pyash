@@ -94,9 +94,13 @@ Housekeeper opens its HTTP listener before restoring durable jobs. While the
 queue is restoring, `/health` returns `503` with `ready: false`, and `/submit`
 returns a retryable `503` with `Retry-After: 2`. Clients retry the same
 `handleId`, so startup does not create duplicate jobs. Docker's healthcheck
-tracks readiness separately from the container process state. Housekeeper-to-
-Housekeeper submissions retry for five minutes by default; set
-`GPU_HOUSEKEEPER_SUBMIT_RETRY_SECONDS` in `service/.env` to change that window.
+tracks readiness separately from the container process state. Forwarded JSON
+and PyAC submissions retry a peer for three seconds by default, then return a
+retryable response to the entry client. The managed Pyash client retries the
+same `handleId`, avoiding a long blocked request while the peer starts. Tune
+the peer retry with `GPU_HOUSEKEEPER_FORWARD_SUBMIT_RETRY_SECONDS` and its
+per-attempt timeout with `GPU_HOUSEKEEPER_FORWARD_SUBMIT_TIMEOUT_MS` in
+`service/.env`.
 
 Only queued and running jobs are restored into Housekeeper's active state.
 Active records live under `state/jobs/active/`; completed and failed records
@@ -277,6 +281,58 @@ eligible hosts. See
 `routing.pya` calibration. Peer health uses a circuit breaker; its failure
 count and cooldown are configurable with `GPU_HOUSEKEEPER_PEER_FAILURE_LIMIT`
 and `GPU_HOUSEKEEPER_PEER_COOLDOWN_SEC`.
+
+### Request latency and conversation-cache affinity
+
+The entry Housekeeper refreshes peer capacity probes in the background. It
+uses a recent result immediately, serves a result up to five seconds old while
+refreshing it, and bounds a new probe's wait to 75 ms. If no route is currently
+known, `/submit` responds with retryable HTTP `503` and `Retry-After: 1`;
+managed Pyash clients retry with the same `handleId`, so a lost response does
+not create a duplicate job. The peer timeout applies to the background probe
+and no longer determines the normal submission delay.
+
+`/submit` accepts an optional `sessionAffinityKey`. Housekeeper hashes it with
+the runtime and profile, keeps the host assignment in a bounded 24-hour LRU,
+and forwards only the hash to the selected host. Later turns stay on the host
+that owns the conversation's model-side KV prefix, including when that host
+must queue the request. If the owner is temporarily unavailable, Housekeeper
+can route to another eligible host. A request without an affinity key keeps
+the ordinary capacity-aware route. Pyash mind calls derive the key from the
+mind name and source session identity. The bounded host map is checkpointed to
+`state/session-affinity.pya`, so a Housekeeper restart does not forget session
+placement while the serving process keeps its conversation cache.
+
+Managed clients wait on `GET /job/<id>/wait?timeoutMs=20000`; Housekeeper wakes
+them when a job changes instead of making repeated half-second status
+requests. They retry transient transport errors while waiting on the same job.
+Older peers that return `404` for this endpoint continue to use status polling.
+Job responses include `timings.routeMs`,
+`timings.queueWaitMs`, and `timings.runtimeMs` when those measurements are
+available.
+
+`/snapshot` exposes `routingMetrics` with peer-cache hits, deferred probes,
+active session assignments, and rolling p50/p95 route, queue, and runtime
+latencies. `modelCallEstimates` includes `cachedPromptShare` when the serving
+runtime reports cached prompt tokens in its response usage. Strata's own
+`/metrics` `conversation_cache` counters are sampled in a background thread
+and appear as `strataConversationCache`; snapshot requests never wait for that
+Strata request. The sample interval defaults to 15 seconds and can be set with
+`GPU_HOUSEKEEPER_STRATA_METRICS_INTERVAL_SEC` (5–60 seconds).
+
+For an inventory check:
+
+```sh
+curl -fsS http://mriczo:18886/snapshot | jq '{routingMetrics, strataConversationCache, modelCallEstimates}'
+```
+
+Conversation slots are owned by Strata, not Housekeeper. Configure the future
+SWAC Strata instance with `--conversation-cache-slots 8`, then use the sampled
+cache counters to check whether eight sessions fit the chosen RAM budget and
+whether prefixes are being restored. Eight slots retain up to eight parked
+conversations; they do not make eight generations decode concurrently. Keep
+the current RTX 3090 Strata profile unchanged while validating the SWAC
+replica.
 
 Keep the peer list on each Housekeeper that will act as an entry point. In the
 usual single-entry layout, remote peers do not need a reciprocal list unless

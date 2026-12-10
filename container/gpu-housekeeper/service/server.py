@@ -2,7 +2,10 @@
 import argparse
 import base64
 import binascii
+from concurrent.futures import ThreadPoolExecutor, wait
 import copy
+from collections import OrderedDict, deque
+from hashlib import sha256
 import http.client
 import ipaddress
 import json
@@ -23,15 +26,31 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, Optional
 from urllib.error import HTTPError, URLError
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 from urllib.request import Request, urlopen
 import kubernetes_runtime
 import pyac_wire
 
 _JOBS: Dict[str, Dict[str, Any]] = {}
 _JOB_CANCEL_EVENTS: Dict[str, threading.Event] = {}
+_JOB_STATUS_EVENTS: Dict[str, threading.Event] = {}
 _PROFILES: Dict[str, Dict[str, Any]] = {}
 _LOCK = threading.Lock()
+_PEER_ROUTE_LOCK = threading.RLock()
+_PEER_ROUTE_EXECUTOR = ThreadPoolExecutor(max_workers=16, thread_name_prefix="gpu-peer-route")
+_PEER_ROUTE_CACHE: Dict[tuple, Dict[str, Any]] = {}
+_PEER_ROUTE_INFLIGHT: Dict[tuple, Any] = {}
+_PEER_ROUTE_STATS = {"cacheHits": 0, "probeDeferrals": 0, "completedProbes": 0}
+_SESSION_AFFINITY: OrderedDict[str, Dict[str, Any]] = OrderedDict()
+_SESSION_AFFINITY_PERSIST_EVENT = threading.Event()
+_SESSION_AFFINITY_PERSIST_LOCK = threading.Lock()
+_SESSION_AFFINITY_TTL_SEC = 24 * 60 * 60
+_SESSION_AFFINITY_MAX_ENTRIES = 1024
+_PEER_ROUTE_CACHE_TTL_SEC = 1.0
+_PEER_ROUTE_WAIT_SEC = 0.075
+_PEER_ROUTE_MAX_INFLIGHT = 128
+_LATENCY_LOCK = threading.Lock()
+_LATENCY_OBSERVATIONS = deque(maxlen=1024)
 
 _STARTUP_LOCK = threading.Lock()
 _STARTUP_STATUS: Dict[str, Any] = {
@@ -68,6 +87,13 @@ _STRATA_MODEL_CATALOG_CACHE: Dict[str, Any] = {
   "available": False,
   "models": [],
   "error": "not observed"
+}
+_STRATA_CACHE_METRICS_LOCK = threading.Lock()
+_STRATA_CACHE_METRICS: Dict[str, Any] = {
+  "available": False,
+  "observedAt": "",
+  "conversationCache": None,
+  "error": "not sampled"
 }
 _PEER_HEALTH: Dict[str, Dict[str, Any]] = {}
 
@@ -280,6 +306,7 @@ MODEL_CALL_OBSERVATION_ROOT = "gpu runtime call observation"
 QUEUE_OBSERVATION_ROOT = "gpu housekeeper queue observation"
 JOB_RECORD_ROOT = "gpu housekeeper durable job"
 ROUTING_CONFIG_ROOT = "gpu housekeeper routing configuration"
+SESSION_AFFINITY_STATE_ROOT = "gpu housekeeper session affinity state"
 DEFAULT_SOFT_QUEUE_CAP = 500
 METRIC_OBSERVATION_RETENTION = 500
 MIN_ROUTE_THROUGHPUT_SAMPLES = 3
@@ -601,6 +628,11 @@ def persist_durable_job(job: Dict[str, Any]) -> Path:
         temporary_path.unlink()
       except FileNotFoundError:
         pass
+  status_event = _JOB_STATUS_EVENTS.get(remote_job_id)
+  if status_event is not None:
+    status_event.set()
+    if status in {"success", "fail", "cancelled"}:
+      _JOB_STATUS_EVENTS.pop(remote_job_id, None)
   return path
 
 
@@ -663,6 +695,7 @@ def restore_persisted_jobs() -> List[str]:
           job["status"] = "queued"
           job["message"] = "resuming interrupted job after Housekeeper restart"
           job["startedAt"] = ""
+          job["startedEpoch"] = None
         try:
           persist_durable_job(job)
         except OSError as err:
@@ -705,6 +738,7 @@ def restore_persisted_jobs() -> List[str]:
           job["status"] = "queued"
           job["message"] = "resuming interrupted job after Housekeeper restart"
           job["startedAt"] = ""
+          job["startedEpoch"] = None
         try:
           persist_durable_job(job)
         except OSError as err:
@@ -713,6 +747,7 @@ def restore_persisted_jobs() -> List[str]:
       with _LOCK:
         _JOBS[remote_job_id] = job
         _JOB_CANCEL_EVENTS[remote_job_id] = threading.Event()
+        _JOB_STATUS_EVENTS[remote_job_id] = threading.Event()
       restored += 1
   except OSError as err:
     raise RuntimeError(f"active durable queue scan failed: {normalize_text(err)}") from err
@@ -792,6 +827,14 @@ def model_call_estimates(observations: Optional[List[Dict[str, Any]]] = None) ->
       and float(record["generation tokens per second"]) > 0
     ]
     failures = sum(1 for record in recent if record.get("outcome") == "fail")
+    prompt_records = [
+      record for record in recent
+      if record.get("outcome") == "success"
+      and isinstance(record.get("prompt tokens"), (int, float))
+      and float(record.get("prompt tokens") or 0) > 0
+    ]
+    prompt_tokens = sum(int(record.get("prompt tokens") or 0) for record in prompt_records)
+    cached_prompt_tokens = sum(int(record.get("cached prompt tokens") or 0) for record in prompt_records)
     estimates.append({
       "runtimeName": runtime_name,
       "modelName": model_name,
@@ -801,6 +844,9 @@ def model_call_estimates(observations: Optional[List[Dict[str, Any]]] = None) ->
       "averageExecutionSeconds": sum(successes) / len(successes) if successes else None,
       "throughputSampleCount": len(throughput),
       "averageTokensPerSecond": sum(throughput) / len(throughput) if throughput else None,
+      "promptTokenSampleCount": len(prompt_records),
+      "cachedPromptTokens": cached_prompt_tokens,
+      "cachedPromptShare": cached_prompt_tokens / prompt_tokens if prompt_tokens else None,
       "lastObservedAt": max(normalize_text(record.get("observed timestamp")) for record in recent)
     })
   return sorted(estimates, key=lambda item: (item["runtimeName"], item["modelName"], item["jobKind"]))
@@ -858,6 +904,35 @@ def route_throughput_prior() -> Dict[str, Any]:
   return routing_config()["throughputPrior"]
 
 
+def record_housekeeper_latency(event: str, milliseconds: Any) -> None:
+  try:
+    value = float(milliseconds)
+  except (TypeError, ValueError):
+    return
+  if not math.isfinite(value) or value < 0:
+    return
+  with _LATENCY_LOCK:
+    _LATENCY_OBSERVATIONS.append({"event": normalize_text(event), "milliseconds": value, "observedAt": time.time()})
+
+
+def housekeeper_latency_metrics() -> Dict[str, Any]:
+  with _LATENCY_LOCK:
+    observations = list(_LATENCY_OBSERVATIONS)
+  grouped: Dict[str, List[float]] = {}
+  for item in observations:
+    grouped.setdefault(normalize_text(item.get("event")), []).append(float(item.get("milliseconds") or 0))
+  result = {}
+  for event, values in grouped.items():
+    ordered = sorted(values)
+    result[event] = {
+      "sampleCount": len(ordered),
+      "p50Ms": round(ordered[max(0, math.ceil(len(ordered) * 0.50) - 1)], 3),
+      "p95Ms": round(ordered[max(0, math.ceil(len(ordered) * 0.95) - 1)], 3),
+      "lastObservedAt": max((item.get("observedAt", 0) for item in observations if item.get("event") == event), default=0)
+    }
+  return result
+
+
 def ollama_generation_metrics(result: Any) -> Dict[str, Any]:
   if not isinstance(result, dict):
     return {}
@@ -869,17 +944,55 @@ def ollama_generation_metrics(result: Any) -> Dict[str, Any]:
   if output_tokens <= 0 or not math.isfinite(eval_duration_ns) or eval_duration_ns <= 0:
     return {}
   generation_seconds = eval_duration_ns / 1_000_000_000
-  return {
+  metrics = {
     "output_tokens": output_tokens,
     "generation_seconds": generation_seconds,
     "tokens_per_second": output_tokens / generation_seconds
+  }
+  try:
+    prompt_tokens = max(0, int(result.get("prompt_eval_count") or 0))
+    if prompt_tokens:
+      metrics["prompt_tokens"] = prompt_tokens
+  except (TypeError, ValueError):
+    pass
+  return metrics
+
+
+def chat_generation_metrics(result: Any) -> Dict[str, Any]:
+  if not isinstance(result, dict):
+    return {}
+  usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
+  details = usage.get("prompt_tokens_details")
+  if not isinstance(details, dict):
+    details = usage.get("input_tokens_details")
+  if not isinstance(details, dict):
+    details = {}
+  try:
+    prompt_tokens = max(0, int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0))
+    output_tokens = max(0, int(usage.get("completion_tokens") or usage.get("output_tokens") or 0))
+    cached_tokens = max(0, int(
+      details.get("cached_tokens")
+      or details.get("cache_read_tokens")
+      or usage.get("cache_read_input_tokens")
+      or usage.get("cached_input_tokens")
+      or 0
+    ))
+  except (TypeError, ValueError):
+    return {}
+  if not prompt_tokens and not output_tokens and not cached_tokens:
+    return {}
+  return {
+    "prompt_tokens": prompt_tokens,
+    "cached_prompt_tokens": min(prompt_tokens, cached_tokens),
+    "output_tokens": output_tokens
   }
 
 
 def record_runtime_call(
   *, host_id: str, runtime_name: str, model_name: str, job_kind: str,
   execution_seconds: Any, outcome: str, observed_at: str = "",
-  output_tokens: Any = None, generation_seconds: Any = None
+  output_tokens: Any = None, generation_seconds: Any = None,
+  prompt_tokens: Any = None, cached_prompt_tokens: Any = None
 ) -> Optional[Dict[str, Any]]:
   try:
     seconds = float(execution_seconds)
@@ -911,6 +1024,14 @@ def record_runtime_call(
     record["generation output tokens"] = token_count
     record["generation seconds"] = generation_time
     record["generation tokens per second"] = token_count / generation_time
+  try:
+    prompt_count = max(0, int(prompt_tokens))
+    cached_count = max(0, min(prompt_count, int(cached_prompt_tokens)))
+  except (TypeError, ValueError):
+    prompt_count, cached_count = 0, 0
+  if prompt_count > 0:
+    record["prompt tokens"] = prompt_count
+    record["cached prompt tokens"] = cached_count
   write_pya_observation("call", MODEL_CALL_OBSERVATION_ROOT, record, METRIC_OBSERVATION_RETENTION)
   return record
 
@@ -1580,6 +1701,24 @@ def peer_submit_retry_seconds() -> int:
   return max(1, min(3600, value))
 
 
+def peer_forward_submit_retry_seconds() -> int:
+  raw = normalize_text(os.environ.get("GPU_HOUSEKEEPER_FORWARD_SUBMIT_RETRY_SECONDS"))
+  try:
+    value = int(raw) if raw else 3
+  except ValueError:
+    value = 3
+  return max(1, min(30, value))
+
+
+def peer_forward_submit_timeout_ms() -> int:
+  raw = normalize_text(os.environ.get("GPU_HOUSEKEEPER_FORWARD_SUBMIT_TIMEOUT_MS"))
+  try:
+    value = int(raw) if raw else 1500
+  except ValueError:
+    value = 1500
+  return max(250, min(5000, value))
+
+
 def peer_health_snapshot() -> Dict[str, Dict[str, Any]]:
   now = time.time()
   with _LOCK:
@@ -1740,6 +1879,356 @@ def peer_route_candidate_with_fallback(
   reason = "all peer endpoints failed: " + "; ".join(failures)
   record_peer_failure(peer_host_id, reason)
   raise RuntimeError(reason)
+
+
+def peer_route_cache_signature(job: Dict[str, Any]) -> str:
+  runtime_name = normalize_text(job.get("runtimeName")).lower()
+  profile_name = normalize_text(job.get("profileName"))
+  job_spec = job.get("jobSpec") if isinstance(job.get("jobSpec"), dict) else {}
+  payload = job_spec.get("payload") if isinstance(job_spec.get("payload"), dict) else job_spec
+  try:
+    resource = job_resource_request({"jobSpec": job_spec}) or {}
+  except Exception:
+    resource = job_spec.get("resourceRequest") if isinstance(job_spec.get("resourceRequest"), dict) else {}
+  options = payload.get("options") if isinstance(payload.get("options"), dict) else {}
+  signature = {
+    "runtime": runtime_name,
+    "profile": profile_name,
+    "device": normalize_text(job.get("deviceId")),
+    "dischargeAllowed": job.get("dischargeAllowed", True) is not False,
+    "resource": resource,
+    "model": normalize_text(payload.get("model")),
+    "contextLength": options.get("num_ctx") or payload.get("context_length") or payload.get("contextWindow") or 0,
+  }
+  return json.dumps(signature, sort_keys=True, separators=(",", ":"))
+
+
+def _finish_peer_route_probe(cache_key: tuple, future: Any, peer_host_id: str, peer_url: str) -> None:
+  try:
+    candidate = future.result()
+  except Exception as err:
+    candidate = {
+      "hostId": peer_host_id,
+      "url": peer_url,
+      "available": False,
+      "immediate": False,
+      "reason": normalize_text(err) or "peer route probe failed"
+    }
+  now = time.monotonic()
+  with _PEER_ROUTE_LOCK:
+    _PEER_ROUTE_STATS["completedProbes"] += 1
+    _PEER_ROUTE_CACHE[cache_key] = {"observedAt": now, "candidate": candidate}
+    if _PEER_ROUTE_INFLIGHT.get(cache_key) is future:
+      _PEER_ROUTE_INFLIGHT.pop(cache_key, None)
+    if len(_PEER_ROUTE_CACHE) > 512:
+      oldest = sorted(_PEER_ROUTE_CACHE, key=lambda key: _PEER_ROUTE_CACHE[key].get("observedAt", 0))
+      for old_key in oldest[:len(_PEER_ROUTE_CACHE) - 512]:
+        _PEER_ROUTE_CACHE.pop(old_key, None)
+
+
+def peer_route_candidate_quick(
+  peer_host_id: str,
+  peer_urls: str,
+  job: Dict[str, Any],
+  *,
+  wait_seconds: float = _PEER_ROUTE_WAIT_SEC
+) -> Optional[Dict[str, Any]]:
+  """Use recent peer capacity and bound first-probe latency for submission."""
+  signature = peer_route_cache_signature(job)
+  endpoints = [normalize_text(item) for item in peer_urls.split("|") if normalize_text(item)]
+  peer_url = endpoints[0] if endpoints else ""
+  cache_key = (normalize_text(peer_host_id).lower(), tuple(endpoints), signature)
+  if peer_is_quarantined(peer_host_id):
+    state = peer_health_snapshot().get(normalize_text(peer_host_id).lower(), {})
+    return {
+      "hostId": peer_host_id,
+      "url": peer_url,
+      "available": False,
+      "immediate": False,
+      "reason": f"peer host {peer_host_id} is quarantined (retry in {state.get('retryInSeconds', 0)}s)"
+    }
+  now = time.monotonic()
+  with _PEER_ROUTE_LOCK:
+    cached = _PEER_ROUTE_CACHE.get(cache_key)
+    age = now - float(cached.get("observedAt") or 0) if cached else float("inf")
+    if cached and age <= _PEER_ROUTE_CACHE_TTL_SEC:
+      _PEER_ROUTE_STATS["cacheHits"] += 1
+      return copy.deepcopy(cached.get("candidate"))
+    future = _PEER_ROUTE_INFLIGHT.get(cache_key)
+    if future is None:
+      if len(_PEER_ROUTE_INFLIGHT) >= _PEER_ROUTE_MAX_INFLIGHT:
+        _PEER_ROUTE_STATS["probeDeferrals"] += 1
+        return None
+      future = _PEER_ROUTE_EXECUTOR.submit(peer_route_candidate_with_fallback, peer_host_id, peer_urls, job)
+      _PEER_ROUTE_INFLIGHT[cache_key] = future
+      future.add_done_callback(
+        lambda completed, key=cache_key, host=peer_host_id, url=peer_url:
+          _finish_peer_route_probe(key, completed, host, url)
+      )
+    if cached and age <= max(5.0, _PEER_ROUTE_CACHE_TTL_SEC * 5):
+      _PEER_ROUTE_STATS["cacheHits"] += 1
+      return copy.deepcopy(cached.get("candidate"))
+
+  completed, _pending = wait([future], timeout=max(0.0, float(wait_seconds)))
+  if not completed:
+    with _PEER_ROUTE_LOCK:
+      _PEER_ROUTE_STATS["probeDeferrals"] += 1
+    return None
+  try:
+    return copy.deepcopy(future.result())
+  except Exception as err:
+    return {
+      "hostId": peer_host_id,
+      "url": peer_url,
+      "available": False,
+      "immediate": False,
+      "reason": normalize_text(err) or "peer route probe failed"
+    }
+
+
+def session_affinity_id(payload: Dict[str, Any]) -> str:
+  existing = normalize_text(payload.get("sessionAffinityId")).lower()
+  if re.fullmatch(r"[a-f0-9]{64}", existing):
+    return existing
+  key = normalize_text(payload.get("sessionAffinityKey"))
+  if not key:
+    return ""
+  if len(key) > 2048:
+    raise ValueError("sessionAffinityKey must be at most 2048 characters")
+  runtime_name = normalize_text(payload.get("runtimeName")).lower()
+  profile_name = normalize_text(payload.get("profileName"))
+  digest = sha256(f"{runtime_name}\0{profile_name}\0{key}".encode("utf-8")).hexdigest()
+  return digest
+
+
+def session_affinity_state_path() -> Path:
+  return pya_loading_dir() / "session-affinity.pya"
+
+
+def restore_session_affinity_state() -> int:
+  fields = read_pya_observation(session_affinity_state_path(), SESSION_AFFINITY_STATE_ROOT) or {}
+  now_epoch = time.time()
+  now_monotonic = time.monotonic()
+  restored = []
+  discarded_state = False
+  for key, raw_value in fields.items():
+    match = re.fullmatch(r"session ([a-f0-9]{64})", normalize_text(key))
+    if not match:
+      continue
+    if not isinstance(raw_value, str):
+      discarded_state = True
+      continue
+    try:
+      value = json.loads(raw_value)
+      host_id = normalize_text(value.get("hostId")).lower()
+      last_used_epoch = float(value.get("lastUsedEpoch"))
+    except (AttributeError, TypeError, ValueError, json.JSONDecodeError):
+      discarded_state = True
+      continue
+    age = max(0.0, now_epoch - last_used_epoch)
+    if not host_id or age > _SESSION_AFFINITY_TTL_SEC:
+      discarded_state = True
+      continue
+    restored.append((match.group(1), {
+      "hostId": host_id,
+      "lastUsed": now_monotonic - age,
+      "lastUsedEpoch": now_epoch - age
+    }))
+  restored.sort(key=lambda item: item[1]["lastUsed"])
+  with _LOCK:
+    _SESSION_AFFINITY.clear()
+    _SESSION_AFFINITY.update(restored[-_SESSION_AFFINITY_MAX_ENTRIES:])
+  _SESSION_AFFINITY_PERSIST_EVENT.clear()
+  if discarded_state or len(restored) > _SESSION_AFFINITY_MAX_ENTRIES:
+    _SESSION_AFFINITY_PERSIST_EVENT.set()
+  return len(_SESSION_AFFINITY)
+
+
+def persist_session_affinity_state() -> Path:
+  with _SESSION_AFFINITY_PERSIST_LOCK:
+    now_epoch = time.time()
+    now_monotonic = time.monotonic()
+    with _LOCK:
+      expired = [
+        key for key, value in _SESSION_AFFINITY.items()
+        if now_monotonic - float(value.get("lastUsed") or 0) > _SESSION_AFFINITY_TTL_SEC
+      ]
+      for key in expired:
+        _SESSION_AFFINITY.pop(key, None)
+      entries = list(_SESSION_AFFINITY.items())[-_SESSION_AFFINITY_MAX_ENTRIES:]
+    lines = [f"su name {SESSION_AFFINITY_STATE_ROOT} be json map def", "su name schema version ob num 1 ya"]
+    for affinity_id, value in entries:
+      last_used_epoch = float(value.get("lastUsedEpoch") or now_epoch)
+      encoded = json.dumps({
+        "hostId": normalize_text(value.get("hostId")).lower(),
+        "lastUsedEpoch": last_used_epoch
+      }, separators=(",", ":"))
+      lines.append(f"su name session {affinity_id} ob text {json.dumps(encoded)} ya")
+    lines.extend(["prah", ""])
+    path = session_affinity_state_path()
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    temporary_path = None
+    try:
+      with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent,
+        prefix=f".{path.name}.", suffix=".tmp", delete=False
+      ) as stream:
+        temporary_path = Path(stream.name)
+        os.chmod(temporary_path, 0o600)
+        stream.write("\n".join(lines))
+        stream.flush()
+        os.fsync(stream.fileno())
+      os.replace(temporary_path, path)
+      directory_fd = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+      try:
+        os.fsync(directory_fd)
+      finally:
+        os.close(directory_fd)
+    finally:
+      if temporary_path is not None:
+        try:
+          temporary_path.unlink()
+        except FileNotFoundError:
+          pass
+    return path
+
+
+def session_affinity_persistence_loop() -> None:
+  while True:
+    _SESSION_AFFINITY_PERSIST_EVENT.wait()
+    time.sleep(0.25)
+    _SESSION_AFFINITY_PERSIST_EVENT.clear()
+    try:
+      persist_session_affinity_state()
+    except Exception as err:
+      print(f"[gpu-housekeeper] could not persist session affinity state: {normalize_text(err)}", flush=True)
+
+
+def session_affinity_owner(affinity_id: str) -> str:
+  if not affinity_id:
+    return ""
+  now = time.monotonic()
+  with _LOCK:
+    expired = [
+      key for key, value in _SESSION_AFFINITY.items()
+      if now - float(value.get("lastUsed") or 0) > _SESSION_AFFINITY_TTL_SEC
+    ]
+    for key in expired:
+      _SESSION_AFFINITY.pop(key, None)
+    if expired:
+      _SESSION_AFFINITY_PERSIST_EVENT.set()
+    value = _SESSION_AFFINITY.get(affinity_id)
+    if not value:
+      return ""
+    value["lastUsed"] = now
+    now_epoch = time.time()
+    if now_epoch - float(value.get("lastUsedEpoch") or 0) >= 60:
+      value["lastUsedEpoch"] = now_epoch
+      _SESSION_AFFINITY_PERSIST_EVENT.set()
+    _SESSION_AFFINITY.move_to_end(affinity_id)
+    return normalize_text(value.get("hostId")).lower()
+
+
+def remember_session_affinity(affinity_id: str, host_id: str) -> None:
+  if not affinity_id or not normalize_text(host_id):
+    return
+  now = time.monotonic()
+  now_epoch = time.time()
+  with _LOCK:
+    previous = _SESSION_AFFINITY.get(affinity_id)
+    _SESSION_AFFINITY[affinity_id] = {
+      "hostId": normalize_text(host_id).lower(),
+      "lastUsed": now,
+      "lastUsedEpoch": now_epoch
+    }
+    _SESSION_AFFINITY.move_to_end(affinity_id)
+    while len(_SESSION_AFFINITY) > _SESSION_AFFINITY_MAX_ENTRIES:
+      _SESSION_AFFINITY.popitem(last=False)
+    if not previous or normalize_text(previous.get("hostId")).lower() != normalize_text(host_id).lower():
+      _SESSION_AFFINITY_PERSIST_EVENT.set()
+
+
+def routing_metrics() -> Dict[str, Any]:
+  now = time.monotonic()
+  with _LOCK:
+    expired = [
+      key for key, value in _SESSION_AFFINITY.items()
+      if now - float(value.get("lastUsed") or 0) > _SESSION_AFFINITY_TTL_SEC
+    ]
+    for key in expired:
+      _SESSION_AFFINITY.pop(key, None)
+    if expired:
+      _SESSION_AFFINITY_PERSIST_EVENT.set()
+    affinity_entries = len(_SESSION_AFFINITY)
+  with _PEER_ROUTE_LOCK:
+    peer_stats = dict(_PEER_ROUTE_STATS)
+    peer_stats["cachedCandidates"] = len(_PEER_ROUTE_CACHE)
+    peer_stats["inflightProbes"] = len(_PEER_ROUTE_INFLIGHT)
+  return {
+    "peerRouteCache": peer_stats,
+    "sessionAffinity": {
+      "activeEntries": affinity_entries,
+      "ttlSeconds": _SESSION_AFFINITY_TTL_SEC,
+      "maxEntries": _SESSION_AFFINITY_MAX_ENTRIES
+    },
+    "latency": housekeeper_latency_metrics()
+  }
+
+
+def strata_cache_metrics_snapshot() -> Dict[str, Any]:
+  with _STRATA_CACHE_METRICS_LOCK:
+    return copy.deepcopy(_STRATA_CACHE_METRICS)
+
+
+def sample_strata_cache_metrics_once(runtime_registry: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+  entry = runtime_registry.get("strata") if isinstance(runtime_registry, dict) else None
+  if not entry:
+    result = {"available": False, "observedAt": utc_now_iso(), "conversationCache": None, "error": "Strata is not configured"}
+  else:
+    status = parse_runtime_status(entry)
+    if normalize_text(status.get("status")).lower() != "running" or status.get("loaded") is not True:
+      result = {
+        "available": False,
+        "observedAt": utc_now_iso(),
+        "conversationCache": None,
+        "error": normalize_text(status.get("message")) or "Strata model is not loaded"
+      }
+    else:
+      try:
+        metrics = request_strata_json("/metrics", timeout_sec=3)
+        conversation_cache = metrics.get("conversation_cache", metrics.get("conversationCache"))
+        if not isinstance(conversation_cache, dict):
+          raise RuntimeError("Strata /metrics did not include conversation_cache")
+        result = {
+          "available": True,
+          "observedAt": utc_now_iso(),
+          "conversationCache": conversation_cache,
+          "error": ""
+        }
+      except Exception as err:
+        result = {
+          "available": False,
+          "observedAt": utc_now_iso(),
+          "conversationCache": None,
+          "error": normalize_text(err) or "Strata conversation cache metrics unavailable"
+        }
+  with _STRATA_CACHE_METRICS_LOCK:
+    _STRATA_CACHE_METRICS.clear()
+    _STRATA_CACHE_METRICS.update(result)
+  return copy.deepcopy(result)
+
+
+def strata_cache_metrics_loop(runtime_registry: Dict[str, Dict[str, Any]]) -> None:
+  try:
+    interval = max(5, min(60, int(os.environ.get("GPU_HOUSEKEEPER_STRATA_METRICS_INTERVAL_SEC", "15"))))
+  except (TypeError, ValueError):
+    interval = 15
+  while True:
+    try:
+      sample_strata_cache_metrics_once(runtime_registry)
+    except Exception as err:
+      print(f"[gpu-housekeeper] Strata cache metrics poll failed: {normalize_text(err)}", flush=True)
+    time.sleep(interval)
 
 
 def route_visited_hosts(payload: Dict[str, Any]) -> List[str]:
@@ -1997,9 +2486,16 @@ def peer_request_json(base_url: str, pathname: str, payload: Optional[Dict[str, 
   return parsed
 
 
-def peer_submit_request_json(base_url: str, payload: Dict[str, Any], timeout_ms: int) -> Dict[str, Any]:
+def peer_submit_request_json(
+  base_url: str,
+  payload: Dict[str, Any],
+  timeout_ms: int,
+  *,
+  retry_seconds: Optional[int] = None
+) -> Dict[str, Any]:
   """Retry the same idempotent forwarded submission while a peer restarts."""
-  deadline = time.monotonic() + peer_submit_retry_seconds()
+  retry_window = peer_submit_retry_seconds() if retry_seconds is None else max(1, min(3600, int(retry_seconds)))
+  deadline = time.monotonic() + retry_window
   delay_seconds = 0.5
   while True:
     try:
@@ -2016,7 +2512,9 @@ def peer_submit_pyac_request(
   base_url: str,
   upload_stream: bytes,
   options: Dict[str, Any],
-  timeout_ms: int
+  timeout_ms: int,
+  *,
+  retry_seconds: Optional[int] = None
 ) -> Dict[str, Any]:
   """Forward the authenticated binary envelope unchanged to another Housekeeper."""
   url = f"{normalize_text(base_url).rstrip('/')}/submit-pyac"
@@ -2033,7 +2531,8 @@ def peer_submit_pyac_request(
   routing = options.get("routing")
   if isinstance(routing, dict):
     headers["X-Pyash-Routing"] = json.dumps(routing, separators=(",", ":"))
-  deadline = time.monotonic() + peer_submit_retry_seconds()
+  retry_window = peer_submit_retry_seconds() if retry_seconds is None else max(1, min(3600, int(retry_seconds)))
+  deadline = time.monotonic() + retry_window
   delay_seconds = 0.5
   while True:
     request = Request(url, data=upload_stream, headers=headers, method="POST")
@@ -2309,14 +2808,7 @@ def select_fastest_route_candidate(
   candidates: List[Dict[str, Any]],
   host_id: str
 ) -> tuple[Dict[str, Any], str]:
-  """Prefer configured placement rank, then throughput among equally ranked hosts."""
-  priorities = [int(item.get("routePriority") or 0) for item in candidates]
-  if len(candidates) > 1 and max(priorities, default=0) != min(priorities, default=0):
-    return max(candidates, key=lambda item: (
-      int(item.get("routePriority") or 0), int(item.get("score") or 0),
-      item.get("hostId") == host_id, item.get("deviceId") == "gpu0"
-    )), "configured-host-priority"
-
+  """Prefer measured speed, then matching benchmark priors, then host rank."""
   measured = len(candidates) > 1 and all(
     int(item.get("throughputSampleCount") or 0) >= MIN_ROUTE_THROUGHPUT_SAMPLES
     and isinstance(item.get("measuredTokensPerSecond"), (int, float))
@@ -2339,6 +2831,13 @@ def select_fastest_route_candidate(
       float(item["benchmarkTokensPerSecond"]), int(item.get("score") or 0),
       item.get("hostId") == host_id, item.get("deviceId") == "gpu0"
     )), "benchmark-throughput-prior"
+
+  priorities = [int(item.get("routePriority") or 0) for item in candidates]
+  if len(candidates) > 1 and max(priorities, default=0) != min(priorities, default=0):
+    return max(candidates, key=lambda item: (
+      int(item.get("routePriority") or 0), int(item.get("score") or 0),
+      item.get("hostId") == host_id, item.get("deviceId") == "gpu0"
+    )), "configured-host-priority"
 
   best_score = max(int(item.get("score") or 0) for item in candidates)
   equally_viable = [item for item in candidates if int(item.get("score") or 0) == best_score]
@@ -2389,6 +2888,9 @@ def select_route(payload: Dict[str, Any], job: Dict[str, Any], runtime_registry:
   depth = route_forward_depth(payload)
   visited = set(route_visited_hosts(payload))
   local = local_route_state(job, runtime_registry, host_id)
+  affinity_id = normalize_text(job.get("sessionAffinityId"))
+  affinity_host = session_affinity_owner(affinity_id)
+  local = {**local, "sessionAffinity": affinity_host == normalize_text(host_id).lower()}
   target_host_id = normalize_text(payload.get("targetHostId")).lower()
   if target_host_id:
     if target_host_id == normalize_text(host_id).lower():
@@ -2449,23 +2951,58 @@ def select_route(payload: Dict[str, Any], job: Dict[str, Any], runtime_registry:
       "selectionPolicy": "explicit-target"
     }
 
+  if (
+    affinity_host == normalize_text(host_id).lower()
+    and local.get("available")
+    and local.get("immediate")
+  ):
+    return {
+      "selected": local,
+      "candidates": [local],
+      "forwarded": False,
+      "selectionPolicy": "session-affinity"
+    }
+
   candidates = [local]
+  route_probe_pending = False
+  pending_peer_hosts = set()
   reserve_local_capacity = local_capacity_wait_active(host_id)
   can_forward_reserved_work = reserve_local_capacity and depth < MAX_ROUTE_FORWARD_DEPTH
   if depth == 0 or can_forward_reserved_work:
     for peer_host_id, peer_url in configured_peers().items():
       if peer_host_id == host_id or peer_host_id in visited:
         continue
-      try:
-        candidate = peer_route_candidate_with_fallback(peer_host_id, peer_url, job)
-      except Exception as err:
+      candidate = peer_route_candidate_quick(peer_host_id, peer_url, job)
+      if candidate is not None:
         candidate = {
-          "hostId": peer_host_id,
-          "url": peer_url,
-          "available": False,
-          "reason": normalize_text(err) or "peer probe failed"
+          **candidate,
+          "sessionAffinity": normalize_text(peer_host_id).lower() == affinity_host
         }
-      candidates.append(candidate)
+        candidates.append(candidate)
+      else:
+        route_probe_pending = True
+        pending_peer_hosts.add(normalize_text(peer_host_id).lower())
+
+  if affinity_host and affinity_host in pending_peer_hosts:
+    return {
+      "selected": None,
+      "candidates": candidates,
+      "forwarded": False,
+      "retryable": True,
+      "reason": "session-affinity owner capacity is still being refreshed",
+      "selectionPolicy": "session-affinity-probe"
+    }
+
+  affinity_candidates = [item for item in candidates if item.get("sessionAffinity") and item.get("available")]
+  if affinity_candidates:
+    owner = affinity_candidates[0]
+    return {
+      "selected": owner,
+      "candidates": candidates,
+      "forwarded": normalize_text(owner.get("hostId")).lower() != normalize_text(host_id).lower(),
+      "reason": "session affinity keeps turns on the host that owns the conversation cache",
+      "selectionPolicy": "session-affinity"
+    }
 
   immediate = [item for item in candidates if item.get("available") and item.get("immediate")]
   preferred_waiting_remote = [
@@ -2526,7 +3063,13 @@ def select_route(payload: Dict[str, Any], job: Dict[str, Any], runtime_registry:
     }
   if local.get("available"):
     return {"selected": local, "candidates": candidates, "forwarded": False, "reason": "no peer has an immediate free slot", "selectionPolicy": "local-queued"}
-  return {"selected": None, "candidates": candidates, "forwarded": False, "reason": "no local or peer route is executable"}
+  return {
+    "selected": None,
+    "candidates": candidates,
+    "forwarded": False,
+    "retryable": route_probe_pending,
+    "reason": "peer route discovery is still refreshing" if route_probe_pending else "no local or peer route is executable"
+  }
 
 
 def make_snapshot(host_id: str) -> Dict[str, Any]:
@@ -2598,6 +3141,7 @@ def make_snapshot(host_id: str) -> Dict[str, Any]:
     "profiles": profiles,
     "modelLoadEstimates": model_loading_estimates(loading_observations),
     "modelCallEstimates": model_call_estimates(call_observations),
+    "strataConversationCache": strata_cache_metrics_snapshot(),
     "ollamaRunningModels": ollama_residency,
     "ollamaModelCatalog": ollama_model_catalog(),
     "runtimes": runtime_statuses,
@@ -2613,7 +3157,8 @@ def make_snapshot(host_id: str) -> Dict[str, Any]:
         {"hostId": peer_host_id, "url": peer_url}
         for peer_host_id, peer_url in configured_peers().items()
       ]
-    }
+    },
+    "routingMetrics": routing_metrics()
   }
 
 
@@ -2633,6 +3178,7 @@ def forward_job_to_peer(payload: Dict[str, Any], job: Dict[str, Any], route: Dic
     "profileName": job["profileName"],
     "priority": job_priority(job),
     "jobSpec": job["jobSpec"],
+    **({"sessionAffinityId": normalize_text(job.get("sessionAffinityId"))} if normalize_text(job.get("sessionAffinityId")) else {}),
     "deviceId": selected_device,
     "dischargeAllowed": job.get("dischargeAllowed", True),
     "source": job.get("source") or {"hostId": "unknown"},
@@ -2656,10 +3202,16 @@ def forward_job_to_peer(payload: Dict[str, Any], job: Dict[str, Any], route: Dic
         "dischargeAllowed": job.get("dischargeAllowed", True),
         "routing": forwarded_payload["routing"]
       },
-      timeout_ms=peer_timeout_ms()
+      timeout_ms=peer_forward_submit_timeout_ms(),
+      retry_seconds=peer_forward_submit_retry_seconds()
     )
   else:
-    peer_result = peer_submit_request_json(peer_url, forwarded_payload, timeout_ms=peer_timeout_ms())
+    peer_result = peer_submit_request_json(
+      peer_url,
+      forwarded_payload,
+      timeout_ms=peer_forward_submit_timeout_ms(),
+      retry_seconds=peer_forward_submit_retry_seconds()
+    )
   peer_job_id = normalize_text(peer_result.get("remoteJobId"))
   if not peer_result.get("accepted") or not peer_job_id:
     return {
@@ -2686,6 +3238,7 @@ def forward_job_to_peer(payload: Dict[str, Any], job: Dict[str, Any], route: Dic
   with _LOCK:
     persist_durable_job(job)
     _JOBS[job["remoteJobId"]] = job
+    _JOB_STATUS_EVENTS[job["remoteJobId"]] = threading.Event()
   return {
     "accepted": True,
     "remoteJobId": job["remoteJobId"],
@@ -2834,6 +3387,10 @@ def submit_job(
     return {"accepted": False, "error": "targetHostId must be text"}
   target_host_id = normalize_text(target_host_value).lower()
   job_spec = payload.get("jobSpec")
+  try:
+    affinity_id = session_affinity_id(payload)
+  except ValueError as err:
+    return {"accepted": False, "error": normalize_text(err)}
 
   if not handle_id or not runtime_name or not profile_name:
     return {
@@ -3022,12 +3579,17 @@ def submit_job(
     "profileName": profile_name,
     "priority": priority,
     "jobSpec": job_spec,
+    "sessionAffinityId": affinity_id,
     "targetHostId": target_host_id,
     "deviceId": normalize_text(payload.get("deviceId")),
     "dischargeAllowed": payload.get("dischargeAllowed", True) is not False,
     "status": "queued",
     "message": "queued",
     "submittedAt": now,
+    "submittedEpoch": time.time(),
+    "startedEpoch": None,
+    "finishedEpoch": None,
+    "executionSeconds": None,
     "startedAt": "",
     "finishedAt": "",
     "source": source,
@@ -3052,6 +3614,7 @@ def submit_job(
           normalize_text(existing.get("runtimeName")).lower() == runtime_lower
           and normalize_text(existing.get("profileName")) == profile_name
           and existing.get("jobSpec") == job_spec
+          and normalize_text(existing.get("sessionAffinityId")) == affinity_id
           and normalize_text(existing.get("targetHostId")).lower() == target_host_id
         )
         if not same_envelope:
@@ -3069,6 +3632,7 @@ def submit_job(
           "source": existing.get("source") or {"hostId": "unknown"},
           "replayed": True
         }
+    route_started = time.monotonic()
     if dispatch_paused() and target_host_id in {"", selected_host}:
       local = local_route_state(job, runtime_registry, selected_host)
       route = {
@@ -3085,19 +3649,36 @@ def submit_job(
     selected = route.get("selected") or {}
     if route.get("forwarded"):
       try:
-        return forward_job_to_peer(payload, job, route)
+        result = forward_job_to_peer(payload, job, route)
+        route_elapsed_ms = round((time.monotonic() - route_started) * 1000, 3)
+        record_housekeeper_latency("route", route_elapsed_ms)
+        if result.get("accepted"):
+          job["route"]["routeElapsedMs"] = route_elapsed_ms
+          with _LOCK:
+            try:
+              persist_durable_job(job)
+            except Exception as persist_error:
+              print(f"[gpu-housekeeper] could not persist forwarded route timing {remote_job_id}: {normalize_text(persist_error)}", flush=True)
+          result["route"] = job["route"]
+        if result.get("accepted") and affinity_id:
+          remember_session_affinity(affinity_id, normalize_text(result.get("executionHostId")) or normalize_text(selected.get("hostId")))
+        return result
       except Exception as err:
         peer_host_id = normalize_text(selected.get("hostId"))
         if peer_host_id:
           record_peer_failure(peer_host_id, normalize_text(err) or "forwarded submission failed")
         return {
           "accepted": False,
+          "retryable": isinstance(err, PeerRequestError) and err.retryable,
           "error": f"peer forwarding failed: {normalize_text(err) or 'unknown error'}",
           "route": {"candidates": route.get("candidates", [])}
         }
     if not selected:
+      route_elapsed_ms = round((time.monotonic() - route_started) * 1000, 3)
+      record_housekeeper_latency("route", route_elapsed_ms)
       return {
         "accepted": False,
+        "retryable": True,
         "error": route.get("reason") or "no executable local or peer GPU target",
         "route": {"candidates": route.get("candidates", [])}
       }
@@ -3110,9 +3691,11 @@ def submit_job(
       "executionHostId": selected_host,
       "deviceId": selected_device,
       "score": int(selected.get("score") or 0),
+      "routeElapsedMs": round((time.monotonic() - route_started) * 1000, 3),
       "reason": selected.get("reason") or route.get("reason") or "local candidate",
       "selectionPolicy": route.get("selectionPolicy") or "capacity-score"
     }
+    record_housekeeper_latency("route", job["route"]["routeElapsedMs"])
 
     with _LOCK:
       try:
@@ -3125,6 +3708,7 @@ def submit_job(
         }
       _JOBS[remote_job_id] = job
       _JOB_CANCEL_EVENTS[remote_job_id] = threading.Event()
+      _JOB_STATUS_EVENTS[remote_job_id] = threading.Event()
       existing = _PROFILES.get(profile_name, {})
       _PROFILES[profile_name] = {
         **existing,
@@ -3134,6 +3718,8 @@ def submit_job(
       }
 
   record_queue_transition(selected_host, "submitted")
+  if affinity_id:
+    remember_session_affinity(affinity_id, selected_host)
 
   return {
     "remoteJobId": remote_job_id,
@@ -3146,7 +3732,7 @@ def submit_job(
   }
 
 
-def refresh_forwarded_job(remote_job_id: str) -> None:
+def refresh_forwarded_job(remote_job_id: str, wait_timeout_ms: int = 0) -> None:
   with _LOCK:
     job = _JOBS.get(remote_job_id)
     if not job or not job.get("forwarded") or job.get("status") in {"success", "fail", "cancelled"}:
@@ -3156,7 +3742,26 @@ def refresh_forwarded_job(remote_job_id: str) -> None:
   if not peer_url or not peer_job_id:
     return
   try:
-    remote = peer_request_json(peer_url, f"/job/{peer_job_id}", timeout_ms=peer_timeout_ms())
+    if wait_timeout_ms > 0:
+      try:
+        remote = peer_request_json(
+          peer_url,
+          f"/job/{peer_job_id}/wait?timeoutMs={int(wait_timeout_ms)}",
+          timeout_ms=min(30000, int(wait_timeout_ms) + 1000)
+        )
+      except PeerRequestError as err:
+        if err.status_code != 404:
+          raise
+        # Older peers keep the same status contract; poll them in short bounded intervals.
+        deadline = time.monotonic() + max(0.0, wait_timeout_ms / 1000.0)
+        remote = {}
+        while True:
+          remote = peer_request_json(peer_url, f"/job/{peer_job_id}", timeout_ms=min(1000, peer_timeout_ms()))
+          if normalize_text(remote.get("status")).lower() in {"success", "fail", "cancelled"} or time.monotonic() >= deadline:
+            break
+          time.sleep(min(0.15, max(0.0, deadline - time.monotonic())))
+    else:
+      remote = peer_request_json(peer_url, f"/job/{peer_job_id}", timeout_ms=peer_timeout_ms())
     peer_host_id = normalize_text(job.get("executionHostId"))
     record_peer_success(peer_host_id)
     with _LOCK:
@@ -3171,6 +3776,14 @@ def refresh_forwarded_job(remote_job_id: str) -> None:
       current["error"] = remote.get("error")
       current["startedAt"] = remote.get("startedAt") or current.get("startedAt", "")
       current["finishedAt"] = remote.get("finishedAt") or current.get("finishedAt", "")
+      current["startedEpoch"] = remote.get("startedEpoch") or current.get("startedEpoch")
+      current["finishedEpoch"] = remote.get("finishedEpoch") or current.get("finishedEpoch")
+      remote_timings = remote.get("timings") if isinstance(remote.get("timings"), dict) else {}
+      remote_runtime_ms = remote_timings.get("runtimeMs")
+      try:
+        current["executionSeconds"] = max(0.0, float(remote_runtime_ms) / 1000) if remote_runtime_ms is not None else current.get("executionSeconds")
+      except (TypeError, ValueError):
+        pass
       current["peerFailureCount"] = 0
       try:
         persist_durable_job(current)
@@ -3197,8 +3810,9 @@ def refresh_forwarded_job(remote_job_id: str) -> None:
       record_peer_failure(peer_host_id, normalize_text(err) or "peer request failed")
 
 
-def job_status(remote_job_id: str) -> Optional[Dict[str, Any]]:
-  refresh_forwarded_job(remote_job_id)
+def job_status(remote_job_id: str, *, refresh: bool = True) -> Optional[Dict[str, Any]]:
+  if refresh:
+    refresh_forwarded_job(remote_job_id)
   with _LOCK:
     job = _JOBS.get(remote_job_id)
   if not job:
@@ -3222,12 +3836,47 @@ def job_status(remote_job_id: str) -> Optional[Dict[str, Any]]:
     "submittedAt": job.get("submittedAt") or "",
     "startedAt": job.get("startedAt") or "",
     "finishedAt": job.get("finishedAt") or "",
+    "timings": {
+      "routeMs": (job.get("route") or {}).get("routeElapsedMs"),
+      "queueWaitMs": round(max(0.0, (float(job.get("startedEpoch") or 0) - float(job.get("submittedEpoch") or 0)) * 1000), 3)
+      if job.get("startedEpoch") and job.get("submittedEpoch") else None,
+      "runtimeMs": round(float(job.get("executionSeconds") or 0) * 1000, 3)
+      if job.get("executionSeconds") else None
+    },
     "executionHostId": job.get("executionHostId") or "",
     "deviceId": job.get("deviceId") or "",
     "source": job.get("source") or {"hostId": "unknown"},
     "route": job.get("route") or {},
     "forwarded": bool(job.get("forwarded", False))
   }
+
+
+def wait_job_status(remote_job_id: str, timeout_ms: int = 20000) -> Optional[Dict[str, Any]]:
+  timeout = max(0, min(25000, int(timeout_ms)))
+  deadline = time.monotonic() + timeout / 1000.0
+  while True:
+    with _LOCK:
+      job = _JOBS.get(remote_job_id)
+      forwarded = bool(job and job.get("forwarded"))
+    if forwarded:
+      remaining_ms = max(0, int((deadline - time.monotonic()) * 1000))
+      refresh_forwarded_job(remote_job_id, remaining_ms)
+      return job_status(remote_job_id, refresh=False)
+
+    status = job_status(remote_job_id, refresh=False)
+    if status is None or normalize_text(status.get("status")).lower() in {"success", "fail", "cancelled"}:
+      return status
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+      return status
+    with _LOCK:
+      event = _JOB_STATUS_EVENTS.setdefault(remote_job_id, threading.Event())
+      event.clear()
+    # Recheck after clearing to avoid missing a completion signal between the read and wait.
+    current = job_status(remote_job_id, refresh=False)
+    if current is None or normalize_text(current.get("status")).lower() in {"success", "fail", "cancelled"}:
+      return current
+    event.wait(remaining)
 
 
 def prioritize_job(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -7943,6 +8592,7 @@ def hold_job_for_runtime_maintenance(remote_job_id: str) -> None:
       "status": "queued",
       "message": "held for VLIW runtime maintenance",
       "startedAt": "",
+      "startedEpoch": None,
       "finishedAt": "",
       "result": None,
       "error": None
@@ -8095,6 +8745,7 @@ def execute_registered_job(remote_job_id: str, runtime_registry: Dict[str, Dict[
           job["status"] = "running"
           job["message"] = "running"
           job["startedAt"] = utc_now_iso()
+          job["startedEpoch"] = None
           try:
             persist_durable_job(job)
           except Exception as err:
@@ -8154,14 +8805,15 @@ def execute_registered_job(remote_job_id: str, runtime_registry: Dict[str, Dict[
         if not current:
           raise RuntimeError(f"job disappeared while waiting for GPU capacity: {remote_job_id}")
         if current.get("status") != "queued" or current.get("message") != "waiting for GPU capacity":
-          previous = (current.get("status"), current.get("message"), current.get("startedAt"))
+          previous = (current.get("status"), current.get("message"), current.get("startedAt"), current.get("startedEpoch"))
           current["status"] = "queued"
           current["message"] = "waiting for GPU capacity"
           current["startedAt"] = ""
+          current["startedEpoch"] = None
           try:
             persist_durable_job(current)
           except Exception as persist_error:
-            current["status"], current["message"], current["startedAt"] = previous
+            current["status"], current["message"], current["startedAt"], current["startedEpoch"] = previous
             raise RuntimeError(
               f"could not checkpoint capacity wait for {remote_job_id}: {normalize_text(persist_error)}"
             ) from persist_error
@@ -8234,12 +8886,14 @@ def execute_registered_job(remote_job_id: str, runtime_registry: Dict[str, Dict[
                 current["status"] = "running"
                 current["message"] = "checking GPU capacity"
                 current["startedAt"] = utc_now_iso()
+                current["startedEpoch"] = None
                 try:
                   persist_durable_job(current)
                 except Exception as persist_error:
                   current["status"] = "queued"
                   current["message"] = f"durable queue checkpoint failed; job remains queued: {normalize_text(persist_error)}"
                   current["startedAt"] = ""
+                  current["startedEpoch"] = None
                   raise RuntimeError(
                     f"could not checkpoint resumed capacity check for {remote_job_id}: {normalize_text(persist_error)}"
                   ) from persist_error
@@ -8262,12 +8916,14 @@ def execute_registered_job(remote_job_id: str, runtime_registry: Dict[str, Dict[
         current["status"] = "running"
         current["message"] = "running"
         current["startedAt"] = utc_now_iso()
+        current["startedEpoch"] = time.time()
         try:
           persist_durable_job(current)
         except Exception as persist_error:
           current["status"] = "queued"
           current["message"] = f"durable queue checkpoint failed; job remains queued: {normalize_text(persist_error)}"
           current["startedAt"] = ""
+          current["startedEpoch"] = None
           raise RuntimeError(
             f"could not checkpoint GPU execution for {remote_job_id}: {normalize_text(persist_error)}"
           ) from persist_error
@@ -8297,6 +8953,8 @@ def execute_registered_job(remote_job_id: str, runtime_registry: Dict[str, Dict[
           current["result"] = result
           current["error"] = None
           current["finishedAt"] = utc_now_iso()
+          current["finishedEpoch"] = time.time()
+          current["executionSeconds"] = max(0.0, time.monotonic() - execution_started) if execution_started is not None else None
           try:
             persist_durable_job(current)
           except Exception as persist_error:
@@ -8316,6 +8974,8 @@ def execute_registered_job(remote_job_id: str, runtime_registry: Dict[str, Dict[
             current["result"] = None
             current["error"] = None if cancelled else {"message": normalize_text(err) or "job failed"}
             current["finishedAt"] = utc_now_iso()
+            current["finishedEpoch"] = time.time()
+            current["executionSeconds"] = max(0.0, time.monotonic() - execution_started) if execution_started is not None else None
             try:
               persist_durable_job(current)
             except Exception as persist_error:
@@ -8324,6 +8984,7 @@ def execute_registered_job(remote_job_id: str, runtime_registry: Dict[str, Dict[
       if execution_started is not None and call_identity:
         try:
           generation = ollama_generation_metrics(call_result) if call_identity["runtimeName"] == "ollama" else {}
+          usage = chat_generation_metrics(call_result)
           record_runtime_call(
             host_id=execution_host_id,
             runtime_name=call_identity["runtimeName"],
@@ -8331,8 +8992,14 @@ def execute_registered_job(remote_job_id: str, runtime_registry: Dict[str, Dict[
             job_kind=call_identity["jobKind"],
             execution_seconds=max(0.000001, time.monotonic() - execution_started),
             outcome=outcome,
-            output_tokens=generation.get("output_tokens"),
-            generation_seconds=generation.get("generation_seconds")
+            output_tokens=generation.get("output_tokens") or usage.get("output_tokens"),
+            generation_seconds=generation.get("generation_seconds"),
+            prompt_tokens=generation.get("prompt_tokens") or usage.get("prompt_tokens"),
+            cached_prompt_tokens=usage.get("cached_prompt_tokens")
+          )
+          record_housekeeper_latency(
+            "runtime",
+            max(0.0, time.monotonic() - execution_started) * 1000
           )
         except Exception as err:
           print(f"[gpu-housekeeper] could not persist call observation: {normalize_text(err)}", flush=True)
@@ -8357,6 +9024,19 @@ def execute_registered_job(remote_job_id: str, runtime_registry: Dict[str, Dict[
         if not running_on_device:
           _RUNNING_JOB_IDS.pop(device_id, None)
         _RUNNING_JOB_ID = first_running_job_id()
+        if execution_started is not None and outcome in {"success", "fail", "cancelled"}:
+          current = _JOBS.get(remote_job_id)
+          if current:
+            current["executionSeconds"] = max(0.0, time.monotonic() - execution_started)
+            current["finishedEpoch"] = current.get("finishedEpoch") or time.time()
+            submitted_epoch = float(current.get("submittedEpoch") or 0)
+            started_epoch = float(current.get("startedEpoch") or 0)
+            if submitted_epoch and started_epoch:
+              record_housekeeper_latency("queue", max(0.0, started_epoch - submitted_epoch) * 1000)
+            try:
+              persist_durable_job(current)
+            except Exception as persist_error:
+              print(f"[gpu-housekeeper] could not persist completed job timing {remote_job_id}: {normalize_text(persist_error)}", flush=True)
   finally:
     if getattr(_JOB_CONTEXT, "cancel_event", None) is cancel_event:
       del _JOB_CONTEXT.cancel_event
@@ -8527,12 +9207,27 @@ class Handler(BaseHTTPRequestHandler):
       json_response(self, 200, parse_runtime_status(entry))
       return
 
-    if self.path.startswith("/job/"):
-      remote_job_id = self.path[len("/job/"):].strip()
+    request_url = urlsplit(self.path)
+    if request_url.path.startswith("/job/"):
+      path_parts = request_url.path[len("/job/"):].strip("/").split("/")
+      wait_requested = len(path_parts) == 2 and path_parts[1] == "wait"
+      if len(path_parts) not in {1, 2} or (len(path_parts) == 2 and not wait_requested):
+        json_response(self, 404, {"error": "not found"})
+        return
+      remote_job_id = unquote(path_parts[0]).strip()
       if not remote_job_id:
         json_response(self, 400, {"error": "job id required"})
         return
-      status = job_status(remote_job_id)
+      if wait_requested:
+        raw_timeout = (parse_qs(request_url.query).get("timeoutMs") or ["20000"])[0]
+        try:
+          timeout_ms = max(0, min(25000, int(raw_timeout)))
+        except (TypeError, ValueError):
+          json_response(self, 400, {"error": "timeoutMs must be an integer"})
+          return
+        status = wait_job_status(remote_job_id, timeout_ms)
+      else:
+        status = job_status(remote_job_id)
       if status is None:
         json_response(self, 404, {"error": "job not found"})
         return
@@ -8653,7 +9348,13 @@ class Handler(BaseHTTPRequestHandler):
           start_registered_job(normalize_text(result.get("remoteJobId")), self.runtime_registry)
         json_response(self, 200, result)
       else:
-        json_response(self, 400, result)
+        status = 503 if result.get("retryable") else 400
+        json_response(
+          self,
+          status,
+          result,
+          headers={"Retry-After": "1"} if status == 503 else None
+        )
       return
 
     if self.path == "/submit":
@@ -8675,7 +9376,13 @@ class Handler(BaseHTTPRequestHandler):
           start_registered_job(normalize_text(result.get("remoteJobId")), self.runtime_registry)
         json_response(self, 200, result)
       else:
-        json_response(self, 400, result)
+        status = 503 if result.get("retryable") else 400
+        json_response(
+          self,
+          status,
+          result,
+          headers={"Retry-After": "1"} if status == 503 else None
+        )
       return
 
     if self.path == "/cancel":
@@ -8841,6 +9548,12 @@ def main() -> None:
       set_startup_status("restoring")
       try:
         Handler.runtime_registry = load_runtime_registry()
+        restore_session_affinity_state()
+        threading.Thread(
+          target=session_affinity_persistence_loop,
+          name="gpu-session-affinity-state",
+          daemon=True
+        ).start()
         restored_job_ids = restore_persisted_jobs()
         threading.Thread(
           target=ollama_gpu_watchdog_loop,
@@ -8857,6 +9570,12 @@ def main() -> None:
         threading.Thread(
           target=peer_health_monitor_loop,
           name="gpu-peer-health-monitor",
+          daemon=True
+        ).start()
+        threading.Thread(
+          target=strata_cache_metrics_loop,
+          args=(Handler.runtime_registry,),
+          name="gpu-strata-cache-metrics",
           daemon=True
         ).start()
         for remote_job_id in restored_job_ids:
