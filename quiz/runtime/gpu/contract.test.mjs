@@ -20,7 +20,8 @@ test("gpu contract queue envelope normalization works", () => {
     lane: " FAST ",
     queuedAt: "2026-03-01T10:00:00.000Z",
     retryCount: 2,
-    payloadSentence: { mood: "do", be: "gpu verify", ob: { text: "hello" } }
+    payloadSentence: { mood: "do", be: "gpu verify", ob: { text: "hello" } },
+    targetHostId: "SWAC"
   });
 
   assert.equal(envelope.handleId, "handle-one");
@@ -29,6 +30,7 @@ test("gpu contract queue envelope normalization works", () => {
   assert.equal(envelope.intent, "verify");
   assert.equal(envelope.lane, "fast");
   assert.equal(envelope.retryCount, 2);
+  assert.equal(envelope.targetHostId, "swac");
   assert.deepEqual(envelope.dependsOnHandles, []);
   assert.ok(envelope.payloadSentence);
   assert.doesNotThrow(() => assertGpuQueueEnvelope(envelope));

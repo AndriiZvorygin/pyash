@@ -79,10 +79,11 @@ node command/pyash.mjs configure mind --backend strata --host http://127.0.0.1:8
 
 Pyash sends requests to `http://127.0.0.1:8081/v1/chat/completions`. The Strata runner uses a local placeholder bearer token by default so it never falls through to Codex OAuth; if Strata API-key auth is enabled, provide that key through `STRATA_API_KEY` outside the repository.
 
-In the coding saddle, `/think none|low|medium|high` controls Strata's
-per-request reasoning effort; `off` and `on` are aliases for `none` and
-`high`. `/context` reads the supported Strata sizes from Housekeeper. Choosing
-one updates only `--max-context` in the configured Strata launch profile, then
+In the coding saddle, `/think off|low|high|xhigh` controls Strata's
+per-request reasoning effort; `none` and `on` are aliases for `off` and
+`high`. These are the effort values accepted by the Strata endpoint.
+`/context` reads the supported Strata sizes from Housekeeper. Choosing one
+updates only `--max-context` in the configured Strata launch profile, then
 restarts the lazy server while holding the GPU gate. The model stays unloaded
 until the next request. For Ollama, `/context` selects a request-level
 `num_ctx` preset (4K through 64K), and `/think on|off` sends Ollama's boolean
@@ -170,6 +171,32 @@ plane instead of letting a caller race a resident model directly.
 For a local Strata endpoint, the mind runner infers the co-located Housekeeper
 at `http://localhost:18886`; remote GPU hosts should set
 `PYA_GPU_HOUSEKEEPER_URL` explicitly.
+
+## Optional llama.cpp Mind
+
+Pyash can use a llama.cpp `llama-server` endpoint as a GPU Housekeeper-managed
+mind. The server must expose `/health`, `/v1/models`, and
+`/v1/chat/completions`; for a local server use a loopback-only listener such as
+`http://127.0.0.1:8082`.
+
+```sh
+node command/pyash.mjs configure mind --backend llama.cpp --host http://127.0.0.1:8082 --model GigaChat4-37B-A4B-Q4_K_M
+```
+
+Register the same endpoint in Housekeeper with
+`GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_URL`. Set
+`PYA_LLAMACPP_VRAM_REQUIRED_MB` in Pyash to the model's measured GPU memory
+requirement; Housekeeper uses it for admission and queues the chat request.
+For optional server authentication, configure
+`LLAMACPP_API_KEY` in the Pyash environment for model discovery and
+`GPU_HOUSEKEEPER_LLAMACPP_API_KEY` in the Housekeeper environment for chat
+requests. When the endpoint is a Docker container, set
+`GPU_HOUSEKEEPER_LLAMACPP_CONTAINER` so the idle reaper can stop it safely.
+Housekeeper can instead launch a native server
+with `GPU_HOUSEKEEPER_LLAMACPP_COMMAND` plus `GPU_HOUSEKEEPER_LLAMACPP_ARGS` (a
+JSON array); its binary, model, and accelerator libraries must be accessible
+inside the Housekeeper container. Externally managed servers remain running
+after requests.
 
 The Housekeeper's Strata activity probe uses Strata's own in-flight and
 last-request status, and refuses to discharge it when those fields are absent

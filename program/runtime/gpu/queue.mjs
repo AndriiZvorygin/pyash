@@ -147,6 +147,7 @@ function envelopeToText(envelope = {}) {
     { key: "intent", type: "text", value: quotePyashText(String(envelope.intent ?? "")) },
     { key: "payload", type: "text", value: quotePyashText(payloadSentenceText) },
     { key: "host id", type: "text", value: quotePyashText(String(envelope.hostId ?? "")) },
+    { key: "target host id", type: "text", value: quotePyashText(String(envelope.targetHostId ?? "")) },
     { key: "device id", type: "text", value: quotePyashText(String(envelope.deviceId ?? "")) },
     { key: "service name", type: "text", value: quotePyashText(String(envelope.serviceName ?? "")) },
     { key: "residency name", type: "text", value: quotePyashText(String(envelope.residencyName ?? "")) },
@@ -180,6 +181,7 @@ function envelopeFromText(text) {
     retryCount: 0,
     payloadSentence: null,
     hostId: "",
+    targetHostId: "",
     deviceId: "",
     serviceName: "",
     residencyName: "",
@@ -211,6 +213,7 @@ function envelopeFromText(text) {
       }
     }
     if (entry.key === "host id") out.hostId = String(parsePyashQuotedText(entry.valueRaw) ?? "").trim();
+    if (entry.key === "target host id") out.targetHostId = String(parsePyashQuotedText(entry.valueRaw) ?? "").trim().toLowerCase();
     if (entry.key === "device id") out.deviceId = String(parsePyashQuotedText(entry.valueRaw) ?? "").trim();
     if (entry.key === "service name") out.serviceName = String(parsePyashQuotedText(entry.valueRaw) ?? "").trim();
     if (entry.key === "residency name") out.residencyName = String(parsePyashQuotedText(entry.valueRaw) ?? "").trim();

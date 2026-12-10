@@ -126,6 +126,7 @@ test("gpu mind preserves an explicit VRAM request in the durable Housekeeper env
     kind: "ollama-generate",
     model: "qwen3.5:9b",
     prompt: "Return one short greeting.",
+    housekeeperTargetHostId: "SWAC",
     resourceRequest: { vramRequiredMb: 16000, ramRequiredMb: 4000 }
   });
   await run(`su name gpu mind explicit ob text ${JSON.stringify(spec)} vyah start future be gpu mind do`);
@@ -152,6 +153,8 @@ test("gpu mind preserves an explicit VRAM request in the durable Housekeeper env
 
   assert.equal(submitted[0]?.jobSpec?.resourceRequest?.vramRequiredMb, 16000);
   assert.equal(submitted[0]?.jobSpec?.resourceRequest?.ramRequiredMb, 4000);
+  assert.equal(submitted[0]?.targetHostId, "swac");
+  assert.equal(Object.hasOwn(submitted[0]?.jobSpec ?? {}, "housekeeperTargetHostId"), false);
 });
 
 

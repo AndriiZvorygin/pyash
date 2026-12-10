@@ -16,7 +16,8 @@ import {
   readSessionReplay,
   normalizeHistoryWindow,
   beginSessionTurn,
-  completeSessionTurn
+  completeSessionTurn,
+  scheduleSessionSummaryUpdate
 } from "../program/agent/session.mjs";
 
 function todayDate() {
@@ -146,6 +147,28 @@ test("session history window normalization is deterministic", () => {
   assert.equal(normalizeHistoryWindow(-4, { defaultPairs: 8 }), 0);
   assert.equal(normalizeHistoryWindow(3.7, { defaultPairs: 8 }), 3);
   assert.equal(normalizeHistoryWindow(9999, { defaultPairs: 8, maxPairs: 200 }), 200);
+});
+
+test("session summary updates start asynchronously and serialize per agent house", async () => {
+  const agentHouse = path.resolve(`/tmp/pyash-summary-queue-${process.pid}`);
+  const events = [];
+  let releaseFirst;
+  const first = scheduleSessionSummaryUpdate({ agentHouse }, async () => {
+    events.push("first started");
+    await new Promise(resolve => { releaseFirst = resolve; });
+    events.push("first finished");
+  });
+  const second = scheduleSessionSummaryUpdate({ agentHouse }, async () => {
+    events.push("second started");
+  });
+
+  assert.deepEqual(events, []);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(events, ["first started"]);
+  releaseFirst();
+  await Promise.all([first, second]);
+
+  assert.deepEqual(events, ["first started", "first finished", "second started"]);
 });
 
 test("readSessionMessages enforces stable truncation by pair window", async () => {

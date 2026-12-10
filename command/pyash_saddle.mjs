@@ -102,6 +102,7 @@ import {
   formatSaddleStatus,
   listSaddleBackendOptions,
   listSaddleMindNames,
+  buildSaddleMindRelayProfiles,
   normalizeSaddleBackend,
   normalizeSaddleHost,
   normalizeSaddleModel,
@@ -199,6 +200,31 @@ function resolveSaddleHousekeeperUrl(cwd = process.cwd()) {
 
 function isLocalModelBackend(backend) {
   return ["ollama", "strata"].includes(normalizeSaddleBackend(backend));
+}
+
+export async function resolveSaddleContextWindow({
+  backend,
+  model,
+  housekeeperUrl,
+  housekeeperAdapterFactory = createGpuHousekeeperAdapter
+} = {}) {
+  const normalizedBackend = normalizeSaddleBackend(backend);
+  if (normalizedBackend === "zai") {
+    return { contextWindow: getZaiCodexContextWindow({ model }), error: "" };
+  }
+  if (normalizedBackend !== "strata") return { contextWindow: null, error: "" };
+
+  try {
+    const status = await housekeeperAdapterFactory({ baseUrl: housekeeperUrl })
+      .getStrataContext({ timeoutMs: 5000 });
+    const contextWindow = Number(status?.contextLength);
+    if (!Number.isSafeInteger(contextWindow) || contextWindow < 1) {
+      throw new Error("Housekeeper returned an invalid Strata context length");
+    }
+    return { contextWindow, error: "" };
+  } catch (error) {
+    return { contextWindow: null, error: String(error?.message ?? error) };
+  }
 }
 
 export async function withLocalModelsManaged(backend, housekeeperUrl, action) {
@@ -445,6 +471,10 @@ export async function prepareSaddle({
   setEntryModulePath(resolvedCwd);
   forget();
   await loadDefaultConfig({ cwd: resolvedRuntimeRoot, interpretFn: interpret, entryPath: path.join(resolvedRuntimeRoot, "saddle.pya") });
+  for (const relayProfile of buildSaddleMindRelayProfiles(remember("mind relays"))) {
+    if (remember(relayProfile.su.name)?.be === "mind") continue;
+    doRemember(relayProfile);
+  }
   await importSaddleBashTools();
   const newspaperMaximumBytes = Number(configValue("newspaper maximum bytes", 524288000));
   const newspaperSegmentMaximumBytes = Number(configValue("newspaper segment maximum bytes", 4194304));
@@ -990,6 +1020,22 @@ async function main() {
   let steeringInterruptPromise = null;
 
   const saddleHousekeeper = () => createGpuHousekeeperAdapter({ baseUrl: config.housekeeperUrl });
+  const refreshContextWindow = async ({ targetBackend = backend, targetModel = model } = {}) => {
+    const previousContextWindow = contextWindow;
+    const result = await resolveSaddleContextWindow({
+      backend: targetBackend,
+      model: targetModel,
+      housekeeperUrl: config.housekeeperUrl
+    });
+    contextWindow = result.contextWindow;
+    if (targetBackend === "zai" && contextWindow) {
+      contextWindow = Math.min(previousContextWindow || contextWindow, getZaiModelContextLimit({ model: targetModel }));
+    }
+    if (targetBackend === "strata" && result.error) {
+      writeLine(`Strata context unavailable from Housekeeper: ${result.error}; Saddle will use its conservative 8,192-token estimate until /context can reconnect`);
+    }
+    return contextWindow;
+  };
   const getOllamaContextOptions = async () => {
     let modelContextLength = getSaddleOllamaModelContextLength({ models: ollamaModelCatalog, model });
     if (!modelContextLength) {
@@ -1219,7 +1265,7 @@ async function main() {
       host = normalizeSaddleHost(recent.host || configured.host);
     }
     mindModels.set(mindName, model);
-    contextWindow = backend === "zai" ? getZaiCodexContextWindow({ model }) : null;
+    await refreshContextWindow();
     thinkSetting = resolveSaddleThinkSetting({
       backend,
       savedEffort: saved.reasoningEffort || config.recentModelProfile.reasoningEffort,
@@ -1363,7 +1409,7 @@ async function main() {
         ? ["low", "medium", "high", "xhigh", "max"]
         : backend === "zai"
           ? ["low", "high", "max"]
-          : ["none", "low", "medium", "high"];
+          : ["off", "low", "high", "xhigh"];
     thinkPicker = options.map((value) => ({ model: value, value, label: value }));
     const defaultEffortLabel = backend === "minimax"
       ? "provider default"
@@ -1577,11 +1623,7 @@ async function main() {
       modelPickerTarget = null;
       model = normalizeSaddleModel(selected.model, model);
       mindModels.set(mindName, model);
-      if (backend === "zai") {
-        contextWindow = Math.min(contextWindow || getZaiCodexContextWindow({ model }), getZaiModelContextLimit({ model }));
-      } else {
-        contextWindow = null;
-      }
+      await refreshContextWindow();
       thinkSetting = resolveSaddleThinkSetting({
         backend,
         savedEffort: backend === previousBackend ? previousEffort : "",
@@ -1665,7 +1707,7 @@ async function main() {
       backend = nextProfile.backend;
       host = nextProfile.host;
       model = normalizeSaddleModel(mindModels.get(mindName) || nextProfile.model);
-      contextWindow = backend === "zai" ? getZaiCodexContextWindow({ model }) : null;
+      await refreshContextWindow();
       thinkSetting = resolveSaddleThinkSetting({
         backend,
         savedEffort: backend === previousBackend ? previousEffort : "",
@@ -1758,7 +1800,7 @@ async function main() {
         writeLine(backend === "ollama"
           ? "Ollama accepts /think on or /think off"
           : backend === "strata"
-            ? "Strata accepts /think none, low, medium, high, on, or off"
+            ? "Strata accepts /think off, low, high, or xhigh; none aliases off and on aliases high"
             : backend === "minimax"
               ? "MiniMax accepts /think low, medium, high, xhigh, or max; thinking cannot be disabled for M3.1 Flash"
               : backend === "zai"
@@ -1799,7 +1841,7 @@ async function main() {
       }
       model = normalizeSaddleModel(requested, model);
       mindModels.set(mindName, model);
-      contextWindow = backend === "zai" ? getZaiCodexContextWindow({ model }) : null;
+      await refreshContextWindow();
       thinkSetting = resolveSaddleThinkSetting({
         backend,
         savedEffort: thinkSetting?.value,
@@ -2105,6 +2147,7 @@ async function main() {
   activeSaddleResizeHandler = createSaddleResizeRedrawHandler(() => saddleUi.draw());
   process.stdout.on("resize", activeSaddleResizeHandler);
 
+  await refreshContextWindow();
   await showStatus();
   writeLine(`[trace] newspaper: ${saddleTrace.journalPath} · artifacts: ${path.join(config.worldRoot, "artifacts", saddleTrace.runId)}`);
   await restoreSessionHistory({ detail: `model selection source: ${config.selectionSource}` });

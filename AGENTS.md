@@ -52,6 +52,7 @@ This guide keeps contributions consistent for the Pyash codebase.
 
 ## Commit & Pull Request Guidelines
 - Commits are short, imperative, and lower case (e.g., `added pretty printing tests`). Group related changes and avoid noise commits.
+- AI-assisted commits include a `Model-Signoff:` trailer naming the exact model identifier that reviewed and approved the commit. Use the identifier exposed by the runtime; if it is not exposed, write `Model-Signoff: unavailable (runtime did not expose exact model ID)` and do not infer it from a model family. This trailer records review metadata; it is not a cryptographic signature or a DCO sign-off.
 - Make a git commit after every major change so history stays reviewable.
 - Unless the user explicitly says otherwise, a completed requested change must be committed and pushed to the configured remote workflow after validation. Preserve unrelated WIP and use the repository's dual-remote helper when applicable.
 - Remote commits on `dev` are a synchronization step, not a reason to stop or defer a push. Fetch both configured remotes, inspect their `dev` tips and local `dev` commits, then merge remote `dev` commits into the current `dev` branch; preserve local commits and make no force-pushes. If `origin/dev` and `github/dev` differ, merge both tips before publishing.

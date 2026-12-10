@@ -616,7 +616,8 @@ export function normalizeSaddleBackend(value, fallback = "ollama") {
     ["minimax command mind", "minimax"],
     ["zai command mind", "zai"],
     ["vllm command mind", "vllm"],
-    ["strata command mind", "strata"]
+    ["strata command mind", "strata"],
+    ["local model command mind", "llama.cpp"]
   ]);
   return aliases.get(normalized) || normalized || fallback;
 }
@@ -638,8 +639,8 @@ export function normalizeSaddleThinkSelection(value, backend) {
     return null;
   }
   if (provider === "strata") {
-    const effort = selected === "off" ? "none" : selected === "on" ? "high" : selected;
-    if (["none", "low", "medium", "high"].includes(effort)) {
+    const effort = ["none", "off"].includes(selected) ? "off" : selected === "on" ? "high" : selected;
+    if (["off", "low", "high", "xhigh"].includes(effort)) {
       return { value: effort, think: null, reasoningEffort: effort };
     }
   }
@@ -693,6 +694,30 @@ export function resolveSaddleMindProfile({
   return { mindName: name, backend, model, host };
 }
 
+export function buildSaddleMindRelayProfiles(relayMap) {
+  const entries = relayMap?.ob?.map ?? relayMap?.map ?? {};
+  const relays = new Map();
+  for (const [key, fact] of Object.entries(entries)) {
+    const match = key.match(/^relay (.+) (source|backend|host|model|reasoning effort)$/u);
+    if (!match) continue;
+    const [, name, field] = match;
+    const relay = relays.get(name) ?? {};
+    relay[field] = mindFieldValue(fact?.ob ?? fact);
+    relays.set(name, relay);
+  }
+
+  return [...relays.entries()]
+    .filter(([, relay]) => normalizeSaddleBackend(relay.backend, ""))
+    .map(([name, relay]) => ({
+      mood: "ya",
+      su: { name },
+      be: "mind",
+      ...(relay.model ? { as: { name: relay.model } } : {}),
+      fromstate: { text: relay.backend },
+      ...(relay.host ? { from: { text: relay.host } } : {})
+    }));
+}
+
 export function listSaddleMindNames({ minds = [], activeMindName = "coding saddle" } = {}) {
   const active = normalizeText(activeMindName).toLowerCase();
   const names = [...new Set((Array.isArray(minds) ? minds : [])
@@ -710,6 +735,7 @@ export function listSaddleMindNames({ minds = [], activeMindName = "coding saddl
 const SADDLE_BACKEND_LABELS = new Map([
   ["ollama", "Ollama"],
   ["strata", "Strata"],
+  ["llama.cpp", "llama.cpp"],
   ["zai", "Z.AI"],
   ["openai", "OpenAI"],
   ["minimax", "MiniMax"],
@@ -718,7 +744,7 @@ const SADDLE_BACKEND_LABELS = new Map([
   ["vllm", "vLLM"]
 ]);
 
-const SADDLE_BACKEND_ORDER = ["ollama", "strata", "zai", "openai", "minimax", "openrouter", "litellm", "vllm"];
+const SADDLE_BACKEND_ORDER = ["ollama", "strata", "llama.cpp", "zai", "openai", "minimax", "openrouter", "litellm", "vllm"];
 
 export function listSaddleBackendOptions({
   minds = [],
@@ -860,7 +886,7 @@ export async function discoverSaddleModels({
   if (typeof fetchFn !== "function") {
     return { models: [...new Set(configured)], available: false, error: "model discovery is unavailable" };
   }
-  const localBackend = ["ollama", "strata"].includes(normalizedBackend);
+  const localBackend = ["ollama", "strata", "llama.cpp"].includes(normalizedBackend);
   if (!localBackend) {
     return {
       models: [...new Set(configured)],
@@ -887,14 +913,17 @@ export async function discoverSaddleModels({
     });
     if (!response?.ok) throw new Error(`model catalogue returned HTTP ${response?.status ?? "unknown"}`);
     const payload = await response.json();
-    const entries = normalizedBackend === "strata"
+    const entries = normalizedBackend === "strata" || normalizedBackend === "llama.cpp"
       ? (Array.isArray(payload?.data) ? payload.data : Array.isArray(payload?.models) ? payload.models : [])
       : (Array.isArray(payload?.models) ? payload.models : []);
     const discovered = entries.map((entry) => {
       if (typeof entry === "string") return entry;
       return entry?.id ?? entry?.name ?? entry?.model ?? "";
     }).map(normalizeText).filter(Boolean);
-    const models = [...new Set([...configured, ...discovered])];
+    const configuredModels = normalizedBackend === "strata" && discovered.length
+      ? configured.filter((model) => model.toLowerCase() !== "strata")
+      : configured;
+    const models = [...new Set([...configuredModels, ...discovered])];
     return {
       models,
       modelCatalog: normalizedBackend === "ollama" ? entries : [],
@@ -924,7 +953,7 @@ export function formatSaddleModelPicker({ models = [], currentModel = "", curren
     const label = normalizeText(entry.label)
       || (backend && backend !== "ollama" ? `${backend}: ${model}` : model);
     const host = normalizeText(entry.host);
-    const location = backend && !["ollama", "strata"].includes(backend) && host ? ` @ ${host}` : "";
+    const location = backend && !["ollama", "strata", "llama.cpp"].includes(backend) && host ? ` @ ${host}` : "";
     const marker = model === normalizeText(currentModel)
       && (!normalizeText(currentBackend) || !backend || backend === normalizeText(currentBackend).toLowerCase())
       ? " (current)"
@@ -988,7 +1017,7 @@ export function buildSaddleMindSentence({
     sentence.contextWindow = Number(contextWindow);
   }
   if (typeof think === "boolean") sentence.think = think;
-  if (["none", "low", "medium", "high", "xhigh", "max"].includes(String(reasoningEffort ?? "").trim().toLowerCase())) {
+  if (["off", "none", "low", "medium", "high", "xhigh", "max"].includes(String(reasoningEffort ?? "").trim().toLowerCase())) {
     sentence.reasoningEffort = String(reasoningEffort).trim().toLowerCase();
   }
   return sentence;
@@ -1014,7 +1043,7 @@ export function formatSaddleStatus({
       : queue && typeof queue === "object"
         ? (Number(queue.total ?? queue.runtime ?? queue.input ?? queue.queueDepth ?? 0) || 0)
         : Number(queue ?? 0) || 0;
-  const localBackend = ["ollama", "strata"].includes(normalizeSaddleBackend(backend));
+  const localBackend = ["ollama", "strata", "llama.cpp"].includes(normalizeSaddleBackend(backend));
   return [
     `mind: ${normalizeText(mindName) || "mind"}`,
     `model: ${normalizeSaddleModel(model)}`,

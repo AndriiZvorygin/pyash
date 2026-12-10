@@ -646,6 +646,30 @@ class HousekeeperDurableQueueTests(unittest.TestCase):
     self.assertEqual(restored["status"], "success")
     self.assertEqual(restored["result"], {"answer": "complete"})
 
+  def test_profile_is_not_marked_loaded_before_capacity_admission(self):
+    remote_job_id = "job-capacity-profile-order"
+    profile_name = "strata-capacity-profile-order-test"
+    server._JOBS[remote_job_id] = {
+      "remoteJobId": remote_job_id, "handleId": "handle-capacity-profile-order",
+      "runtimeName": "strata", "profileName": profile_name,
+      "jobSpec": {"kind": "strata-chat"}, "deviceId": "gpu0",
+      "status": "queued", "message": "queued", "submittedAt": "now",
+      "startedAt": "", "finishedAt": "", "source": {"hostId": "test"},
+      "forwarded": False
+    }
+    observed = []
+
+    def execute(_job, _registry, **callbacks):
+      observed.append(server._PROFILES.get(profile_name))
+      callbacks["on_capacity_ready"]()
+      return {"text": "complete"}
+
+    with patch.object(server, "execute_job", side_effect=execute):
+      server.execute_registered_job(remote_job_id, {"strata": {"runtimeName": "strata"}})
+
+    self.assertEqual(observed, [None])
+    self.assertEqual(server._JOBS[remote_job_id]["status"], "success")
+
   def test_capacity_wait_releases_device_gate_for_idle_runtime_reaper(self):
     job = {
       "remoteJobId": "job-capacity-wait", "runtimeName": "test-runtime",
@@ -1467,6 +1491,73 @@ class HousekeeperOllamaTests(unittest.TestCase):
     })
     self.assertEqual(plan["decision"], "fits")
     self.assertTrue(plan["targetProfileLoaded"])
+
+  def test_strata_job_reuses_admission_status_for_readiness_and_inference(self):
+    server.parse_nvidia_smi = lambda: {
+      "available": True,
+      "devices": [{"deviceId": "gpu0", "vramTotalMb": 24576, "vramUsedMb": 24000, "vramFreeMb": 576}],
+    }
+    entry = {"runtimeName": "strata", "dischargeKind": "strata"}
+    registry = {"strata": entry}
+    calls = []
+
+    def fake_request(pathname, payload=None, timeout_sec=30):
+      calls.append(pathname)
+      if pathname == "/v1/status":
+        return {"service": "strata", "status": "running", "loaded": True}
+      return {"choices": [{"message": {"content": "warm reply"}}]}
+
+    previous_cache = getattr(server._JOB_CONTEXT, "strata_status_cache", None)
+    server._JOB_CONTEXT.strata_status_cache = {}
+    server.request_strata_json = fake_request
+    try:
+      result = server.execute_job({
+        "runtimeName": "strata",
+        "profileName": "warm-strata-test",
+        "jobSpec": {
+          "kind": "strata-chat",
+          "resourceRequest": {"vramRequiredMb": 20000},
+          "payload": {"model": "warm-strata-test", "messages": []},
+        },
+      }, registry)
+    finally:
+      if previous_cache is None:
+        del server._JOB_CONTEXT.strata_status_cache
+      else:
+        server._JOB_CONTEXT.strata_status_cache = previous_cache
+
+    self.assertEqual(result["choices"][0]["message"]["content"], "warm reply")
+    self.assertEqual(calls.count("/v1/status"), 1)
+    self.assertEqual(calls.count("/v1/chat/completions"), 1)
+
+  def test_stale_strata_profile_is_reconciled_against_provider_status(self):
+    server.parse_nvidia_smi = lambda: {
+      "available": True,
+      "devices": [{"deviceId": "gpu0", "vramTotalMb": 24576, "vramUsedMb": 24000, "vramFreeMb": 576}],
+    }
+    server.managed_gpu_processes = lambda _registry: {
+      "available": True, "runtimes": {"strata": {"usedMemoryMb": 0}}, "unmanagedProcesses": []
+    }
+    server.request_strata_json = lambda pathname, payload=None, timeout_sec=30: {
+      "service": "strata", "loaded": False
+    }
+    profile_name = "stale-strata-profile-test"
+    server._PROFILES[profile_name] = {
+      "profileName": profile_name, "runtimeName": "strata", "loaded": True
+    }
+
+    plan = server.capacity_plan_for_job({
+      "runtimeName": "strata",
+      "profileName": profile_name,
+      "jobSpec": {
+        "kind": "strata-chat",
+        "resourceRequest": {"vramRequiredMb": 20000},
+        "payload": {"model": profile_name, "messages": []},
+      },
+    }, {"strata": {"runtimeName": "strata", "dischargeKind": "strata"}})
+
+    self.assertEqual(plan["decision"], "insufficient")
+    self.assertFalse(plan.get("targetProfileLoaded", False))
 
   def test_ollama_residency_probe_distinguishes_cpu_from_gpu_models(self):
     server.request_ollama_json = lambda *_args, **_kwargs: {
@@ -2933,15 +3024,21 @@ class HousekeeperCapacityTests(unittest.TestCase):
     server._JOBS["ollama-waiting"] = {
       "runtimeName": "ollama", "status": "running", "message": "waiting for GPU capacity"
     }
+    server._JOBS["ollama-forwarded-active"] = {
+      "runtimeName": "ollama", "status": "running", "message": "running",
+      "executionHostId": "swac", "forwarded": True
+    }
     server.run_docker = lambda *_args, **_kwargs: {"success": True, "stdout": "quiet"}
-    activity = server.observe_runtime_activity("ollama", server.DEFAULT_RUNTIME_REGISTRY["ollama"])
+    with patch.object(server.Handler, "host_id", "mriczo"):
+      activity = server.observe_runtime_activity("ollama", server.DEFAULT_RUNTIME_REGISTRY["ollama"])
     self.assertEqual(activity["state"], "idle")
 
     server._JOBS["ollama-active"] = {
       "runtimeName": "ollama", "status": "running", "message": "running"
     }
     server.run_docker = lambda *_args, **_kwargs: self.fail("active execution must be checked before logs")
-    activity = server.observe_runtime_activity("ollama", server.DEFAULT_RUNTIME_REGISTRY["ollama"])
+    with patch.object(server.Handler, "host_id", "mriczo"):
+      activity = server.observe_runtime_activity("ollama", server.DEFAULT_RUNTIME_REGISTRY["ollama"])
     self.assertEqual(activity["state"], "active")
 
   def test_ollama_discharge_unloads_and_verifies_models(self):
@@ -3371,6 +3468,190 @@ class HousekeeperCapacityTests(unittest.TestCase):
     self.assertTrue(result["loaded"])
     self.assertEqual(urlopen.call_args.args[0].full_url, "http://127.0.0.1:8080/v1/status")
     run_docker.assert_not_called()
+
+
+class HousekeeperLlamaCppTests(unittest.TestCase):
+  def test_llama_cpp_runtime_is_registered_only_when_configured(self):
+    with patch.dict(os.environ, {
+      "GPU_HOUSEKEEPER_RUNTIME_REGISTRY": "",
+      "GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_URL": ""
+    }, clear=False):
+      self.assertNotIn("llama.cpp", server.load_runtime_registry())
+
+    with patch.dict(os.environ, {
+      "GPU_HOUSEKEEPER_RUNTIME_REGISTRY": "",
+      "GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_URL": "http://127.0.0.1:8082",
+      "GPU_HOUSEKEEPER_LLAMACPP_VRAM_REQUIRED_MB": "8000"
+    }, clear=False):
+      entry = server.load_runtime_registry()["llama.cpp"]
+
+    self.assertEqual(entry["runtimeMode"], "llama.cpp-openai")
+    self.assertEqual(entry["runtimeUrl"], "http://127.0.0.1:8082")
+    self.assertEqual(entry["minimumVramRequiredMb"], 8000)
+    self.assertEqual(entry["activityProbe"], "llama.cpp-housekeeper")
+    self.assertEqual(entry["dischargeKind"], "")
+
+  def test_llama_cpp_catalog_reads_openai_model_ids(self):
+    entry = {"runtimeName": "llama.cpp", "runtimeUrl": "http://127.0.0.1:8082"}
+    with patch.object(server, "parse_runtime_status", return_value={"status": "running", "loaded": True}), \
+         patch.object(server, "llama_cpp_model_names", return_value=["qwen3.5:9b", "qwen3.8:9b"]):
+      catalog = server.llama_cpp_model_catalog({"llama.cpp": entry})
+
+    self.assertTrue(catalog["available"])
+    self.assertEqual(catalog["models"], [{"name": "qwen3.5:9b"}, {"name": "qwen3.8:9b"}])
+
+  def test_llama_cpp_chat_executes_via_managed_endpoint_and_records_profile(self):
+    runtime_entry = {
+      "runtimeName": "llama.cpp", "runtimeMode": "llama.cpp-openai",
+      "runtimeUrl": "http://127.0.0.1:8082", "gpuExpected": True
+    }
+    registry = {"llama.cpp": runtime_entry}
+    job = {
+      "runtimeName": "llama.cpp", "profileName": "qwen3.8:9b",
+      "jobSpec": {
+        "kind": "llama.cpp-chat",
+        "payload": {"model": "qwen3.8:9b", "messages": [{"role": "user", "content": "hello"}]}
+      }
+    }
+    answer = {"choices": [{"message": {"content": "managed llama answer"}}]}
+    previous_profile = server._PROFILES.pop("qwen3.8:9b", None)
+    with patch.object(server, "ensure_runtime_ready") as ensure_ready, \
+         patch.object(server, "parse_runtime_status", return_value={"status": "running", "loaded": True}), \
+         patch.object(server, "request_llama_cpp_json", return_value=answer) as request:
+      try:
+        result = server.execute_llama_cpp_job(job, registry)
+        profile_after = dict(server._PROFILES["qwen3.8:9b"])
+      finally:
+        server._PROFILES.pop("qwen3.8:9b", None)
+        if previous_profile is not None:
+          server._PROFILES["qwen3.8:9b"] = previous_profile
+
+    ensure_ready.assert_called_once_with(registry, "llama.cpp")
+    request.assert_called_once()
+    self.assertEqual(request.call_args.args[0], "/v1/chat/completions")
+    self.assertEqual(request.call_args.args[1]["model"], "qwen3.8:9b")
+    self.assertFalse(request.call_args.args[1]["stream"])
+    self.assertEqual(result, answer)
+    self.assertTrue(profile_after["loaded"])
+
+  def test_llama_cpp_discharge_refuses_an_active_server(self):
+    entry = {"runtimeName": "llama.cpp", "dischargeKind": "llama.cpp"}
+    with patch.object(server, "observe_runtime_activity", return_value={"state": "active"}), \
+         patch.object(server, "runtime_action") as runtime_action:
+      result = server.discharge_runtime("llama.cpp", entry)
+
+    self.assertFalse(result["success"])
+    self.assertIn("active", result["reason"])
+    runtime_action.assert_not_called()
+
+
+class HousekeeperQwen4FastTests(unittest.TestCase):
+  def test_runtime_registry_records_context_and_caps_ready_time_at_sixty_seconds(self):
+    with patch.dict(os.environ, {
+      "GPU_HOUSEKEEPER_RUNTIME_REGISTRY": "",
+      "GPU_HOUSEKEEPER_QWEN4_FAST_RUNTIME_URL": "http://qwen4-fast:8082",
+      "GPU_HOUSEKEEPER_QWEN4_FAST_CONTAINER": "qwen4-fast",
+      "GPU_HOUSEKEEPER_QWEN4_FAST_CONTEXT_LENGTH": "1048576",
+      "GPU_HOUSEKEEPER_QWEN4_FAST_VRAM_REQUIRED_MB": "22500",
+      "GPU_HOUSEKEEPER_QWEN4_FAST_KEEP_WARM": "true",
+      "GPU_HOUSEKEEPER_QWEN4_FAST_READY_TIMEOUT_SEC": "600"
+    }, clear=False):
+      entry = server.load_runtime_registry()["qwen4_fast"]
+
+    self.assertEqual(entry["runtimeMode"], "qwen4-fast-openai")
+    self.assertEqual(entry["runtimeUrl"], "http://qwen4-fast:8082")
+    self.assertEqual(entry["containerName"], "qwen4-fast")
+    self.assertEqual(entry["defaultContextLength"], 1048576)
+    self.assertEqual(entry["minimumVramRequiredMb"], 22500)
+    self.assertEqual(entry["runtimeReadyTimeoutSec"], 60)
+    self.assertTrue(entry["keepWarm"])
+    self.assertEqual(entry["dischargeKind"], "qwen4_fast")
+
+  def test_status_and_catalog_read_qwen4_fast_openai_metadata(self):
+    entry = {
+      "runtimeName": "qwen4_fast", "runtimeMode": "qwen4-fast-openai",
+      "runtimeUrl": "http://qwen4-fast:8082", "containerName": "qwen4-fast",
+      "defaultContextLength": 1048576, "gpuExpected": True
+    }
+    with patch.object(server, "request_qwen4_fast_json", side_effect=[
+      {"status": "ok", "model": "qwen4-fast-1m-iq3_xxs", "backend": "iq3_xxs (kv=int4, max_seq=1048576, gpu=NVIDIA GeForce RTX 3090)"},
+      {"status": "ok", "model": "qwen4-fast-1m-iq3_xxs", "backend": "iq3_xxs (kv=int4, max_seq=1048576, gpu=NVIDIA GeForce RTX 3090)"},
+      {"data": [{"id": "qwen4-fast-1m-iq3_xxs"}]}
+    ]):
+      status = server.parse_runtime_status(entry)
+      catalog = server.qwen4_fast_model_catalog({"qwen4_fast": entry})
+
+    self.assertEqual(status["status"], "running")
+    self.assertTrue(status["loaded"])
+    self.assertEqual(status["contextLength"], 1048576)
+    self.assertTrue(status["gpuObserved"])
+    self.assertEqual(catalog["models"], [{"name": "qwen4-fast-1m-iq3_xxs"}])
+
+  def test_status_rejects_a_runtime_smaller_than_configured_context(self):
+    entry = {
+      "runtimeName": "qwen4_fast", "runtimeMode": "qwen4-fast-openai",
+      "runtimeUrl": "http://qwen4-fast:8082", "defaultContextLength": 1048576
+    }
+    with patch.object(server, "request_qwen4_fast_json", return_value={
+      "status": "ok", "model": "qwen4-fast-1m-iq3_xxs",
+      "backend": "iq3_xxs (kv=int4, max_seq=262144, gpu=NVIDIA GeForce RTX 3090)"
+    }):
+      status = server.parse_runtime_status(entry)
+
+    self.assertEqual(status["status"], "unknown")
+    self.assertEqual(status["contextLength"], 262144)
+    self.assertIn("1048576 configured", status["message"])
+
+  def test_qwen4_fast_chat_uses_managed_endpoint_and_records_profile(self):
+    entry = {
+      "runtimeName": "qwen4_fast", "runtimeMode": "qwen4-fast-openai",
+      "runtimeUrl": "http://qwen4-fast:8082", "gpuExpected": True
+    }
+    registry = {"qwen4_fast": entry}
+    profile_name = "qwen4-fast-1m-iq3_xxs"
+    job = {
+      "runtimeName": "qwen4_fast", "profileName": profile_name,
+      "jobSpec": {
+        "kind": "qwen4-fast-chat",
+        "payload": {"messages": [{"role": "user", "content": "hello"}], "resourceRequest": {"vramRequiredMb": 22500}}
+      }
+    }
+    answer = {"choices": [{"message": {"content": "managed qwen answer"}}]}
+    with patch.object(server, "ensure_runtime_ready") as ensure_ready, \
+         patch.object(server, "parse_runtime_status", return_value={"status": "running", "loaded": True}), \
+         patch.object(server, "request_qwen4_fast_json", return_value=answer) as request:
+      result = server.execute_qwen4_fast_job(job, registry)
+
+    ensure_ready.assert_called_once_with(registry, "qwen4_fast")
+    request.assert_called_once()
+    self.assertEqual(request.call_args.args[0], "/v1/chat/completions")
+    self.assertEqual(request.call_args.args[1]["model"], profile_name)
+    self.assertNotIn("resourceRequest", request.call_args.args[1])
+    self.assertFalse(request.call_args.args[1]["stream"])
+    self.assertEqual(result, answer)
+    self.assertTrue(server._PROFILES[profile_name]["loaded"])
+    server._PROFILES.pop(profile_name, None)
+
+  def test_qwen4_fast_job_requires_its_chat_kind(self):
+    result = server.submit_job({
+      "handleId": "qwen4-fast-invalid",
+      "runtimeName": "qwen4_fast",
+      "profileName": "qwen4-fast",
+      "jobSpec": {"kind": "llama.cpp-chat", "payload": {}}
+    })
+
+    self.assertFalse(result["accepted"])
+    self.assertIn("qwen4-fast-chat", result["error"])
+
+  def test_qwen4_fast_discharge_refuses_an_active_server(self):
+    entry = {"runtimeName": "qwen4_fast", "dischargeKind": "qwen4_fast"}
+    with patch.object(server, "observe_runtime_activity", return_value={"state": "active"}), \
+         patch.object(server, "runtime_action") as runtime_action:
+      result = server.discharge_runtime("qwen4_fast", entry)
+
+    self.assertFalse(result["success"])
+    self.assertIn("active", result["reason"])
+    runtime_action.assert_not_called()
 
 
 class HousekeeperComfyuiTests(unittest.TestCase):
@@ -4211,6 +4492,172 @@ class HousekeeperFederationTests(unittest.TestCase):
 
     self.assertFalse(route["forwarded"])
     self.assertEqual(route["selected"]["hostId"], "mriczo")
+
+  def test_local_capacity_wait_routes_peer_capable_work_to_busy_peer_queue(self):
+    server.configured_peers = lambda: {"swac": "http://swac:18886"}
+    server._JOBS["strata-waiting"] = {
+      "remoteJobId": "strata-waiting",
+      "runtimeName": "strata",
+      "status": "queued",
+      "message": "waiting for GPU capacity",
+      "executionHostId": "mriczo",
+      "forwarded": False
+    }
+    server.local_route_state = lambda _job, _registry, _host: {
+      "hostId": "mriczo", "available": True, "immediate": False,
+      "score": 30, "reason": "local execution slot occupied"
+    }
+    server.peer_route_candidate = lambda host_id, url, _job: {
+      "hostId": host_id, "url": url, "available": True, "immediate": False,
+      "deferable": True, "busy": True, "queueDepth": 1, "score": 120,
+      "reason": "peer execution slot occupied"
+    }
+
+    route = server.select_route(
+      {}, {"runtimeName": "ollama", "profileName": "qwen3.5:9b", "jobSpec": {}},
+      {"ollama": {}}, "mriczo"
+    )
+
+    self.assertTrue(route["forwarded"])
+    self.assertEqual(route["selected"]["hostId"], "swac")
+    self.assertEqual(route["selectionPolicy"], "local-capacity-reservation")
+    self.assertEqual(route["reason"], "local GPU capacity reserved for a pinned job")
+
+  def test_pinned_local_job_reserves_capacity_during_capacity_check(self):
+    server.configured_peers = lambda: {"swac": "http://swac:18886"}
+    server._JOBS["strata-checking"] = {
+      "remoteJobId": "strata-checking",
+      "runtimeName": "strata",
+      "status": "running",
+      "message": "checking GPU capacity",
+      "targetHostId": "mriczo",
+      "executionHostId": "mriczo",
+      "route": {"selectionPolicy": "explicit-target"},
+      "forwarded": False
+    }
+    server.local_route_state = lambda _job, _registry, _host: {
+      "hostId": "mriczo", "available": True, "immediate": False,
+      "score": 30, "reason": "local execution slot occupied"
+    }
+    server.peer_route_candidate = lambda host_id, url, _job: {
+      "hostId": host_id, "url": url, "available": True, "immediate": False,
+      "deferable": True, "busy": True, "queueDepth": 2, "score": 120,
+      "reason": "peer execution slot occupied"
+    }
+
+    route = server.select_route(
+      {}, {"runtimeName": "ollama", "profileName": "qwen3.5:9b", "jobSpec": {}},
+      {"ollama": {}}, "mriczo"
+    )
+
+    self.assertTrue(route["forwarded"])
+    self.assertEqual(route["selected"]["hostId"], "swac")
+    self.assertEqual(route["selectionPolicy"], "local-capacity-reservation")
+
+  def test_forwarded_flexible_job_can_take_one_more_hop_around_pinned_host(self):
+    server.configured_peers = lambda: {
+      "debtcollecting": "http://debtcollecting:18886",
+      "swac": "http://swac:18886"
+    }
+    server._JOBS["strata-checking"] = {
+      "remoteJobId": "strata-checking",
+      "runtimeName": "strata",
+      "status": "running",
+      "message": "checking GPU capacity",
+      "targetHostId": "mriczo",
+      "executionHostId": "mriczo",
+      "route": {"selectionPolicy": "explicit-target"},
+      "forwarded": False
+    }
+    server.local_route_state = lambda _job, _registry, _host: {
+      "hostId": "mriczo", "available": True, "immediate": False,
+      "score": 30, "reason": "local execution slot occupied"
+    }
+    server.peer_route_candidate = lambda host_id, url, _job: {
+      "hostId": host_id, "url": url, "available": True, "immediate": False,
+      "deferable": True, "busy": True, "queueDepth": 2, "score": 120,
+      "reason": "peer execution slot occupied"
+    }
+
+    route = server.select_route(
+      {"routing": {"originHostId": "debtcollecting", "forwardDepth": 1, "visitedHosts": ["debtcollecting"]}},
+      {"runtimeName": "ollama", "profileName": "qwen3.5:9b", "jobSpec": {}},
+      {"ollama": {}}, "mriczo"
+    )
+
+    self.assertTrue(route["forwarded"])
+    self.assertEqual(route["selected"]["hostId"], "swac")
+    self.assertEqual(route["selectionPolicy"], "local-capacity-reservation")
+
+  def test_pinned_reservation_stops_forwarding_after_second_hop(self):
+    server.configured_peers = lambda: {"swac": "http://swac:18886"}
+    server._JOBS["strata-checking"] = {
+      "remoteJobId": "strata-checking",
+      "runtimeName": "strata",
+      "status": "running",
+      "message": "checking GPU capacity",
+      "targetHostId": "mriczo",
+      "executionHostId": "mriczo",
+      "route": {"selectionPolicy": "explicit-target"},
+      "forwarded": False
+    }
+    server.local_route_state = lambda _job, _registry, _host: {
+      "hostId": "mriczo", "available": True, "immediate": False,
+      "score": 30, "reason": "local execution slot occupied"
+    }
+    server.peer_route_candidate = lambda *_args: self.fail("second-hop work must not be forwarded again")
+
+    route = server.select_route(
+      {"routing": {"forwardDepth": 2, "visitedHosts": ["debtcollecting", "mriczo"]}},
+      {"runtimeName": "ollama", "profileName": "qwen3.5:9b", "jobSpec": {}},
+      {"ollama": {}}, "mriczo"
+    )
+
+    self.assertFalse(route["forwarded"])
+    self.assertEqual(route["selected"]["hostId"], "mriczo")
+    self.assertEqual(route["selectionPolicy"], "local-queued")
+
+  def test_remote_pinned_job_does_not_reserve_this_local_host(self):
+    server._JOBS["remote-strata"] = {
+      "remoteJobId": "remote-strata",
+      "runtimeName": "strata",
+      "status": "running",
+      "message": "checking GPU capacity",
+      "targetHostId": "swac",
+      "executionHostId": "swac",
+      "route": {"selectionPolicy": "explicit-target"},
+      "forwarded": False
+    }
+
+    self.assertFalse(server.local_capacity_wait_active("mriczo"))
+
+  def test_local_capacity_wait_falls_back_locally_when_no_peer_can_run_job(self):
+    server.configured_peers = lambda: {"swac": "http://swac:18886"}
+    server._JOBS["strata-waiting"] = {
+      "remoteJobId": "strata-waiting",
+      "runtimeName": "strata",
+      "status": "queued",
+      "message": "waiting for GPU capacity",
+      "executionHostId": "mriczo",
+      "forwarded": False
+    }
+    server.local_route_state = lambda _job, _registry, _host: {
+      "hostId": "mriczo", "available": True, "immediate": False,
+      "score": 30, "reason": "local execution slot occupied"
+    }
+    server.peer_route_candidate = lambda host_id, url, _job: {
+      "hostId": host_id, "url": url, "available": False,
+      "reason": "runtime not managed on peer"
+    }
+
+    route = server.select_route(
+      {}, {"runtimeName": "strata", "profileName": "qwen4", "jobSpec": {}},
+      {"strata": {}}, "mriczo"
+    )
+
+    self.assertFalse(route["forwarded"])
+    self.assertEqual(route["selected"]["hostId"], "mriczo")
+    self.assertEqual(route["selectionPolicy"], "local-queued")
 
   def test_peer_route_includes_its_model_load_estimate(self):
     responses = iter([
