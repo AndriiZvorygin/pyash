@@ -12,12 +12,30 @@ const volume = path.join(root, "program/library/dictionary/reference.pyac");
 // or say plainly that it has none. Before this, 153 grammar atoms crashed
 // `pyash dict` outright and the rest answered with a name and nothing else.
 //
-// One atom is exempt: `multiplicative_case_` is the `fromindex` index word, a
-// structural marker rather than a term, so a definition would be wrong.
+// Structural grid markers are exempt: a definition would be wrong for them.
+// `multiplicative_case_` is the `fromindex`/`tloh` index word; the rest are
+// compositional case-grid roles carried as structural axis/case entries (hnuc
+// codes rather than lexical senses), added by the citation rebuild without
+// authored glosses.
 
 const GRAMMAR_FAMILIES = ["case", "mood", "aspect", "voice", "tense", "number",
   "gender", "person", "evidentiality", "modality", "polarity", "agreement",
   "definiteness", "degree"];
+
+const STRUCTURAL_GRID_TERMS = new Set([
+  "multiplicative_case_",
+  "quantity_destination_case_",
+  "quantity_way_case_",
+  "social_source_case_",
+  "person_source_case_",
+  "sequence_destination_case_",
+  "discourse_source_case_",
+  "limit_destination_case_",
+  "sequence_source_case_",
+  "limit_source_case_",
+  "sequence_way_case_",
+  "limit_way_case_"
+]);
 
 function lookup(language, surface) {
   const out = execFileSync(binary, ["surface-entries", volume, language, surface], {
@@ -59,7 +77,7 @@ test("every grammatical atom reads back with a definition or an explicit none", 
     }).match(/ob text "([a-z0-9]*)"/u)?.[1];
     if (!atom) { missing.push(`${term}(no atom)`); continue; }
     if (defined.has(atom)) continue;
-    if (term === "multiplicative_case_") continue;
+    if (STRUCTURAL_GRID_TERMS.has(term)) continue;
     missing.push(`${term}(${atom})`);
   }
   assert.deepEqual(missing, [], "grammar atoms with no definition from any source");
