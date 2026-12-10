@@ -95,6 +95,15 @@ _STRATA_CACHE_METRICS: Dict[str, Any] = {
   "conversationCache": None,
   "error": "not sampled"
 }
+_STRATA_STATUS_CACHE_LOCK = threading.Lock()
+_STRATA_STATUS_CACHE: Dict[str, Any] = {"observedAt": 0.0, "status": None}
+_STRATA_STATUS_CACHE_ENABLED = False
+_STRATA_STATUS_REFRESH_EVENT = threading.Event()
+_STRATA_STATUS_CACHE_TTL_SEC = 2.0
+_STRATA_STATUS_CACHE_STALE_SEC = 5.0
+_ROUTING_ESTIMATE_CACHE_LOCK = threading.Lock()
+_ROUTING_ESTIMATE_CACHE: Dict[str, Dict[str, Any]] = {}
+_ROUTING_ESTIMATE_CACHE_TTL_SEC = 5.0
 _PEER_HEALTH: Dict[str, Dict[str, Any]] = {}
 
 
@@ -801,6 +810,7 @@ def record_model_loading(
     "observed timestamp": normalize_text(observed_at) or utc_now_iso()
   }
   write_pya_observation("loading", MODEL_LOADING_OBSERVATION_ROOT, record)
+  invalidate_routing_estimate_snapshot()
   return record
 
 
@@ -1126,6 +1136,32 @@ def model_loading_estimate(runtime_name: str, model_name: str, estimates: Option
   model = normalize_text(model_name)
   source = estimates if isinstance(estimates, list) else model_loading_estimates()
   return next((item for item in source if normalize_text(item.get("runtimeName")).lower() == runtime and normalize_text(item.get("modelName")) == model), None)
+
+
+def routing_estimate_snapshot() -> Dict[str, Any]:
+  root = str(pya_loading_dir())
+  now = time.monotonic()
+  with _ROUTING_ESTIMATE_CACHE_LOCK:
+    cached = _ROUTING_ESTIMATE_CACHE.get(root)
+    if cached and now - float(cached.get("observedAt") or 0) <= _ROUTING_ESTIMATE_CACHE_TTL_SEC:
+      return cached
+    loading_observations = model_loading_observations()
+    call_observations = runtime_call_observations()
+    snapshot = {
+      "observedAt": time.monotonic(),
+      "loadingObservations": loading_observations,
+      "loadingEstimates": model_loading_estimates(loading_observations),
+      "callEstimates": model_call_estimates(call_observations)
+    }
+    _ROUTING_ESTIMATE_CACHE[root] = snapshot
+    while len(_ROUTING_ESTIMATE_CACHE) > 8:
+      _ROUTING_ESTIMATE_CACHE.pop(next(iter(_ROUTING_ESTIMATE_CACHE)))
+    return snapshot
+
+
+def invalidate_routing_estimate_snapshot() -> None:
+  with _ROUTING_ESTIMATE_CACHE_LOCK:
+    _ROUTING_ESTIMATE_CACHE.pop(str(pya_loading_dir()), None)
 
 
 def project_strata_profile_residency(
@@ -2319,6 +2355,7 @@ def local_route_state(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str,
         "reason": status.get("message") or "Kubernetes runtime is not ready with its GPU allocation"
       }
   telemetry = parse_nvidia_smi()
+  route_estimates = routing_estimate_snapshot()
   devices = telemetry.get("devices") if isinstance(telemetry, dict) else []
   if not isinstance(devices, list):
     devices = []
@@ -2365,19 +2402,19 @@ def local_route_state(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str,
       warm = bool(profile.get("loaded", False))
     if runtime_name == "strata":
       runtime_status = parse_runtime_status(runtime_registry[runtime_name])
-      observations = model_loading_observations()
       projected = project_strata_profile_residency(
-        profile_list(), [runtime_status], observations
+        profile_list(), [runtime_status], route_estimates["loadingObservations"]
       )
       warm = any(
         normalize_text(item.get("profileName")) == normalize_text(job.get("profileName"))
         and item.get("loaded") is True
         for item in projected
       )
-    load_estimate = model_loading_estimate(runtime_name, model_name)
+    load_estimate = model_loading_estimate(runtime_name, model_name, route_estimates["loadingEstimates"])
     call_identity = job_call_identity(job)
     call_estimate = model_call_estimate(
-      call_identity["runtimeName"], call_identity["modelName"], call_identity["jobKind"]
+      call_identity["runtimeName"], call_identity["modelName"], call_identity["jobKind"],
+      route_estimates["callEstimates"]
     )
     throughput_prior = route_throughput_prior()
     measured_tps = (
@@ -3098,8 +3135,8 @@ def make_snapshot(host_id: str) -> Dict[str, Any]:
     if item.get("exclusiveHostGpu") is True
     and normalize_text(item.get("status")).lower() != "stopped"
   ]
-  loading_observations = model_loading_observations()
-  call_observations = runtime_call_observations()
+  route_estimates = routing_estimate_snapshot()
+  loading_observations = route_estimates["loadingObservations"]
   queue_samples = queue_observations()
   local_counts = local_queue_counts()
   configured_queue_cap = soft_queue_cap()
@@ -3139,8 +3176,8 @@ def make_snapshot(host_id: str) -> Dict[str, Any]:
     "queueMetrics": queue_metrics(queue_samples),
     "devices": telemetry["devices"],
     "profiles": profiles,
-    "modelLoadEstimates": model_loading_estimates(loading_observations),
-    "modelCallEstimates": model_call_estimates(call_observations),
+    "modelLoadEstimates": route_estimates["loadingEstimates"],
+    "modelCallEstimates": route_estimates["callEstimates"],
     "strataConversationCache": strata_cache_metrics_snapshot(),
     "ollamaRunningModels": ollama_residency,
     "ollamaModelCatalog": ollama_model_catalog(),
@@ -5905,23 +5942,77 @@ def clear_job_strata_status_cache() -> None:
   cache = getattr(_JOB_CONTEXT, "strata_status_cache", None)
   if isinstance(cache, dict):
     cache.pop("result", None)
+  with _STRATA_STATUS_CACHE_LOCK:
+    _STRATA_STATUS_CACHE["observedAt"] = 0.0
+  _STRATA_STATUS_REFRESH_EVENT.set()
+
+
+def refresh_strata_runtime_status_once(runtime_registry: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+  if not isinstance(runtime_registry.get("strata"), dict):
+    raise RuntimeError("Strata is not configured")
+  status = request_strata_json("/v1/status", None, timeout_sec=3)
+  if not isinstance(status, dict):
+    raise RuntimeError("Strata status response must be a map")
+  with _STRATA_STATUS_CACHE_LOCK:
+    _STRATA_STATUS_CACHE.update({"observedAt": time.monotonic(), "status": copy.deepcopy(status)})
+  return status
+
+
+def strata_runtime_status_cache_loop(runtime_registry: Dict[str, Dict[str, Any]]) -> None:
+  while True:
+    try:
+      refresh_strata_runtime_status_once(runtime_registry)
+    except Exception as err:
+      print(f"[gpu-housekeeper] Strata status poll failed: {normalize_text(err)}", flush=True)
+    _STRATA_STATUS_REFRESH_EVENT.wait(1.0)
+    _STRATA_STATUS_REFRESH_EVENT.clear()
 
 
 def request_strata_status() -> Dict[str, Any]:
   """Reuse one Strata readiness probe across a single job admission/execution."""
   cache = getattr(_JOB_CONTEXT, "strata_status_cache", None)
+  now = time.monotonic()
+  cached_status = None
+  cached_age = float("inf")
+  if _STRATA_STATUS_CACHE_ENABLED:
+    with _STRATA_STATUS_CACHE_LOCK:
+      cached_status = _STRATA_STATUS_CACHE.get("status")
+      observed_at = float(_STRATA_STATUS_CACHE.get("observedAt") or 0)
+      cached_age = max(0.0, now - observed_at) if observed_at else float("inf")
+  if isinstance(cache, dict) and "result" not in cache:
+    if (
+      _STRATA_STATUS_CACHE_ENABLED
+      and isinstance(cached_status, dict)
+      and cached_age <= _STRATA_STATUS_CACHE_TTL_SEC
+      and cached_status.get("loaded") is True
+    ):
+      cache["result"] = (copy.deepcopy(cached_status), None)
+    else:
+      try:
+        status = request_strata_json("/v1/status", None, timeout_sec=8)
+        if isinstance(status, dict):
+          with _STRATA_STATUS_CACHE_LOCK:
+            _STRATA_STATUS_CACHE.update({"observedAt": time.monotonic(), "status": copy.deepcopy(status)})
+        cache["result"] = (status, None)
+      except Exception as err:
+        cache["result"] = (None, err)
+  elif not isinstance(cache, dict):
+    if _STRATA_STATUS_CACHE_ENABLED and isinstance(cached_status, dict):
+      if cached_age > _STRATA_STATUS_CACHE_TTL_SEC:
+        _STRATA_STATUS_REFRESH_EVENT.set()
+      if cached_age <= _STRATA_STATUS_CACHE_STALE_SEC:
+        return copy.deepcopy(cached_status)
+    status = request_strata_json("/v1/status", None, timeout_sec=8)
+    if isinstance(status, dict):
+      with _STRATA_STATUS_CACHE_LOCK:
+        _STRATA_STATUS_CACHE.update({"observedAt": time.monotonic(), "status": copy.deepcopy(status)})
+    return status
   if not isinstance(cache, dict):
-    return request_strata_json("/v1/status", None, timeout_sec=8)
-
-  if "result" not in cache:
-    try:
-      cache["result"] = (request_strata_json("/v1/status", None, timeout_sec=8), None)
-    except Exception as err:
-      cache["result"] = (None, err)
+    return {}
   status, error = cache["result"]
   if error is not None:
     raise error
-  return status
+  return copy.deepcopy(status)
 
 
 def llama_cpp_runtime_url(runtime_entry: Optional[Dict[str, Any]] = None) -> str:
@@ -9554,6 +9645,19 @@ def main() -> None:
           name="gpu-session-affinity-state",
           daemon=True
         ).start()
+        if "strata" in Handler.runtime_registry:
+          try:
+            refresh_strata_runtime_status_once(Handler.runtime_registry)
+          except Exception as err:
+            print(f"[gpu-housekeeper] initial Strata status poll failed: {normalize_text(err)}", flush=True)
+          global _STRATA_STATUS_CACHE_ENABLED
+          _STRATA_STATUS_CACHE_ENABLED = True
+          threading.Thread(
+            target=strata_runtime_status_cache_loop,
+            args=(Handler.runtime_registry,),
+            name="gpu-strata-status-cache",
+            daemon=True
+          ).start()
         restored_job_ids = restore_persisted_jobs()
         threading.Thread(
           target=ollama_gpu_watchdog_loop,

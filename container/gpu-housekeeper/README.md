@@ -320,6 +320,12 @@ and appear as `strataConversationCache`; snapshot requests never wait for that
 Strata request. The sample interval defaults to 15 seconds and can be set with
 `GPU_HOUSEKEEPER_STRATA_METRICS_INTERVAL_SEC` (5–60 seconds).
 
+Strata readiness is sampled in the background once per second. Admission uses
+a warm status sample up to two seconds old and may use a sample up to five
+seconds old while a refresh runs; job execution still checks readiness before
+loading or sending a request. Disk-backed load and call estimates share a
+five-second snapshot, with new model-load observations invalidating it.
+
 For an inventory check:
 
 ```sh

@@ -5765,8 +5765,12 @@ class HousekeeperVliwRuntimeMaintenanceTests(unittest.TestCase):
 class HousekeeperLatencyAndAffinityTests(unittest.TestCase):
   def setUp(self):
     self.original_pya_dir = os.environ.get("GPU_HOUSEKEEPER_PYA_DIR")
+    self.original_strata_status_cache_enabled = server._STRATA_STATUS_CACHE_ENABLED
     self.temp_dir = tempfile.TemporaryDirectory(prefix="gpu-housekeeper-affinity-")
     os.environ["GPU_HOUSEKEEPER_PYA_DIR"] = self.temp_dir.name
+    server._STRATA_STATUS_CACHE_ENABLED = False
+    with server._STRATA_STATUS_CACHE_LOCK:
+      server._STRATA_STATUS_CACHE.update({"observedAt": 0.0, "status": None})
     server._JOBS.clear()
     server._JOB_CANCEL_EVENTS.clear()
     server._JOB_STATUS_EVENTS.clear()
@@ -5775,6 +5779,7 @@ class HousekeeperLatencyAndAffinityTests(unittest.TestCase):
     server._PEER_ROUTE_INFLIGHT.clear()
     server._PEER_ROUTE_STATS.update({"cacheHits": 0, "probeDeferrals": 0, "completedProbes": 0})
     server._LATENCY_OBSERVATIONS.clear()
+    server._STRATA_STATUS_REFRESH_EVENT.clear()
     with server._STRATA_CACHE_METRICS_LOCK:
       server._STRATA_CACHE_METRICS.update({
         "available": False,
@@ -5792,6 +5797,8 @@ class HousekeeperLatencyAndAffinityTests(unittest.TestCase):
     server._PEER_ROUTE_INFLIGHT.clear()
     server._PEER_ROUTE_STATS.update({"cacheHits": 0, "probeDeferrals": 0, "completedProbes": 0})
     server._LATENCY_OBSERVATIONS.clear()
+    server._STRATA_STATUS_CACHE_ENABLED = self.original_strata_status_cache_enabled
+    server._STRATA_STATUS_REFRESH_EVENT.clear()
     with server._STRATA_CACHE_METRICS_LOCK:
       server._STRATA_CACHE_METRICS.update({
         "available": False,
@@ -5998,6 +6005,42 @@ class HousekeeperLatencyAndAffinityTests(unittest.TestCase):
       "observed timestamp": "2026-12-10T00:00:00Z"
     }])[0]
     self.assertEqual(estimate["cachedPromptShare"], 0.75)
+
+  def test_warm_strata_status_uses_the_background_cache_for_admission(self):
+    status = {"service": "strata", "loaded": True, "context": {"max_positions": 262144}}
+    with server._STRATA_STATUS_CACHE_LOCK:
+      server._STRATA_STATUS_CACHE.update({"observedAt": time.monotonic(), "status": status})
+    server._STRATA_STATUS_CACHE_ENABLED = True
+    server._JOB_CONTEXT.strata_status_cache = {}
+    try:
+      with patch.object(server, "request_strata_json") as request:
+        self.assertEqual(server.request_strata_status(), status)
+        request.assert_not_called()
+    finally:
+      del server._JOB_CONTEXT.strata_status_cache
+
+  def test_routing_estimates_reuse_one_bounded_observation_snapshot(self):
+    loading = [{
+      "runtime name": "strata", "model name": "qwen4", "loading seconds": 8.0,
+      "observed timestamp": "2026-12-10T00:00:00Z"
+    }]
+    calls = [{
+      "runtime name": "strata", "model name": "qwen4", "job kind": "strata-chat",
+      "execution seconds": 1.0, "outcome": "success", "observed timestamp": "2026-12-10T00:00:00Z"
+    }]
+    with patch.object(server, "model_loading_observations", return_value=loading) as read_loading, \
+         patch.object(server, "runtime_call_observations", return_value=calls) as read_calls:
+      first = server.routing_estimate_snapshot()
+      second = server.routing_estimate_snapshot()
+      self.assertIs(first, second)
+      read_loading.assert_called_once_with()
+      read_calls.assert_called_once_with()
+
+      server.invalidate_routing_estimate_snapshot()
+      server.routing_estimate_snapshot()
+
+    self.assertEqual(read_loading.call_count, 2)
+    self.assertEqual(read_calls.call_count, 2)
 
   def test_strata_conversation_cache_metrics_are_sampled_outside_snapshot_requests(self):
     conversation_cache = {"parked": 3, "restored": 8, "evicted": 1, "prompt_tokens_reused": 22000}
