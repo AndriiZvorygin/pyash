@@ -26,7 +26,7 @@ const acceptedQueryReview = {
   reviewStatus: "accepted-curated"
 };
 
-function build(vocabularyReviews = []) {
+function build(vocabularyReviews = [], pyacWordNetCitations = []) {
   return buildAcceptedReferenceSource({
     atoms,
     bridgeCatalog,
@@ -34,6 +34,7 @@ function build(vocabularyReviews = []) {
     vocabularyReviews,
     englishRows: [],
     wordNetFrequencyEntries: [],
+    pyacWordNetCitations,
     render: false
   });
 }
@@ -44,8 +45,30 @@ test("ambiguous WordNet targets remain unlinked without an explicit vocabulary r
   assert.equal(built.entries.find(({ sequence }) => sequence === "hwas").sourceLinks.length, 0);
 });
 
-test("accepted sense review links only its exact WordNet sense to the reviewed atom", () => {
+test("accepted sense review alone leaves no WordNet links", () => {
   const built = build([acceptedQueryReview]);
+  const atom = built.entries.find(({ sequence }) => sequence === "hwas");
+  assert.ok(atom, "the canonical question atom is present");
+  assert.equal(
+    atom.sourceLinks.filter(({ dataset }) => dataset === "wordnet").length,
+    0,
+    "the citation snapshot owns published WordNet links, not the bridge review"
+  );
+});
+
+test("cited WordNet sense links only its exact sense to the reviewed atom", () => {
+  const citation = {
+    pyashSequence: ["hwas"],
+    englishForms: [{ surface: "query" }],
+    links: [{ id: "n:07208256-n", relation: "exact-sense", release: "Open English WordNet 2025" }],
+    glosses: [{
+      id: "n:07208256-n",
+      language: "en",
+      release: "Open English WordNet 2025",
+      text: "an instance of questioning"
+    }]
+  };
+  const built = build([acceptedQueryReview], [citation]);
   const atom = built.entries.find(({ sequence }) => sequence === "hwas");
   assert.ok(atom, "the canonical question atom is present");
   assert.ok(atom.sourceLinks.some(({ identifier }) => identifier === "n:07208256-n"));
