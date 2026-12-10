@@ -19,7 +19,8 @@ import {
   buildSessionNamePrefix,
   listSessionFiles,
   readSessionMessages,
-  readSessionMessagesWithFallback
+  readSessionMessagesWithFallback,
+  awaitPendingSessionSummaries
 } from "../program/agent/session.mjs";
 import {
   getCodingSaddleProfile,
@@ -439,8 +440,10 @@ function configureSaddle({ cwd, runtimeRoot, worldRoot, model, backend, host, sy
 }
 
 
-export function configureSaddleSelection(config, selection = {}) {
-
+export async function configureSaddleSelection(config, selection = {}) {
+  // A background session-summary update may hold an open sandpit memory
+  // context; writing config inside one would be discarded when it pops.
+  await awaitPendingSessionSummaries();
   configureSaddle({
     cwd: config.cwd,
     runtimeRoot: config.runtimeRoot,
@@ -1273,7 +1276,7 @@ async function main() {
     });
     await restoreSessionHistory();
 
-    configureSaddleSelection(config, { model, backend, host });
+    await configureSaddleSelection(config, { model, backend, host });
 
     renderStatus();
     try {
@@ -1631,7 +1634,7 @@ async function main() {
       });
       promptLabel = "pyash> ";
 
-      configureSaddleSelection(config, { model, backend, host });
+      await configureSaddleSelection(config, { model, backend, host });
 
       renderStatus();
       writeLine(`mind: ${mindName} | backend: ${backend} | model: ${model}`);
@@ -1715,7 +1718,7 @@ async function main() {
       });
       mindModels.set(mindName, model);
 
-      configureSaddleSelection(config, { model, backend, host });
+      await configureSaddleSelection(config, { model, backend, host });
 
       renderStatus();
       writeLine(`mind: ${mindName} | model: ${model}`);
@@ -1848,7 +1851,7 @@ async function main() {
         configuredEffort: configValue("mind reasoning effort")
       });
 
-      configureSaddleSelection(config, { model, backend, host });
+      await configureSaddleSelection(config, { model, backend, host });
 
       renderStatus();
       writeLine(`model: ${model}`);
@@ -1860,7 +1863,7 @@ async function main() {
     if (hostMatch) {
       host = normalizeSaddleHost(hostMatch[1], host);
 
-      configureSaddleSelection(config, { model, backend, host });
+      await configureSaddleSelection(config, { model, backend, host });
 
       renderStatus();
       writeLine(`host: ${host}`);

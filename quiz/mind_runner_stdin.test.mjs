@@ -123,7 +123,7 @@ test("switching Ollama models from a project cwd resolves the runner and complet
     await interpret(parse('from filename "./module/mind_ollama.pya" ob name mind to name ollama command mind be import do'));
     await interpret(parse('from filename "./module/saddle_bash_tools.pya" ob name saddle command tools to name saddle command tools be import do'));
     await interpret(parse(`exists su name coding saddle be mind as name "${previousModel}" ya`));
-    configureSaddleSelection({
+    await configureSaddleSelection({
       cwd: projectRoot,
       runtimeRoot: process.cwd(),
       worldRoot,

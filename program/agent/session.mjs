@@ -346,6 +346,15 @@ export function scheduleSessionSummaryUpdate(options = {}, updateFn = updateSess
   return update;
 }
 
+// Summary updates run their mind call inside a sandpit memory context. Draining
+// them before a config write keeps that write from landing in a context that a
+// later pop would discard.
+export async function awaitPendingSessionSummaries() {
+  while (sessionSummaryUpdates.size > 0) {
+    await Promise.allSettled([...sessionSummaryUpdates.values()]);
+  }
+}
+
 export async function generateSessionName({
   promptText,
   model,

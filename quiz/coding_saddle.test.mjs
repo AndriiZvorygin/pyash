@@ -1339,7 +1339,7 @@ test("coding saddle loads its configured mind when launched from another project
     assert.equal(config.model, "qwen3.5:9b");
     assert.equal(remember("run root")?.ob?.filename, runtimeRoot);
 
-    configureSaddleSelection(config, { model: "replacement-model" });
+    await configureSaddleSelection(config, { model: "replacement-model" });
     assert.equal(remember("run root")?.ob?.filename, runtimeRoot);
     assert.equal(remember("world root")?.ob?.filename, worldRoot);
     assert.equal(remember("coding saddle system")?.ob?.text, config.systemPrompt);
