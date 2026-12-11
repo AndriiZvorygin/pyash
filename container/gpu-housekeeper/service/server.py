@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import base64
+import errno
 import binascii
 from concurrent.futures import ThreadPoolExecutor, wait
 import copy
@@ -4408,10 +4409,11 @@ def discharge(payload: Dict[str, Any], runtime_registry: Optional[Dict[str, Dict
   return {"success": True, "discharged": False, "reason": "residency flags cleared; no profile-specific runtime selected"}
 
 
-def run_docker(args: List[str], timeout_sec: int = 8) -> Dict[str, Any]:
+def run_docker(args: List[str], timeout_sec: int = 8, input_text: Optional[str] = None) -> Dict[str, Any]:
   try:
     proc = subprocess.run(
       ["docker", *args],
+      input=input_text,
       capture_output=True,
       text=True,
       timeout=max(1, timeout_sec)
@@ -4427,6 +4429,13 @@ def run_docker(args: List[str], timeout_sec: int = 8) -> Dict[str, Any]:
       "success": False,
       "status": "timeout",
       "message": "docker command timed out"
+    }
+  except OSError as err:
+    status = "argument-too-long" if err.errno == errno.E2BIG else "defective"
+    return {
+      "success": False,
+      "status": status,
+      "message": f"docker command failed: {err}"
     }
   except Exception as err:
     return {
@@ -6206,24 +6215,29 @@ def request_strata_json(pathname: str, payload: Optional[Dict[str, Any]] = None,
   helper_image = normalize_text(os.environ.get("GPU_HOUSEKEEPER_STRATA_HELPER_IMAGE")) or "liberit/gpu-housekeeper:latest"
   helper_script = "\n".join([
     "import json, os, sys, urllib.error, urllib.request",
-    "url, method, body = sys.argv[1:4]",
+    "url, method, timeout = sys.argv[1:4]",
     "headers = {'Content-Type': 'application/json'}",
     "key = os.environ.get('STRATA_API_KEY', '').strip()",
     "if key:",
     "  headers['Authorization'] = 'Bearer ' + key",
-    "data = None if method == 'GET' else body.encode()",
+    "raw = sys.stdin.buffer.read()",
+    "data = None if method == 'GET' else raw",
     "req = urllib.request.Request(url, data=data, headers=headers, method=method)",
     "try:",
-    "  with urllib.request.urlopen(req, timeout=int(sys.argv[4])) as response:",
+    "  with urllib.request.urlopen(req, timeout=int(timeout)) as response:",
     "    print(response.read().decode())",
     "except urllib.error.HTTPError as err:",
     "  print(json.dumps({'_httpStatus': err.code, '_httpBody': err.read().decode(errors='replace')}))",
   ])
-  args = ["run", "--rm", "--pull=never", "--network", "host", "--entrypoint", "python3"]
+  args = ["run", "--rm", "-i", "--pull=never", "--network", "host", "--entrypoint", "python3"]
   if normalize_text(os.environ.get("STRATA_API_KEY")):
     args.extend(["-e", "STRATA_API_KEY"])
-  args.extend([helper_image, "-c", helper_script, url, method, body, str(max(1, int(timeout_sec)))])
-  result = run_docker(args, timeout_sec=max(10, int(timeout_sec) + 10))
+  args.extend([helper_image, "-c", helper_script, url, method, str(max(1, int(timeout_sec)))])
+  result = run_docker(
+    args,
+    timeout_sec=max(10, int(timeout_sec) + 10),
+    input_text=body
+  )
   if not result.get("success"):
     raise RuntimeError(normalize_text(result.get("message")) or "Strata host-network helper failed")
   try:

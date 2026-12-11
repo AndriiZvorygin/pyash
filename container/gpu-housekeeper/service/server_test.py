@@ -3414,6 +3414,51 @@ class HousekeeperCapacityTests(unittest.TestCase):
     self.assertEqual(result["discharged"], ["strata"])
     self.assertEqual(result["freeBeforeMb"], 20576)
 
+  def test_run_docker_reports_argument_size_limit(self):
+    with patch.object(server.subprocess, "run", side_effect=OSError(server.errno.E2BIG, "Argument list too long")):
+      result = server.run_docker(["run", "strata-helper"])
+
+    self.assertFalse(result["success"])
+    self.assertEqual(result["status"], "argument-too-long")
+    self.assertIn("Argument list too long", result["message"])
+
+  def test_strata_loopback_api_streams_large_payload_on_stdin_not_docker_argv(self):
+    original_url = os.environ.get("GPU_HOUSEKEEPER_STRATA_RUNTIME_URL")
+    original_image = os.environ.get("GPU_HOUSEKEEPER_STRATA_HELPER_IMAGE")
+    original_api_key = os.environ.get("STRATA_API_KEY")
+    large_prompt = "context-data-" * 24000
+    payload = {"messages": [{"role": "user", "content": large_prompt}]}
+    os.environ["GPU_HOUSEKEEPER_STRATA_RUNTIME_URL"] = "http://127.0.0.1:8081"
+    os.environ["GPU_HOUSEKEEPER_STRATA_HELPER_IMAGE"] = "test-housekeeper:local"
+    os.environ.pop("STRATA_API_KEY", None)
+    calls = []
+
+    def fake_run_docker(args, timeout_sec=8, **kwargs):
+      calls.append((args, timeout_sec, kwargs))
+      return {"success": True, "stdout": '{"choices":[]}'}
+
+    server.run_docker = fake_run_docker
+    try:
+      result = server.request_strata_json("/v1/chat/completions", payload, timeout_sec=45)
+    finally:
+      server.run_docker = self.orig_run_docker
+      for name, value in (
+        ("GPU_HOUSEKEEPER_STRATA_RUNTIME_URL", original_url),
+        ("GPU_HOUSEKEEPER_STRATA_HELPER_IMAGE", original_image),
+        ("STRATA_API_KEY", original_api_key)
+      ):
+        if value is None:
+          os.environ.pop(name, None)
+        else:
+          os.environ[name] = value
+
+    self.assertEqual(result, {"choices": []})
+    self.assertEqual(len(calls), 1)
+    args, _timeout, kwargs = calls[0]
+    self.assertLess(max(map(len, args)), 4096)
+    self.assertNotIn(payload["messages"][0]["content"], args)
+    self.assertEqual(kwargs["input_text"], server.json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+
   def test_strata_loopback_api_uses_host_network_helper(self):
     original_url = os.environ.get("GPU_HOUSEKEEPER_STRATA_RUNTIME_URL")
     original_image = os.environ.get("GPU_HOUSEKEEPER_STRATA_HELPER_IMAGE")
@@ -3422,7 +3467,7 @@ class HousekeeperCapacityTests(unittest.TestCase):
     os.environ["GPU_HOUSEKEEPER_STRATA_HELPER_IMAGE"] = "test-housekeeper:local"
     os.environ.pop("STRATA_API_KEY", None)
     calls = []
-    server.run_docker = lambda args, timeout_sec=8: calls.append((args, timeout_sec)) or {
+    server.run_docker = lambda args, timeout_sec=8, input_text=None: calls.append((args, timeout_sec, input_text)) or {
       "success": True, "stdout": '{"service":"strata","loaded":true}'
     }
     try:
