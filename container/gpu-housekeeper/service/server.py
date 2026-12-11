@@ -882,9 +882,78 @@ def job_call_identity(job: Dict[str, Any]) -> Dict[str, str]:
   payload = job_spec.get("payload") if isinstance(job_spec.get("payload"), dict) else job_spec
   return {
     "runtimeName": normalize_text(job.get("runtimeName")).lower(),
-    "modelName": normalize_text(payload.get("model")) or normalize_text(job.get("profileName")),
+    "modelName": normalize_text(job.get("modelRoutingName"))
+      or normalize_text(payload.get("model")) or normalize_text(job.get("profileName")),
     "jobKind": normalize_text(job_spec.get("kind")).lower() or "unknown"
   }
+
+
+def normalize_model_aliases(value: Any) -> Dict[str, str]:
+  """Normalize per-runtime logical model names to exact provider model IDs."""
+  if isinstance(value, str):
+    try:
+      value = json.loads(value or "{}")
+    except (TypeError, json.JSONDecodeError) as err:
+      raise RuntimeError("GPU_HOUSEKEEPER_STRATA_MODEL_ALIASES must be a JSON object") from err
+  if value is None:
+    return {}
+  if not isinstance(value, dict):
+    raise RuntimeError("Strata modelAliases must be a JSON object mapping aliases to exact model IDs")
+  aliases: Dict[str, str] = {}
+  for raw_alias, raw_model in value.items():
+    alias = normalize_text(raw_alias).lower()
+    model = normalize_text(raw_model)
+    if not alias or not model:
+      raise RuntimeError("Strata modelAliases requires non-empty alias and model ID strings")
+    aliases[alias] = model
+  return aliases
+
+
+def resolve_strata_model(
+  profile_name: str,
+  payload_model: str,
+  runtime_entry: Dict[str, Any],
+  runtime_status: Optional[Dict[str, Any]] = None
+) -> tuple[str, str]:
+  """Resolve a logical Strata profile on this host and reject mismatched exact IDs."""
+  profile = normalize_text(profile_name)
+  requested = normalize_text(payload_model) or profile
+  aliases = normalize_model_aliases(runtime_entry.get("modelAliases"))
+  alias = ""
+  if profile.lower() in aliases and (not normalize_text(payload_model) or requested.lower() == profile.lower()):
+    alias = profile.lower()
+  elif requested.lower() in aliases:
+    alias = requested.lower()
+  if alias:
+    resolved = aliases[alias]
+    configured = normalize_text((runtime_status or {}).get("model"))
+    if configured and configured != resolved:
+      return "", f"Strata alias {alias} maps to {resolved}, but this host is configured for {configured}"
+    return resolved, ""
+  configured = normalize_text((runtime_status or {}).get("model"))
+  if requested and configured and requested != configured:
+    return "", f"Strata model is not available on this host: requested {requested}, configured {configured}"
+  return requested, ""
+
+
+def job_with_resolved_model(job: Dict[str, Any], model_name: str) -> Dict[str, Any]:
+  """Create a provider-facing envelope using the chosen host's exact model ID."""
+  resolved = normalize_text(model_name)
+  if not resolved:
+    return dict(job)
+  result = dict(job)
+  result["profileName"] = resolved
+  result["resolvedModel"] = resolved
+  job_spec = job.get("jobSpec")
+  if isinstance(job_spec, dict):
+    result_spec = dict(job_spec)
+    payload = job_spec.get("payload")
+    if isinstance(payload, dict):
+      result_payload = dict(payload)
+      result_payload["model"] = resolved
+      result_spec["payload"] = result_payload
+    result["jobSpec"] = result_spec
+  return result
 
 
 def routing_config() -> Dict[str, Any]:
@@ -1919,7 +1988,7 @@ def peer_route_candidate_with_fallback(
 
 def peer_route_cache_signature(job: Dict[str, Any]) -> str:
   runtime_name = normalize_text(job.get("runtimeName")).lower()
-  profile_name = normalize_text(job.get("profileName"))
+  profile_name = normalize_text(job.get("resolvedModel")) or normalize_text(job.get("profileName"))
   job_spec = job.get("jobSpec") if isinstance(job.get("jobSpec"), dict) else {}
   payload = job_spec.get("payload") if isinstance(job_spec.get("payload"), dict) else job_spec
   try:
@@ -2361,10 +2430,30 @@ def local_route_state(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str,
     devices = []
   ollama_model = ollama_model_for_job(job) if runtime_name == "ollama" else ""
   model_name = ollama_model
+  resolved_model = ""
+  strata_status: Dict[str, Any] = {}
   if not model_name:
     job_spec = job.get("jobSpec") if isinstance(job.get("jobSpec"), dict) else {}
     payload = job_spec.get("payload") if isinstance(job_spec.get("payload"), dict) else job_spec
     model_name = normalize_text(payload.get("model")) or normalize_text(job.get("profileName"))
+    if runtime_name == "strata":
+      try:
+        strata_status = parse_runtime_status(runtime_entry)
+      except Exception as err:
+        strata_status = {"status": "unknown", "message": normalize_text(err)}
+      resolved_model, model_error = resolve_strata_model(
+        normalize_text(job.get("profileName")), normalize_text(payload.get("model")),
+        runtime_entry, strata_status
+      )
+      if model_error:
+        return {
+          "hostId": host_id,
+          "available": False,
+          "immediate": False,
+          "deviceId": explicit_execution_device_id(job),
+          "modelName": model_name,
+          "reason": model_error
+        }
   running_models = ollama_running_model_status() if runtime_name == "ollama" else {"available": True, "models": []}
   if runtime_name == "ollama" and running_models.get("available"):
     sync_ollama_profiles(running_models.get("models", []))
@@ -2379,6 +2468,8 @@ def local_route_state(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str,
   candidates = []
   for device_id in device_candidates_for_job(job, devices):
     candidate_job = {**job, "deviceId": device_id}
+    if resolved_model:
+      candidate_job["resolvedModel"] = resolved_model
     try:
       capacity = capacity_plan_for_job(candidate_job, runtime_registry)
     except RuntimeError as err:
@@ -2398,19 +2489,18 @@ def local_route_state(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str,
       or waitable_capacity
     ) and not model_missing and not model_cpu_resident
     with _LOCK:
-      profile = _PROFILES.get(normalize_text(job.get("profileName")), {})
+      profile = _PROFILES.get(resolved_model or normalize_text(job.get("profileName")), {})
       warm = bool(profile.get("loaded", False))
     if runtime_name == "strata":
-      runtime_status = parse_runtime_status(runtime_registry[runtime_name])
       projected = project_strata_profile_residency(
-        profile_list(), [runtime_status], route_estimates["loadingObservations"]
+        profile_list(), [strata_status], route_estimates["loadingObservations"]
       )
       warm = any(
-        normalize_text(item.get("profileName")) == normalize_text(job.get("profileName"))
+        normalize_text(item.get("profileName")) == (resolved_model or normalize_text(job.get("profileName")))
         and item.get("loaded") is True
         for item in projected
       )
-    load_estimate = model_loading_estimate(runtime_name, model_name, route_estimates["loadingEstimates"])
+    load_estimate = model_loading_estimate(runtime_name, resolved_model or model_name, route_estimates["loadingEstimates"])
     call_identity = job_call_identity(job)
     call_estimate = model_call_estimate(
       call_identity["runtimeName"], call_identity["modelName"], call_identity["jobKind"],
@@ -2424,7 +2514,7 @@ def local_route_state(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str,
     )
     benchmark_tps = (
       throughput_prior["tokensPerSecond"]
-      if throughput_prior["modelName"] == model_name
+      if throughput_prior["modelName"] == (resolved_model or model_name)
       else None
     )
     busy = local_execution_slot_busy(candidate_job, runtime_registry)
@@ -2447,6 +2537,7 @@ def local_route_state(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str,
       "queueDepth": queue_depth(),
       "warm": warm,
       "modelName": model_name,
+      **({"resolvedModel": resolved_model} if resolved_model else {}),
       "estimatedLoadSeconds": 0 if warm else (load_estimate.get("medianLoadSeconds") if load_estimate else None),
       "loadEstimateSamples": load_estimate.get("sampleCount", 0) if load_estimate else 0,
       "estimatedCallSeconds": call_estimate.get("averageExecutionSeconds") if call_estimate else None,
@@ -2629,6 +2720,26 @@ def peer_route_candidate(
   runtime = next((item for item in runtimes if normalize_text(item.get("runtimeName")).lower() == runtime_name), None)
   if not isinstance(runtime, dict):
     return {"hostId": peer_host_id, "url": peer_url, "available": False, "reason": f"runtime not advertised: {runtime_name}"}
+  if runtime_name == "strata":
+    requested_alias = normalize_text(job.get("modelAlias") or job.get("modelRoutingName")).lower()
+    if requested_alias:
+      capabilities = snapshot.get("capabilities") if isinstance(snapshot.get("capabilities"), dict) else {}
+      peer_aliases = normalize_model_aliases(runtime.get("modelAliases"))
+      expected_model = peer_aliases.get(requested_alias)
+      if capabilities.get("strataModelAliases") != 1 or not expected_model:
+        return {
+          "hostId": peer_host_id,
+          "url": peer_url,
+          "available": False,
+          "reason": f"peer does not advertise the Strata model alias {requested_alias}"
+        }
+      if job.get("modelRoutingName") and normalize_text(job.get("profileName")) != expected_model:
+        return {
+          "hostId": peer_host_id,
+          "url": peer_url,
+          "available": False,
+          "reason": f"peer maps Strata model alias {requested_alias} to a different exact model"
+        }
   runtime_status = normalize_text(runtime.get("status")).lower()
   if runtime_status == "unknown":
     return {
@@ -2726,12 +2837,27 @@ def peer_route_candidate(
       "reason": f"Ollama model is not installed: {model_name}"
     }
   profiles = snapshot.get("profiles") if isinstance(snapshot.get("profiles"), list) else []
-  target_profile = normalize_text(job.get("profileName"))
-  warm = any(normalize_text(item.get("profileName")) == target_profile and item.get("loaded") is True for item in profiles)
   payload = job_spec.get("payload") if isinstance(job_spec.get("payload"), dict) else job_spec
-  model_name = normalize_text(payload.get("model")) or target_profile
+  requested_profile = normalize_text(job.get("profileName"))
+  model_name = normalize_text(payload.get("model")) or requested_profile
+  resolved_model = normalize_text(job.get("resolvedModel"))
+  if runtime_name == "strata":
+    resolved_model, model_error = resolve_strata_model(
+      requested_profile, normalize_text(payload.get("model")),
+      {"modelAliases": runtime.get("modelAliases")}, runtime
+    )
+    if model_error:
+      return {
+        "hostId": peer_host_id,
+        "url": peer_url,
+        "available": False,
+        "modelName": model_name,
+        "reason": model_error
+      }
+  target_profile = resolved_model or requested_profile
+  warm = any(normalize_text(item.get("profileName")) == target_profile and item.get("loaded") is True for item in profiles)
   peer_estimates = snapshot.get("modelLoadEstimates") if isinstance(snapshot.get("modelLoadEstimates"), list) else []
-  load_estimate = model_loading_estimate(runtime_name, model_name, peer_estimates)
+  load_estimate = model_loading_estimate(runtime_name, resolved_model or model_name, peer_estimates)
   peer_call_estimates = snapshot.get("modelCallEstimates") if isinstance(snapshot.get("modelCallEstimates"), list) else []
   call_identity = job_call_identity(job)
   call_estimate = model_call_estimate(
@@ -2745,7 +2871,7 @@ def peer_route_candidate(
   prior = snapshot.get("routeThroughputPrior") if isinstance(snapshot.get("routeThroughputPrior"), dict) else {}
   benchmark_tps = (
     prior.get("tokensPerSecond")
-    if normalize_text(prior.get("modelName")) == model_name
+    if normalize_text(prior.get("modelName")) == (resolved_model or model_name)
     and isinstance(prior.get("tokensPerSecond"), (int, float))
     and float(prior.get("tokensPerSecond")) > 0
     else None
@@ -2759,13 +2885,14 @@ def peer_route_candidate(
   devices = snapshot.get("devices") if isinstance(snapshot.get("devices"), list) else []
   candidate_devices = device_candidates_for_job(job, devices)
   candidates = []
+  preview_job = job_with_resolved_model(job, resolved_model) if resolved_model else job
   for device_id in candidate_devices:
     preview = peer_request_json(peer_url, "/capacity/preview", {
       "runtimeName": runtime_name,
-      "profileName": normalize_text(job.get("profileName")),
+      "profileName": normalize_text(preview_job.get("profileName")),
       "deviceId": device_id,
       "dischargeAllowed": job.get("dischargeAllowed", True) is not False,
-      "jobSpec": job.get("jobSpec")
+      "jobSpec": preview_job.get("jobSpec")
     }, timeout_ms=peer_timeout_ms())
     waitable_capacity = (
       not preview.get("feasible")
@@ -2814,6 +2941,7 @@ def peer_route_candidate(
       "queueDepth": int(snapshot.get("queueDepth") or 0),
       "warm": warm,
       "modelName": model_name,
+      **({"resolvedModel": resolved_model} if resolved_model else {}),
       "estimatedLoadSeconds": 0 if warm else (load_estimate.get("medianLoadSeconds") if load_estimate else None),
       "loadEstimateSamples": load_estimate.get("sampleCount", 0) if load_estimate else 0,
       "estimatedCallSeconds": call_estimate.get("averageExecutionSeconds") if call_estimate else None,
@@ -3166,7 +3294,8 @@ def make_snapshot(host_id: str) -> Dict[str, Any]:
       "nativeOllamaRuntime": any(
         normalize_text(item.get("runtimeMode")).lower() == "native-ollama"
         for item in (list(Handler.runtime_registry.values()) if "Handler" in globals() else [])
-      )
+      ),
+      "strataModelAliases": 1
     },
     "queueDepth": queue_depth(),
     "queuedCount": local_counts["queuedCount"],
@@ -3205,6 +3334,7 @@ def forward_job_to_peer(payload: Dict[str, Any], job: Dict[str, Any], route: Dic
   if not peer_url:
     return {"accepted": False, "error": "selected peer has no URL"}
   selected_device = normalize_text(selected.get("deviceId")) or execution_device_id(job)
+  routing_model_name = normalize_text(job.get("modelRoutingName") or job.get("modelAlias"))
   visited = route_visited_hosts(payload)
   origin = normalize_text((payload.get("routing") or {}).get("originHostId")) if isinstance(payload.get("routing"), dict) else ""
   if not origin:
@@ -3212,9 +3342,13 @@ def forward_job_to_peer(payload: Dict[str, Any], job: Dict[str, Any], route: Dic
   forwarded_payload = {
     "handleId": job["handleId"],
     "runtimeName": job["runtimeName"],
-    "profileName": job["profileName"],
+    "profileName": normalize_text(selected.get("resolvedModel")) or job["profileName"],
     "priority": job_priority(job),
-    "jobSpec": job["jobSpec"],
+    "jobSpec": (
+      job_with_resolved_model(job, normalize_text(selected.get("resolvedModel"))).get("jobSpec")
+      if normalize_text(selected.get("resolvedModel")) else job["jobSpec"]
+    ),
+    **({"modelRoutingName": routing_model_name} if normalize_text(selected.get("resolvedModel")) and routing_model_name else {}),
     **({"sessionAffinityId": normalize_text(job.get("sessionAffinityId"))} if normalize_text(job.get("sessionAffinityId")) else {}),
     "deviceId": selected_device,
     "dischargeAllowed": job.get("dischargeAllowed", True),
@@ -3263,11 +3397,14 @@ def forward_job_to_peer(payload: Dict[str, Any], job: Dict[str, Any], route: Dic
   job["peerJobId"] = peer_job_id
   job["executionHostId"] = normalize_text(selected.get("hostId"))
   job["deviceId"] = selected_device
+  if normalize_text(selected.get("resolvedModel")):
+    job["resolvedModel"] = normalize_text(selected.get("resolvedModel"))
   job["route"] = {
     "forwarded": True,
     "originHostId": origin,
     "executionHostId": normalize_text(selected.get("hostId")),
     "deviceId": selected_device,
+    **({"resolvedModel": normalize_text(selected.get("resolvedModel"))} if normalize_text(selected.get("resolvedModel")) else {}),
     "score": int(selected.get("score") or 0),
     "reason": selected.get("reason") or "peer selected",
     "selectionPolicy": route.get("selectionPolicy") or "capacity-score"
@@ -3600,6 +3737,18 @@ def submit_job(
 
   runtime_registry = runtime_registry or Handler.runtime_registry
   selected_host = normalize_text(host_id) or normalize_text(Handler.host_id)
+  strata_entry = runtime_registry.get("strata") or {}
+  strata_aliases = normalize_model_aliases(strata_entry.get("modelAliases"))
+  payload_object = job_spec.get("payload") if isinstance(job_spec, dict) and isinstance(job_spec.get("payload"), dict) else {}
+  requested_model = normalize_text(payload_object.get("model"))
+  model_alias = next((candidate for candidate in (profile_name.lower(), requested_model.lower()) if candidate in strata_aliases), "")
+  if runtime_lower != "strata":
+    model_alias = ""
+  model_routing_name = normalize_text(payload.get("modelRoutingName"))
+  if model_routing_name:
+    aliases = normalize_model_aliases((runtime_registry.get(runtime_lower) or {}).get("modelAliases"))
+    if runtime_lower != "strata" or aliases.get(model_routing_name.lower()) != profile_name:
+      return {"accepted": False, "error": "modelRoutingName must name a configured alias for this exact Strata model"}
   source = normalize_job_source(payload, source_address)
   if route_forward_depth(payload) > 0 and not parse_bool_env("GPU_HOUSEKEEPER_ACCEPT_FORWARDED", True):
     return {
@@ -3614,6 +3763,8 @@ def submit_job(
     "handleId": handle_id,
     "runtimeName": runtime_name,
     "profileName": profile_name,
+    **({"modelAlias": model_alias} if model_alias else {}),
+    **({"modelRoutingName": model_routing_name} if model_routing_name else {}),
     "priority": priority,
     "jobSpec": job_spec,
     "sessionAffinityId": affinity_id,
@@ -3652,6 +3803,7 @@ def submit_job(
           and normalize_text(existing.get("profileName")) == profile_name
           and existing.get("jobSpec") == job_spec
           and normalize_text(existing.get("sessionAffinityId")) == affinity_id
+          and normalize_text(existing.get("modelRoutingName")) == model_routing_name
           and normalize_text(existing.get("targetHostId")).lower() == target_host_id
         )
         if not same_envelope:
@@ -3722,11 +3874,14 @@ def submit_job(
     selected_device = normalize_text(selected.get("deviceId"))
     if selected_device:
       job["deviceId"] = selected_device
+    if normalize_text(selected.get("resolvedModel")):
+      job["resolvedModel"] = normalize_text(selected.get("resolvedModel"))
     job["route"] = {
       "forwarded": False,
       "originHostId": selected_host,
       "executionHostId": selected_host,
       "deviceId": selected_device,
+      **({"resolvedModel": normalize_text(selected.get("resolvedModel"))} if normalize_text(selected.get("resolvedModel")) else {}),
       "score": int(selected.get("score") or 0),
       "routeElapsedMs": round((time.monotonic() - route_started) * 1000, 3),
       "reason": selected.get("reason") or route.get("reason") or "local candidate",
@@ -4387,6 +4542,8 @@ def parse_runtime_status(runtime_entry: Dict[str, Any]) -> Dict[str, Any]:
       "gpuExpected": gpu_expected,
       "gpuObserved": loaded,
       "loaded": loaded,
+      "model": normalize_text(status.get("model")),
+      "modelAliases": normalize_model_aliases(runtime_entry.get("modelAliases")),
       "contextLength": status.get("max_context") or (status.get("context") or {}).get("max_positions"),
       "message": "Strata model loaded" if loaded else "Strata API is running with its model unloaded"
     }
@@ -5384,7 +5541,7 @@ def capacity_plan_for_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[
   # rather than competing with it. Only treat the profile as warm when the
   # housekeeper itself recorded it as loaded; unknown profiles still go
   # through the normal admission and safe-discharge checks below.
-  target_profile = normalize_text(job.get("profileName"))
+  target_profile = normalize_text(job.get("resolvedModel")) or normalize_text(job.get("profileName"))
   if not target_profile and isinstance(job.get("jobSpec"), dict):
     payload = job["jobSpec"].get("payload")
     if isinstance(payload, dict):
@@ -6890,6 +7047,12 @@ def strata_model_catalog(runtime_registry: Dict[str, Dict[str, Any]], force: boo
         continue
       seen.add(name)
       models.append({"name": name})
+    aliases = normalize_model_aliases(entry.get("modelAliases"))
+    for alias, model in sorted(aliases.items()):
+      if alias in seen:
+        continue
+      seen.add(alias)
+      models.append({"name": alias, "aliasOf": model, "logical": True})
     if not models:
       raise RuntimeError("Strata model catalog contains no model IDs")
     result = {
@@ -7913,6 +8076,12 @@ def execute_strata_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str
   status = parse_runtime_status(runtime_registry.get("strata") or {})
   if runtime_is_stopped(status) or status.get("status") == "unknown":
     raise RuntimeError(status.get("message") or "Strata runtime is unavailable")
+  resolved_model = normalize_text(job.get("resolvedModel"))
+  configured_model = normalize_text(status.get("model"))
+  if resolved_model and configured_model and resolved_model != configured_model:
+    raise RuntimeError(
+      f"Strata model routing mismatch: Housekeeper selected {resolved_model}, runtime serves {configured_model}"
+    )
   loading_seconds = None
   if status.get("loaded") is not True:
     load_started = time.monotonic()
@@ -7927,10 +8096,12 @@ def execute_strata_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str
       raise RuntimeError(status.get("message") or "Strata model did not become ready after load")
 
   request = dict(payload)
+  if resolved_model:
+    request["model"] = resolved_model
   request["stream"] = False
   timeout_sec = int(job_spec.get("timeoutSec") or os.environ.get("STRATA_RUNTIME_TIMEOUT_SEC", "1800"))
   result = request_strata_json("/v1/chat/completions", request, timeout_sec=timeout_sec)
-  profile_name = normalize_text(job.get("profileName"))
+  profile_name = resolved_model or normalize_text(job.get("profileName"))
   if profile_name:
     with _LOCK:
       _PROFILES[profile_name] = {
@@ -7939,7 +8110,7 @@ def execute_strata_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str
         "loaded": True
       }
   if loading_seconds is not None:
-    payload_model = normalize_text(payload.get("model")) or profile_name
+    payload_model = resolved_model or normalize_text(payload.get("model")) or profile_name
     try:
       record_model_loading(
         host_id=normalize_text(Handler.host_id) if "Handler" in globals() else "",
@@ -8479,6 +8650,8 @@ def load_runtime_registry() -> Dict[str, Dict[str, Any]]:
         "keepWarm": parse_bool_value(item.get("keepWarm", False), False),
         "modelStorePath": normalize_text(item.get("modelStorePath")) or DEFAULT_OLLAMA_MODEL_STORE_PATH
       }
+      if runtime_name == "strata":
+        registry[runtime_name]["modelAliases"] = normalize_model_aliases(item.get("modelAliases"))
 
   if not registry:
     registry = {key: dict(value) for key, value in DEFAULT_RUNTIME_REGISTRY.items()}
@@ -8511,6 +8684,9 @@ def load_runtime_registry() -> Dict[str, Dict[str, Any]]:
     })
   if "strata" in registry:
     strata = registry["strata"]
+    configured_aliases = normalize_model_aliases(strata.get("modelAliases"))
+    environment_aliases = normalize_model_aliases(os.environ.get("GPU_HOUSEKEEPER_STRATA_MODEL_ALIASES", "{}"))
+    strata["modelAliases"] = {**configured_aliases, **environment_aliases}
     strata["keepWarm"] = parse_bool_value(
       os.environ.get("GPU_HOUSEKEEPER_STRATA_KEEP_WARM", strata.get("keepWarm", False)),
       False

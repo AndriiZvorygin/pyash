@@ -394,6 +394,34 @@ or silently pull missing models. Model pulls are explicit, require host-side
 authorization, and can be pinned to a host with `targetHostId`; see
 [model installation and provisioning](#model-installation-and-provisioning).
 
+### Logical model names across hosts
+
+Use a stable logical name when Strata hosts run different exact variants of a
+model. Each host maps the same alias to its own exact Strata model ID. For
+example, set this environment variable in each Linux Housekeeper's `.env` (or
+pass it to the macOS installer):
+
+```sh
+GPU_HOUSEKEEPER_STRATA_MODEL_ALIASES='{"qwen4":"qwen4-35b-a3b-ud-iq4-xs"}'
+```
+
+The value on each host must name that host's configured Strata model. The
+Mac's mapping can use its own exact ID, for example
+`qwen4-35b-a3b-ud-iq4_xs`. The alias is advertised in `/runtime/strata` and
+the Housekeeper snapshot. Routing checks both the alias mapping and the
+runtime's configured model ID, so a stale or mismatched mapping is excluded.
+Configured aliases also appear in Housekeeper's Strata model catalog and Pyash
+model selection lists.
+
+Submit `profileName: "qwen4"` with `runtimeName: "strata"` and use `qwen4` as
+the payload's `model` (or omit the payload model). Housekeeper selects among
+hosts that declare that alias, then substitutes the selected host's exact
+model ID before calling Strata. The logical name is retained in routing and
+throughput observations, so speed data from different exact variants can be
+compared under the same requested alias. Exact model IDs remain supported for
+requests that need a particular variant. No model weights are copied or
+downloaded by alias routing.
+
 ### llama.cpp server
 
 Set `GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_URL` to the llama-server base URL to
