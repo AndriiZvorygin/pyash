@@ -923,6 +923,15 @@ queues there instead of consuming a lower-priority local GPU. It ranks only
 hosts that support the requested runtime/model and can admit or queue that
 request; if no host is eligible, it reports a no-route or capacity failure.
 
+Strata requests through the logical `qwen4` alias keep existing session
+affinity first. New sessions use an immediately executable eligible host,
+then the existing throughput and host ranking. When every eligible host is
+occupied, Housekeeper queues on the least-loaded eligible host. This lets
+independent Qwen4 sessions use different computers while preserving each
+session's local cache owner. Housekeeper stores the session-to-host affinity;
+Strata KV tensors remain in the runtime that created them. If a session has to
+resume on another host, its submitted transcript must be prefilled there.
+
 The route priority and throughput prior live in a Pyash record, not JSON. The
 default Linux file is `container/gpu-housekeeper/service/state/routing.pya`;
 the default Mac file is

@@ -3035,6 +3035,16 @@ def select_fastest_route_candidate(
   return next((item for item in equally_viable if item.get("hostId") == host_id), equally_viable[0]), "capacity-score"
 
 
+def is_logical_qwen4_pool_job(job: Dict[str, Any]) -> bool:
+  if normalize_text(job.get("runtimeName")).lower() != "strata":
+    return False
+  names = [job.get("modelAlias"), job.get("modelRoutingName"), job.get("profileName")]
+  job_spec = job.get("jobSpec") if isinstance(job.get("jobSpec"), dict) else {}
+  payload = job_spec.get("payload") if isinstance(job_spec.get("payload"), dict) else {}
+  names.append(payload.get("model"))
+  return any(normalize_text(name).lower() == "qwen4" for name in names)
+
+
 def local_capacity_wait_active(host_id: str) -> bool:
   local_host_id = normalize_text(host_id).lower()
   with _LOCK:
@@ -3178,6 +3188,41 @@ def select_route(payload: Dict[str, Any], job: Dict[str, Any], runtime_registry:
       "reason": "session affinity keeps turns on the host that owns the conversation cache",
       "selectionPolicy": "session-affinity"
     }
+
+  if (
+    is_logical_qwen4_pool_job(job)
+    and any(
+      item.get("available")
+      and normalize_text(item.get("hostId")).lower() != normalize_text(host_id).lower()
+      for item in candidates
+    )
+  ):
+    immediate = [item for item in candidates if item.get("available") and item.get("immediate")]
+    if immediate:
+      selected, _ = select_fastest_route_candidate(immediate, host_id)
+      return {
+        "selected": selected,
+        "candidates": candidates,
+        "forwarded": normalize_text(selected.get("hostId")).lower() != normalize_text(host_id).lower(),
+        "reason": "new Qwen4 sessions use an immediately executable host",
+        "selectionPolicy": "qwen4-pool-immediate"
+      }
+    available = [item for item in candidates if item.get("available")]
+    if available:
+      selected = min(available, key=lambda item: (
+        int(item.get("queueDepth") or 0),
+        -int(item.get("score") or 0),
+        -float(item.get("measuredTokensPerSecond") or item.get("benchmarkTokensPerSecond") or 0),
+        -int(item.get("routePriority") or 0),
+        normalize_text(item.get("hostId")).lower()
+      ))
+      return {
+        "selected": selected,
+        "candidates": candidates,
+        "forwarded": normalize_text(selected.get("hostId")).lower() != normalize_text(host_id).lower(),
+        "reason": "all eligible Qwen4 hosts are occupied; queueing on the least-loaded host",
+        "selectionPolicy": "qwen4-pool-queue"
+      }
 
   immediate = [item for item in candidates if item.get("available") and item.get("immediate")]
   preferred_waiting_remote = [
