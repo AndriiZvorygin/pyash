@@ -310,6 +310,7 @@ test("initial being is a nominalized subject phrase before the copula", async ()
       sexually: "fixture-sexually",
       physically: "fixture-physically",
       attracted: "fixture-attracted",
+      feeling: "fixture-feeling",
       lust: "fixture-lust"
     }
   );

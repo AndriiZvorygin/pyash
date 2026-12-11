@@ -15,6 +15,7 @@ import {
   renderEnglishLemmaCatalogPya
 } from "../program/library/translation/english_lemmas.mjs";
 import { loadEnglishWordNetBridges } from "../program/library/translation/english_wordnet_bridges.mjs";
+import { loadEnglishWordNetAtomCollisionReviews } from "../program/library/translation/english_wordnet_atom_collision_reviews.mjs";
 import {
   forgetEnglishSentenceResources,
   loadDefaultEnglishSentenceResources
@@ -225,10 +226,11 @@ test("sentence resource cache can reload a newly written POS-scoped lemma catalo
   forgetEnglishSentenceResources();
 });
 
-test("become links to the hbin verb anchor while becoming keeps its satellite sense", async () => {
-  const [lemmas, bridges] = await Promise.all([
+test("become uses the selected hbin verb anchor and leaves its competing satellite unlinked", async () => {
+  const [lemmas, bridges, collisionReviews] = await Promise.all([
     loadEnglishLemmaCatalog(),
-    loadEnglishWordNetBridges()
+    loadEnglishWordNetBridges(),
+    loadEnglishWordNetAtomCollisionReviews()
   ]);
   const become = lemmas.entries.find((entry) => entry.surface === "become" && entry.partOfSpeech === "v");
   const verbSense = bridges.entries.find((entry) => entry.source === "v:00149403-v");
@@ -237,8 +239,9 @@ test("become links to the hbin verb anchor while becoming keeps its satellite se
   assert.equal(become?.canonicalEnglish, "becoming");
   assert.equal(verbSense?.target, "becoming");
   assert.equal(verbSense?.targetPartOfSpeech, "v");
-  assert.equal(satelliteSense?.target, "becoming");
-  assert.equal(satelliteSense?.targetPartOfSpeech, "s");
+  assert.equal(satelliteSense, undefined);
+  assert.equal(collisionReviews.records.get("atom:hbin")?.winnerSource, "v:00149403-v");
+  assert.ok(collisionReviews.records.get("atom:hbin")?.excludedSources.includes("s:00911194-s"));
 });
 
 test("atom lemma scan preserves curated irregular lemmas with distinct lexical atoms", () => {

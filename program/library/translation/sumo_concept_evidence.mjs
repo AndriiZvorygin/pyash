@@ -236,6 +236,7 @@ export function buildSumoConceptEvidence({ concepts, ontology, linkIndex }) {
         surfaces: entry.surfaces,
         senses: entry.senses,
         glosses: entry.glosses,
+        sumoLinks: entry.sumoLinks ?? [],
         carriesCrosswalkSense: Boolean(crosswalk && entry.senses.includes(crosswalk.senseId))
       };
     });
@@ -291,9 +292,7 @@ export function resolveSumoConceptEvidence(evidence) {
   }
   if (evidence.candidates.length === 1) {
     const candidate = evidence.candidates[0];
-    const relation = candidate.carriesCrosswalkSense
-      ? evidence.crosswalk.relation
-      : "equivalent-to";
+    const relation = relationForTarget(evidence, candidate);
     return {
       status: "resolved",
       path: "surface",
@@ -332,13 +331,17 @@ export function resolveSumoConceptEvidence(evidence) {
 }
 
 /**
- * The relation a chosen target carries. A target that holds the concept's
- * unique crosswalk sense keeps that crosswalk's relation. Any other target
- * takes the relation its evidence path supports: `equivalent-to` when the
- * entry carries the concept's own surface, `superclass-of` when the entry is
- * an ancestor or the concept's head-word class.
+ * The relation a chosen target carries. An explicit target-to-concept source
+ * link takes precedence, followed by a matching unique crosswalk sense. Any
+ * other target takes the relation its evidence path supports.
  */
-export function deriveSumoConceptRelation({ path, crosswalk, targetSenses = [] } = {}) {
+export function deriveSumoConceptRelation({ path, crosswalk, targetSenses = [], sourceRelation = "" } = {}) {
+  if (sourceRelation) {
+    if (!SUMO_LINK_RELATIONS.includes(sourceRelation)) {
+      throw invalid("SUMO source link relation is not supported", { sourceRelation });
+    }
+    return sourceRelation;
+  }
   if (crosswalk && targetSenses.includes(crosswalk.senseId)) return crosswalk.relation;
   const relation = SUMO_PATH_RELATIONS[path];
   if (!relation) {
@@ -352,10 +355,12 @@ export function deriveSumoConceptRelation({ path, crosswalk, targetSenses = [] }
  * model proposes a target; the evidence decides the relation.
  */
 export function relationForTarget(evidence, target) {
+  const sourceRelation = target?.sumoLinks?.find((link) => link.sumoId === evidence?.sumoId)?.relation ?? "";
   return deriveSumoConceptRelation({
     path: evidence?.path,
     crosswalk: evidence?.crosswalk,
-    targetSenses: target?.senses ?? []
+    targetSenses: target?.senses ?? [],
+    sourceRelation
   });
 }
 
@@ -371,13 +376,16 @@ export function reconcileSumoConceptLinkRelations(records = [], { linkIndex } = 
     const crosswalk = record?.evidence?.crosswalkSenseId
       ? { senseId: record.evidence.crosswalkSenseId, relation: record.evidence.crosswalkRelation }
       : null;
-    const target = linkIndex?.entriesBySequence?.get((record?.pyashSequence ?? []).join(" "));
+    const sequence = (record?.pyashSequence ?? []).join(" ");
+    const target = linkIndex?.entriesBySequence?.get(sequence);
+    const sourceRelation = target?.sumoLinks?.find((link) => link.sumoId === record?.sumoId)?.relation ?? "";
     let relation = record?.relation ?? "";
     try {
       relation = deriveSumoConceptRelation({
         path: record?.evidence?.path,
         crosswalk,
-        targetSenses: target?.senses ?? []
+        targetSenses: target?.senses ?? [],
+        sourceRelation
       });
     } catch {
       // A record without a usable path keeps the relation it was promoted with.

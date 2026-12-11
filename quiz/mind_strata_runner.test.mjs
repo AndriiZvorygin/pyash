@@ -138,7 +138,7 @@ test("managed Strata backend submits chat through the GPU Housekeeper", async ()
     });
     assert.equal(result.code, 0, result.stderr);
     assert.equal(JSON.parse(result.stdout.trim()).choices[0].message.content, "queued strata");
-    assert.deepEqual(calls.map((item) => `${item.method} ${item.path}`), ["POST /submit", "GET /job/job-strata-test"]);
+    assert.deepEqual(calls.map((item) => `${item.method} ${item.path.split("?")[0]}`), ["POST /submit", "GET /job/job-strata-test/wait"]);
   } finally {
     await api.close();
   }

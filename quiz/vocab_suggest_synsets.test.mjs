@@ -23,15 +23,15 @@ test("vocab_suggest looks up a WordNet synset by its stable POS-qualified identi
     assert.equal(lookup.partOfSpeech, "n");
     assert.deepEqual(lookup.lemmas, ["love"]);
     assert.match(lookup.definition, /^a strong positive emotion of regard and affection/u);
-    assert.equal(lookup.status, "linked");
+    assert.equal(lookup.status, "unlinked");
     assert.equal(lookup.links.some((link) => (
       link.kind === "atom"
       && link.target === "love"
       && link.pyashSequence.join(" ") === "pyan"
       && link.status === "active"
-    )), true);
+    )), false);
     assert.match(lines.join("\n"), /n:07558676-n \[n; love\]: a strong positive emotion/u);
-    assert.match(lines.join("\n"), /linked atom love -> pyan \(active/u);
+    assert.match(lines.join("\n"), /n:07558676-n: no Pyash sense link recorded/u);
 
     const machineResult = JSON.parse(await fs.readFile(mapPath, "utf8"));
     assert.equal(machineResult.format, "vocab-suggest-v3");

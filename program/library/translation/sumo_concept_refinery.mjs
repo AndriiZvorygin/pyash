@@ -855,7 +855,8 @@ export function sumoConceptRelationForCandidate(candidate, evidence, linkIndex) 
   return deriveSumoConceptRelation({
     path: candidate?.path,
     crosswalk: evidence?.crosswalk,
-    targetSenses: target?.senses ?? []
+    targetSenses: target?.senses ?? [],
+    sourceRelation: target?.sumoLinks?.find((link) => link.sumoId === evidence?.sumoId)?.relation ?? ""
   });
 }
 
