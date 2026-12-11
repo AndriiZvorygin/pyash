@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buildOpenAiPayload, chunksFromResponse, submitAndWait } from "../housekeeper-client.js";
 
-test("maps DSH messages and tools to Strata chat format", () => {
-  const payload = buildOpenAiPayload({
+test("maps DSH messages and tools to Strata chat format", async () => {
+  const payload = await buildOpenAiPayload({
     model: "qwen4",
     system: "A system prompt",
     messages: [
@@ -104,6 +104,40 @@ test("submits through Housekeeper and polls its durable job result", async () =>
   assert.equal(result.choices[0].message.content, "done");
   assert.equal(calls.length, 2);
   assert.equal(calls[0].init.headers["user-agent"], "dsh-test");
+});
+
+test("projects DSH image blocks to OpenAI image_url data URLs with an offloaded placeholder", async () => {
+  const attachments = {
+    readImageRequest: async (ref, target, signal) => {
+      assert.equal(ref.attachmentId, "sha256:9f0d");
+      assert.ok(target.width <= 1024 * 1024 && target.maxBytes === 2 * 1024 * 1024);
+      return { data: Buffer.from("fake-bytes"), mediaType: "image/jpeg", bytes: 10, width: 100, height: 100 };
+    }
+  };
+  const payload = await buildOpenAiPayload({
+    model: "qwen4",
+    messages: [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "What is in this picture?" },
+          { type: "image", attachment: { attachmentId: "sha256:9f0d", mediaType: "image/jpeg", bytes: 10, width: 3000, height: 3000 }, offloaded: false },
+          { type: "image", attachment: { attachmentId: "sha256:old", mediaType: "image/png", bytes: 8, width: 400, height: 400 }, offloaded: true }
+        ]
+      }
+    ]
+  }, { defaultMaxTokens: 4096, attachments });
+
+  assert.deepEqual(payload.messages, [
+    {
+      role: "user",
+      content: [
+        { type: "text", text: "What is in this picture?" },
+        { type: "image_url", image_url: { url: "data:image/jpeg;base64,ZmFrZS1ieXRlcw==", detail: "auto" } },
+        { type: "text", text: "[image omitted: image/png 400x400]" }
+      ]
+    }
+  ]);
 });
 
 test("cancels an accepted Housekeeper job when DSH aborts", async () => {

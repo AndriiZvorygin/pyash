@@ -15,7 +15,9 @@ The plugin registers this model as a selectable DSH provider. Choose it from the
 
 ## Important behavior
 
-Housekeeper's Strata job interface is non-streaming: DSH receives the assistant response only after the durable job finishes, not token by token. Tool calls and usage are preserved. The route advertises text input; DSH projects images to text-only references before the adapter sends the request. If a Housekeeper job is cancelled after acceptance, the plugin asks Housekeeper to cancel the remote job.
+Housekeeper's Strata job interface is non-streaming: DSH receives the assistant response only after the durable job finishes, not token by token. Tool calls and usage are preserved. The route advertises text and image input: image blocks are read through DSH's durable attachment service (scaled to at most 1024x1024 / 2 MiB encoded, at most 8 images per request) and sent to Strata as OpenAI `image_url` data URLs. Already-offloaded image blocks stay as text placeholders. File blocks are still rejected. If a Housekeeper job is cancelled after acceptance, the plugin asks Housekeeper to cancel the remote job.
+
+The route's reasoning effort is optional per request and defaults to `high` when omitted. That is a DSH adapter default, independent of the Strata Web Chat shared defaults.
 
 All requests use DSH's provider attribution headers. The plugin does not call Strata directly and does not bypass Housekeeper's routing, queueing, or VRAM admission.
 

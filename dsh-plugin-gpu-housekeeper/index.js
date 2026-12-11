@@ -6,7 +6,7 @@ const PROVIDER = "pyash-gpu-housekeeper";
 const DEFAULT_MODEL = "qwen4";
 const DEFAULT_MANAGER_URL = process.env.PYA_GPU_HOUSEKEEPER_URL || "http://mriczo:18886";
 
-export const inject = ["llm"];
+export const inject = ["llm", "attachments"];
 
 export const Config = Schema.object({
   managerUrl: Schema.string().default(DEFAULT_MANAGER_URL),
@@ -18,9 +18,10 @@ export const Config = Schema.object({
 });
 
 class GpuHousekeeperAdapter extends LlmAdapter {
-  constructor(config) {
+  constructor(config, attachments) {
     super();
     this.config = config;
+    this.attachments = attachments;
   }
 
   providerInfo(provider) {
@@ -42,7 +43,7 @@ class GpuHousekeeperAdapter extends LlmAdapter {
       id: this.config.model,
       name: this.config.model,
       description: "Strata model executed by Pyash GPU Housekeeper",
-      inputModalities: ["text"]
+      inputModalities: ["text", "image"]
     }];
   }
 
@@ -55,8 +56,8 @@ class GpuHousekeeperAdapter extends LlmAdapter {
       provider,
       id: model,
       name: model,
-      description: "Text and tool-call requests run as durable Strata jobs through Pyash GPU Housekeeper.",
-      inputModalities: ["text"],
+      description: "Text, image, and tool-call requests run as durable Strata jobs through Pyash GPU Housekeeper.",
+      inputModalities: ["text", "image"],
       context: { contextWindow: this.config.contextWindow },
       defaultMaxTokens: this.config.maxTokens,
       reasoning: {
@@ -65,7 +66,8 @@ class GpuHousekeeperAdapter extends LlmAdapter {
           { id: "low", name: "Low" },
           { id: "high", name: "High" },
           { id: "xhigh", name: "Extra high" }
-        ]
+        ],
+        defaultEffort: "high"
       }
     };
   }
@@ -79,7 +81,10 @@ class GpuHousekeeperAdapter extends LlmAdapter {
       ...attributionHeaders()
     };
     try {
-      const payload = buildOpenAiPayload(options, { defaultMaxTokens: this.config.maxTokens });
+      const payload = await buildOpenAiPayload(options, {
+        defaultMaxTokens: this.config.maxTokens,
+        attachments: this.attachments
+      });
       const response = await submitAndWait({
         baseUrl: this.config.managerUrl,
         model: options.model,
@@ -119,6 +124,6 @@ class GpuHousekeeperAdapter extends LlmAdapter {
 }
 
 export function apply(ctx, config) {
-  const adapter = new GpuHousekeeperAdapter(config);
+  const adapter = new GpuHousekeeperAdapter(config, ctx.get("attachments"));
   ctx.effect(() => ctx.llm.registerAdapter([PROVIDER], adapter));
 }

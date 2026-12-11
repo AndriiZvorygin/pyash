@@ -2,6 +2,11 @@ import { randomUUID } from "node:crypto";
 
 const TERMINAL_STATES = new Set(["success", "fail", "cancelled"]);
 
+/** Housekeeper forwards the JSON body to Strata, which decodes `image_url` data URLs itself. */
+const IMAGE_MAX_PER_REQUEST = 8;
+const IMAGE_MAX_PIXELS = 1024 * 1024;
+const IMAGE_MAX_ENCODED_BYTES = 2 * 1024 * 1024;
+
 export class HousekeeperError extends Error {
   constructor(message, { status, code, retryAfterMs, body } = {}) {
     super(message);
@@ -11,6 +16,50 @@ export class HousekeeperError extends Error {
     this.retryAfterMs = retryAfterMs;
     this.body = body;
   }
+}
+
+export function fileToDataUrl(bytes, mediaType) {
+  return `data:${mediaType};base64,${Buffer.from(bytes).toString("base64")}`;
+}
+
+function imageBlocksOf(messages) {
+  const blocks = [];
+  for (const message of messages ?? []) {
+    if (!Array.isArray(message.content)) continue;
+    for (const block of message.content) if (block?.type === "image") blocks.push(block);
+  }
+  return blocks;
+}
+
+function imageTarget(attachment) {
+  const sourcePixels = Math.max(1, (attachment.width || 1) * (attachment.height || 1));
+  const scale = Math.min(1, Math.sqrt(IMAGE_MAX_PIXELS / sourcePixels));
+  return {
+    width: Math.max(1, Math.floor((attachment.width || 1) * scale)),
+    height: Math.max(1, Math.floor((attachment.height || 1) * scale)),
+    maxBytes: IMAGE_MAX_ENCODED_BYTES
+  };
+}
+
+/** Read each retained image once through the durable attachment service, as one request version per attachment. */
+async function prepareRequestImages(messages, attachments, signal) {
+  const blocks = imageBlocksOf(messages);
+  const retained = blocks.filter((block) => block.offloaded !== true);
+  if (retained.length > IMAGE_MAX_PER_REQUEST) {
+    throw new HousekeeperError(
+      `The Qwen4 route forwards at most ${IMAGE_MAX_PER_REQUEST} images per request; ${retained.length} were submitted`,
+      { code: "UNSUPPORTED_CONTENT" }
+    );
+  }
+  const versions = new Map();
+  await Promise.all(retained.map(async (block) => {
+    const attachment = block.attachment;
+    if (!attachment || typeof attachment !== "object") {
+      throw new HousekeeperError("Image attachment metadata is missing from the DSH request", { code: "INVALID_REQUEST" });
+    }
+    versions.set(attachment.attachmentId, await attachments.readImageRequest(attachment, imageTarget(attachment), signal));
+  }));
+  return versions;
 }
 
 function textOf(content) {
@@ -31,7 +80,7 @@ function openAiToolCall(block) {
   };
 }
 
-function openAiMessage(message) {
+function openAiMessage(message, images) {
   if (message.role === "tool") {
     return {
       role: "tool",
@@ -56,29 +105,60 @@ function openAiMessage(message) {
     .filter(Boolean)
     .join("\n");
 
-  const unsupported = content.find((block) => block?.type === "image" || block?.type === "file");
+  const unsupported = content.find((block) => block?.type === "file");
   if (unsupported) {
     throw new HousekeeperError(
-      `DSH did not project ${unsupported.type} content to text before the Housekeeper adapter`,
+      "DSH did not project file content to text before the Housekeeper adapter",
       { code: "UNSUPPORTED_CONTENT" }
     );
   }
+  const imageBlocks = content.filter((block) => block?.type === "image");
 
   if (message.role === "developer" && !text && !reasoning) return null;
-  const result = { role, content: text || null };
+  if (!imageBlocks.length) {
+    const result = { role, content: text || null };
+    if (reasoning && role === "assistant") result.reasoning_content = reasoning;
+    if (toolCalls.length && role === "assistant") result.tool_calls = toolCalls;
+    return result;
+  }
+
+  if (!images) {
+    throw new HousekeeperError(
+      "DSH image content requires the durable attachment service before the Housekeeper adapter",
+      { code: "UNSUPPORTED_CONTENT" }
+    );
+  }
+  const parts = [];
+  if (text) parts.push({ type: "text", text });
+  for (const block of imageBlocks) {
+    if (block.offloaded === true) {
+      const attachment = block.attachment ?? {};
+      parts.push({ type: "text", text: `[image omitted: ${attachment.mediaType ?? "image"} ${attachment.width ?? "?"}x${attachment.height ?? "?"}]` });
+      continue;
+    }
+    const version = images.get(block.attachment?.attachmentId);
+    if (!version) {
+      throw new HousekeeperError("Image attachment was not prepared for the Housekeeper submission", { code: "INVALID_REQUEST" });
+    }
+    parts.push({ type: "image_url", image_url: { url: fileToDataUrl(version.data, version.mediaType), detail: "auto" } });
+  }
+  const result = { role, content: parts };
   if (reasoning && role === "assistant") result.reasoning_content = reasoning;
   if (toolCalls.length && role === "assistant") result.tool_calls = toolCalls;
   return result;
 }
 
-export function buildOpenAiPayload(options, { defaultMaxTokens } = {}) {
+export async function buildOpenAiPayload(options, { defaultMaxTokens, attachments } = {}) {
   const messages = [];
   if (typeof options.system === "string" && options.system.length > 0
       && !options.messages?.some((message) => message.role === "system")) {
     messages.push({ role: "system", content: options.system });
   }
+  const images = attachments
+    ? await prepareRequestImages(options.messages, attachments, options.signal)
+    : undefined;
   for (const message of options.messages ?? []) {
-    const projected = openAiMessage(message);
+    const projected = openAiMessage(message, images);
     if (projected) messages.push(projected);
   }
 
