@@ -53,6 +53,7 @@ _SESSION_AFFINITY_MAX_ENTRIES = 1024
 _PEER_ROUTE_CACHE_TTL_SEC = 1.0
 _PEER_ROUTE_WAIT_SEC = 0.075
 _QWEN4_PEER_ROUTE_WAIT_SEC = 0.24
+_QWEN4_BUSY_PEER_ROUTE_WAIT_SEC = 0.75
 _PEER_ROUTE_MAX_INFLIGHT = 128
 _LATENCY_LOCK = threading.Lock()
 _LATENCY_OBSERVATIONS = deque(maxlen=1024)
@@ -3213,7 +3214,16 @@ def select_route(payload: Dict[str, Any], job: Dict[str, Any], runtime_registry:
     for peer_host_id, peer_url in configured_peers().items():
       if peer_host_id == host_id or peer_host_id in visited:
         continue
-      candidate = peer_route_candidate_quick(peer_host_id, peer_url, job)
+      peer_wait_seconds = (
+        _QWEN4_BUSY_PEER_ROUTE_WAIT_SEC
+        if is_logical_qwen4_pool_job(job) and not local.get("immediate")
+        else None
+      )
+      candidate = (
+        peer_route_candidate_quick(peer_host_id, peer_url, job)
+        if peer_wait_seconds is None
+        else peer_route_candidate_quick(peer_host_id, peer_url, job, wait_seconds=peer_wait_seconds)
+      )
       if candidate is not None:
         candidate = {
           **candidate,

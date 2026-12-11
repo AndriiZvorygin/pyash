@@ -7,7 +7,7 @@ This Host plugin registers the `pyash-gpu-housekeeper` LLM provider. It sends DS
 - Housekeeper URL: `PYA_GPU_HOUSEKEEPER_URL`, otherwise `http://mriczo:18886`
 - Runtime: Strata
 - Model alias: `qwen4` (lets Housekeeper choose from the Qwen4 pool)
-- VRAM admission request: 20,000 MB
+- VRAM admission request: 10,000 MB, keeping the 12 GiB SWAC RTX 3060 eligible; each host applies its own Strata minimum
 - Context window: 262,144 tokens
 - Default output cap: 8,192 tokens
 

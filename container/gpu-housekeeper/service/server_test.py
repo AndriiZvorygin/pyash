@@ -4198,7 +4198,7 @@ class HousekeeperFederationTests(unittest.TestCase):
     server.Handler.host_id = "mriczo"
     # Keep the federation fixtures synchronous and drive them through the same
     # capacity responses that the production async candidate cache consumes.
-    def quick_candidate(host_id, urls, job):
+    def quick_candidate(host_id, urls, job, *, wait_seconds=None):
       endpoints = [server.normalize_text(item) for item in urls.split("|") if server.normalize_text(item)]
       try:
         return server.peer_route_candidate_with_fallback(host_id, urls, job)
@@ -6007,11 +6007,42 @@ class HousekeeperLatencyAndAffinityTests(unittest.TestCase):
     with patch.object(server, "configured_peers", return_value={
       "swac": "http://swac:18886", "macstudio": "http://macstudio:18886"
     }), patch.object(server, "local_route_state", return_value=local), \
-         patch.object(server, "peer_route_candidate_quick", side_effect=lambda host, _url, _job: peers[host]):
+         patch.object(server, "peer_route_candidate_quick", side_effect=lambda host, _url, _job, **_kwargs: peers[host]):
       route = server.select_route({}, job, {"strata": {}}, "mriczo")
 
     self.assertEqual(route["selected"]["hostId"], "macstudio")
     self.assertEqual(route["selectionPolicy"], "qwen4-pool-immediate")
+
+  def test_qwen4_busy_local_waits_for_warm_idle_peer_route_probe(self):
+    job = {
+      "runtimeName": "strata",
+      "profileName": "qwen4",
+      "modelAlias": "qwen4",
+      "jobSpec": {"kind": "strata-chat", "payload": {"model": "qwen4"}}
+    }
+    local = {
+      "hostId": "mriczo", "available": True, "immediate": False,
+      "busy": True, "score": 120, "routePriority": 0, "queueDepth": 1
+    }
+    swac = {
+      "hostId": "swac", "url": "http://swac:18886", "available": True,
+      "immediate": True, "busy": False, "warm": True, "score": 130,
+      "routePriority": 0, "queueDepth": 0
+    }
+    observed_waits = []
+
+    def peer_candidate(host, url, _job, *, wait_seconds=None):
+      observed_waits.append((host, wait_seconds))
+      return {**swac, "url": url}
+
+    with patch.object(server, "configured_peers", return_value={"swac": "http://swac:18886"}), \
+         patch.object(server, "local_route_state", return_value=local), \
+         patch.object(server, "peer_route_candidate_quick", side_effect=peer_candidate):
+      route = server.select_route({}, job, {"strata": {}}, "mriczo")
+
+    self.assertEqual(route["selected"]["hostId"], "swac")
+    self.assertEqual(route["selectionPolicy"], "qwen4-pool-immediate")
+    self.assertEqual(observed_waits, [("swac", server._QWEN4_BUSY_PEER_ROUTE_WAIT_SEC)])
 
   def test_three_qwen4_sessions_spread_across_three_immediate_hosts(self):
     job = {
@@ -6146,7 +6177,7 @@ class HousekeeperLatencyAndAffinityTests(unittest.TestCase):
     with patch.object(server, "configured_peers", return_value={
       "swac": "http://swac:18886", "macstudio": "http://macstudio:18886"
     }), patch.object(server, "local_route_state", return_value=local), \
-         patch.object(server, "peer_route_candidate_quick", side_effect=lambda host, _url, _job: peers[host]):
+         patch.object(server, "peer_route_candidate_quick", side_effect=lambda host, _url, _job, **_kwargs: peers[host]):
       route = server.select_route({}, job, {"strata": {}}, "mriczo")
 
     self.assertEqual(route["selected"]["hostId"], "macstudio")

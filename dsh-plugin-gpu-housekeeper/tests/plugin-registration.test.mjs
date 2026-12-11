@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { apply } from "../index.js";
+import { apply, Config } from "../index.js";
 
-test("registers the qwen4 pool alias without changing the profile default", async () => {
+test("registers the qwen4 pool alias with a 12 GiB-host-compatible admission default", async () => {
   let registration;
   let cleanup;
   const ctx = {
@@ -16,14 +16,13 @@ test("registers the qwen4 pool alias without changing the profile default", asyn
       cleanup = effect();
     }
   };
-  const config = {
+  const config = Config({
     managerUrl: "http://housekeeper.test",
-    model: "qwen4",
-    contextWindow: 262144,
-    maxTokens: 8192,
-    vramRequiredMb: 20000,
-    requestTimeoutMs: 3600000
-  };
+  });
+  assert.equal(config.model, "qwen4");
+  assert.equal(config.contextWindow, 262144);
+  assert.equal(config.maxTokens, 8192);
+  assert.equal(config.vramRequiredMb, 10000);
 
   apply(ctx, config);
   assert.deepEqual(registration.providers, ["pyash-gpu-housekeeper"]);

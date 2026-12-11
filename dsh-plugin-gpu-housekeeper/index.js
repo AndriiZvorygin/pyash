@@ -13,7 +13,7 @@ export const Config = Schema.object({
   model: Schema.string().default(DEFAULT_MODEL),
   contextWindow: Schema.number().default(262144),
   maxTokens: Schema.number().default(8192),
-  vramRequiredMb: Schema.number().default(20000),
+  vramRequiredMb: Schema.number().default(10000),
   requestTimeoutMs: Schema.number().default(3600000)
 });
 
