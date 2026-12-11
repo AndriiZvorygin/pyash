@@ -909,6 +909,16 @@ def normalize_model_aliases(value: Any) -> Dict[str, str]:
   return aliases
 
 
+def strata_model_aliases(
+  runtime_entry: Dict[str, Any], runtime_status: Optional[Dict[str, Any]] = None
+) -> Dict[str, str]:
+  aliases = normalize_model_aliases(runtime_entry.get("modelAliases"))
+  configured = normalize_text((runtime_status or {}).get("model"))
+  if configured.lower() == "qwen4" or configured.lower().startswith("qwen4-"):
+    aliases.setdefault("qwen4", configured)
+  return aliases
+
+
 def resolve_strata_model(
   profile_name: str,
   payload_model: str,
@@ -918,7 +928,7 @@ def resolve_strata_model(
   """Resolve a logical Strata profile on this host and reject mismatched exact IDs."""
   profile = normalize_text(profile_name)
   requested = normalize_text(payload_model) or profile
-  aliases = normalize_model_aliases(runtime_entry.get("modelAliases"))
+  aliases = strata_model_aliases(runtime_entry, runtime_status)
   alias = ""
   if profile.lower() in aliases and (not normalize_text(payload_model) or requested.lower() == profile.lower()):
     alias = profile.lower()
@@ -3741,12 +3751,13 @@ def submit_job(
   strata_aliases = normalize_model_aliases(strata_entry.get("modelAliases"))
   payload_object = job_spec.get("payload") if isinstance(job_spec, dict) and isinstance(job_spec.get("payload"), dict) else {}
   requested_model = normalize_text(payload_object.get("model"))
-  model_alias = next((candidate for candidate in (profile_name.lower(), requested_model.lower()) if candidate in strata_aliases), "")
-  if runtime_lower != "strata":
-    model_alias = ""
+  alias_candidates = (profile_name.lower(), requested_model.lower())
+  model_alias = next((candidate for candidate in alias_candidates if candidate in strata_aliases), "")
+  if runtime_lower == "strata" and not model_alias:
+    model_alias = next((candidate for candidate in alias_candidates if candidate == "qwen4"), "")
   model_routing_name = normalize_text(payload.get("modelRoutingName"))
   if model_routing_name:
-    aliases = normalize_model_aliases((runtime_registry.get(runtime_lower) or {}).get("modelAliases"))
+    aliases = strata_model_aliases(runtime_registry.get("strata") or {}, {"model": profile_name})
     if runtime_lower != "strata" or aliases.get(model_routing_name.lower()) != profile_name:
       return {"accepted": False, "error": "modelRoutingName must name a configured alias for this exact Strata model"}
   source = normalize_job_source(payload, source_address)
@@ -4543,7 +4554,7 @@ def parse_runtime_status(runtime_entry: Dict[str, Any]) -> Dict[str, Any]:
       "gpuObserved": loaded,
       "loaded": loaded,
       "model": normalize_text(status.get("model")),
-      "modelAliases": normalize_model_aliases(runtime_entry.get("modelAliases")),
+      "modelAliases": strata_model_aliases(runtime_entry, status),
       "contextLength": status.get("max_context") or (status.get("context") or {}).get("max_positions"),
       "message": "Strata model loaded" if loaded else "Strata API is running with its model unloaded"
     }
@@ -7047,7 +7058,7 @@ def strata_model_catalog(runtime_registry: Dict[str, Dict[str, Any]], force: boo
         continue
       seen.add(name)
       models.append({"name": name})
-    aliases = normalize_model_aliases(entry.get("modelAliases"))
+    aliases = strata_model_aliases(entry, status)
     for alias, model in sorted(aliases.items()):
       if alias in seen:
         continue

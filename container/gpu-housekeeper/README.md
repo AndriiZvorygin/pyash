@@ -396,22 +396,23 @@ authorization, and can be pinned to a host with `targetHostId`; see
 
 ### Logical model names across hosts
 
-Use a stable logical name when Strata hosts run different exact variants of a
-model. Each host maps the same alias to its own exact Strata model ID. For
-example, set this environment variable in each Linux Housekeeper's `.env` (or
-pass it to the macOS installer):
+Housekeeper automatically publishes the logical alias `qwen4` on any Strata
+host whose configured model ID starts with `qwen4`. Each host resolves the
+same alias to its own exact model ID, so the RTX 3090's hyphenated ID and the
+Mac's underscore variant can be called through one stable name.
+
+For an additional nickname such as `qwen4-coder`, map it to that host's exact
+Strata model ID through this environment variable in the Linux Housekeeper's
+`.env` or when running the macOS installer:
 
 ```sh
-GPU_HOUSEKEEPER_STRATA_MODEL_ALIASES='{"qwen4":"qwen4-35b-a3b-ud-iq4-xs"}'
+GPU_HOUSEKEEPER_STRATA_MODEL_ALIASES='{"qwen4-coder":"qwen4-35b-a3b-ud-iq4-xs"}'
 ```
 
-The value on each host must name that host's configured Strata model. The
-Mac's mapping can use its own exact ID, for example
-`qwen4-35b-a3b-ud-iq4_xs`. The alias is advertised in `/runtime/strata` and
-the Housekeeper snapshot. Routing checks both the alias mapping and the
-runtime's configured model ID, so a stale or mismatched mapping is excluded.
-Configured aliases also appear in Housekeeper's Strata model catalog and Pyash
-model selection lists.
+Each host can map that nickname to a different exact ID. Routing checks the
+mapping against the host's configured Strata model, so a stale mapping is
+excluded. Aliases appear in `/runtime/strata`, the Housekeeper snapshot, and
+the Strata model catalog used by Pyash model selection.
 
 Submit `profileName: "qwen4"` with `runtimeName: "strata"` and use `qwen4` as
 the payload's `model` (or omit the payload model). Housekeeper selects among
