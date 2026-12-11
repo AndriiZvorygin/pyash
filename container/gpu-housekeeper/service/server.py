@@ -2256,6 +2256,18 @@ def session_affinity_owner(affinity_id: str) -> str:
     return normalize_text(value.get("hostId")).lower()
 
 
+def session_affinity_has_active_job(affinity_id: str) -> bool:
+  if not affinity_id:
+    return False
+  terminal = {"success", "fail", "cancelled"}
+  with _LOCK:
+    return any(
+      normalize_text(job.get("sessionAffinityId")) == affinity_id
+      and normalize_text(job.get("status")).lower() not in terminal
+      for job in _JOBS.values()
+    )
+
+
 def remember_session_affinity(affinity_id: str, host_id: str) -> None:
   if not affinity_id or not normalize_text(host_id):
     return
@@ -3234,28 +3246,56 @@ def select_route(payload: Dict[str, Any], job: Dict[str, Any], runtime_registry:
         route_probe_pending = True
         pending_peer_hosts.add(normalize_text(peer_host_id).lower())
 
-  if affinity_host and affinity_host in pending_peer_hosts:
+  qwen4_pool_job = is_logical_qwen4_pool_job(job)
+  owner_candidates = [item for item in candidates if item.get("sessionAffinity") and item.get("available")]
+  owner = owner_candidates[0] if owner_candidates else None
+  alternate_immediate = [
+    item for item in candidates
+    if item.get("available")
+    and item.get("immediate")
+    and not item.get("sessionAffinity")
+  ]
+  can_rehome_affinity = qwen4_pool_job and bool(alternate_immediate)
+  owner_probe_pending = bool(affinity_host and affinity_host in pending_peer_hosts)
+  active_affinity_job = session_affinity_has_active_job(affinity_id)
+
+  if owner_probe_pending and (active_affinity_job or not can_rehome_affinity):
     return {
       "selected": None,
       "candidates": candidates,
       "forwarded": False,
       "retryable": True,
-      "reason": "session-affinity owner capacity is still being refreshed",
-      "selectionPolicy": "session-affinity-probe"
+      "reason": (
+        "active session turn owner capacity is still being refreshed"
+        if active_affinity_job
+        else "session-affinity owner capacity is still being refreshed"
+      ),
+      "selectionPolicy": "session-affinity-inflight-probe" if active_affinity_job else "session-affinity-probe"
     }
 
-  affinity_candidates = [item for item in candidates if item.get("sessionAffinity") and item.get("available")]
-  if affinity_candidates:
-    owner = affinity_candidates[0]
+  if owner and active_affinity_job:
     return {
       "selected": owner,
       "candidates": candidates,
       "forwarded": normalize_text(owner.get("hostId")).lower() != normalize_text(host_id).lower(),
-      "reason": "session affinity keeps turns on the host that owns the conversation cache",
+      "reason": "an earlier turn for this session is still active; keep its transcript ordered on the current host",
+      "selectionPolicy": "session-affinity-inflight"
+    }
+
+  if owner and (owner.get("immediate") or not can_rehome_affinity):
+    return {
+      "selected": owner,
+      "candidates": candidates,
+      "forwarded": normalize_text(owner.get("hostId")).lower() != normalize_text(host_id).lower(),
+      "reason": (
+        "session affinity keeps turns on the host that owns the conversation cache"
+        if owner.get("immediate")
+        else "the session cache owner is occupied and no alternate Qwen4 host is immediately available; queue on its owner"
+      ),
       "selectionPolicy": "session-affinity"
     }
 
-  if is_logical_qwen4_pool_job(job) and any(item.get("available") for item in candidates):
+  if qwen4_pool_job and any(item.get("available") for item in candidates):
     with _QWEN4_ROUTE_LOCK:
       balanced_candidates = []
       for item in candidates:
@@ -3270,6 +3310,22 @@ def select_route(payload: Dict[str, Any], job: Dict[str, Any], runtime_registry:
             "reason": "host has a recent Qwen4 placement reservation"
           }
         balanced_candidates.append(item)
+      balanced_owner = next(
+        (item for item in balanced_candidates if item.get("sessionAffinity") and item.get("available")),
+        None
+      )
+      balanced_alternates = [
+        item for item in balanced_candidates
+        if item.get("available") and item.get("immediate") and not item.get("sessionAffinity")
+      ]
+      if balanced_owner and not balanced_alternates:
+        return {
+          "selected": balanced_owner,
+          "candidates": balanced_candidates,
+          "forwarded": normalize_text(balanced_owner.get("hostId")).lower() != normalize_text(host_id).lower(),
+          "reason": "the session cache owner remains the best route because no alternate Qwen4 host is immediately available",
+          "selectionPolicy": "session-affinity"
+        }
       remote_available = [
         item for item in balanced_candidates
         if item.get("available")
@@ -3282,19 +3338,40 @@ def select_route(payload: Dict[str, Any], job: Dict[str, Any], runtime_registry:
         )
         if selected.get("available"):
           reserve_qwen4_route(host_id)
+          rehoming = bool(affinity_id and normalize_text(selected.get("hostId")).lower() != affinity_host)
           return {
             "selected": selected,
             "candidates": balanced_candidates,
             "forwarded": False,
-            "reason": selected.get("reason") or "no peer has an executable Qwen4 route",
-            "selectionPolicy": "capacity-score" if selected.get("immediate") else "local-queued"
+            "reason": (
+              "session cache owner is unavailable or still being refreshed; replay the submitted transcript on this immediately available Qwen4 host"
+              if rehoming and selected.get("immediate")
+              else selected.get("reason") or "no peer has an executable Qwen4 route"
+            ),
+            "selectionPolicy": (
+              "qwen4-pool-session-rehome"
+              if rehoming and selected.get("immediate")
+              else "capacity-score" if selected.get("immediate") else "local-queued"
+            )
           }
       else:
         immediate = [item for item in balanced_candidates if item.get("available") and item.get("immediate")]
         if immediate:
           selected, _ = select_fastest_route_candidate(immediate, host_id)
-          reason = "new Qwen4 sessions use an immediately executable host"
-          selection_policy = "qwen4-pool-immediate"
+          rehoming = bool(affinity_id and normalize_text(selected.get("hostId")).lower() != affinity_host)
+          if rehoming:
+            reason = (
+              "session cache owner is occupied; replay the submitted transcript on the fastest immediately available Qwen4 host"
+              if affinity_host
+              else "session has no current cache owner; replay the submitted transcript on the fastest immediately available Qwen4 host"
+            )
+            selection_policy = "qwen4-pool-session-rehome"
+          elif owner_probe_pending:
+            reason = "session cache owner capacity is still being refreshed; replay the submitted transcript on this immediately available Qwen4 host"
+            selection_policy = "qwen4-pool-session-rehome"
+          else:
+            reason = "new Qwen4 sessions use an immediately executable host"
+            selection_policy = "qwen4-pool-immediate"
         else:
           available = [item for item in balanced_candidates if item.get("available")]
           selected = min(available, key=lambda item: (

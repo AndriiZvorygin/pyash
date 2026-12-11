@@ -5981,6 +5981,104 @@ class HousekeeperLatencyAndAffinityTests(unittest.TestCase):
     self.assertEqual(route["selected"]["hostId"], "swac")
     self.assertEqual(route["selectionPolicy"], "session-affinity")
 
+  def test_qwen4_session_rehomes_from_busy_cache_owner_to_fastest_immediate_host(self):
+    affinity = "a" * 64
+    server.remember_session_affinity(affinity, "swac")
+    job = {
+      "runtimeName": "strata",
+      "profileName": "qwen4",
+      "modelAlias": "qwen4",
+      "sessionAffinityId": affinity,
+      "jobSpec": {"kind": "strata-chat", "payload": {"model": "qwen4", "messages": [{"role": "user", "content": "continue"}]}}
+    }
+    local = {
+      "hostId": "mriczo", "deviceId": "gpu0", "available": True,
+      "immediate": True, "warm": True, "queueDepth": 0,
+      "throughputSampleCount": 5, "measuredTokensPerSecond": 160
+    }
+    owner = {
+      "hostId": "swac", "url": "http://swac:18886", "deviceId": "gpu0",
+      "available": True, "immediate": False, "warm": True, "queueDepth": 2,
+      "throughputSampleCount": 5, "measuredTokensPerSecond": 65
+    }
+    with patch.object(server, "configured_peers", return_value={"swac": "http://swac:18886"}), \
+         patch.object(server, "local_route_state", return_value=local), \
+         patch.object(server, "peer_route_candidate_quick", return_value=owner):
+      route = server.select_route({}, job, {"strata": {}}, "mriczo")
+
+    self.assertEqual(route["selected"]["hostId"], "mriczo")
+    self.assertEqual(route["selectionPolicy"], "qwen4-pool-session-rehome")
+    self.assertIn("replay the submitted transcript", route["reason"])
+
+  def test_qwen4_session_keeps_busy_owner_when_no_alternate_is_immediate(self):
+    affinity = "b" * 64
+    server.remember_session_affinity(affinity, "swac")
+    job = {
+      "runtimeName": "strata",
+      "profileName": "qwen4",
+      "modelAlias": "qwen4",
+      "sessionAffinityId": affinity,
+      "jobSpec": {"kind": "strata-chat", "payload": {"model": "qwen4"}}
+    }
+    local = {"hostId": "mriczo", "available": True, "immediate": False, "queueDepth": 3}
+    owner = {
+      "hostId": "swac", "url": "http://swac:18886", "available": True,
+      "immediate": False, "queueDepth": 2
+    }
+    with patch.object(server, "configured_peers", return_value={"swac": "http://swac:18886"}), \
+         patch.object(server, "local_route_state", return_value=local), \
+         patch.object(server, "peer_route_candidate_quick", return_value=owner):
+      route = server.select_route({}, job, {"strata": {}}, "mriczo")
+
+    self.assertEqual(route["selected"]["hostId"], "swac")
+    self.assertEqual(route["selectionPolicy"], "session-affinity")
+
+  def test_qwen4_session_does_not_rehome_while_an_earlier_turn_is_active(self):
+    affinity = "c" * 64
+    server.remember_session_affinity(affinity, "swac")
+    server._JOBS["job-running-session-turn"] = {
+      "sessionAffinityId": affinity,
+      "status": "running"
+    }
+    job = {
+      "runtimeName": "strata",
+      "profileName": "qwen4",
+      "modelAlias": "qwen4",
+      "sessionAffinityId": affinity,
+      "jobSpec": {"kind": "strata-chat", "payload": {"model": "qwen4"}}
+    }
+    local = {"hostId": "mriczo", "available": True, "immediate": True}
+    owner = {
+      "hostId": "swac", "url": "http://swac:18886", "available": True,
+      "immediate": False, "queueDepth": 1
+    }
+    with patch.object(server, "configured_peers", return_value={"swac": "http://swac:18886"}), \
+         patch.object(server, "local_route_state", return_value=local), \
+         patch.object(server, "peer_route_candidate_quick", return_value=owner):
+      route = server.select_route({}, job, {"strata": {}}, "mriczo")
+
+    self.assertEqual(route["selected"]["hostId"], "swac")
+    self.assertEqual(route["selectionPolicy"], "session-affinity-inflight")
+
+  def test_qwen4_session_uses_local_immediate_host_while_owner_probe_is_pending(self):
+    affinity = "d" * 64
+    server.remember_session_affinity(affinity, "swac")
+    job = {
+      "runtimeName": "strata",
+      "profileName": "qwen4",
+      "modelAlias": "qwen4",
+      "sessionAffinityId": affinity,
+      "jobSpec": {"kind": "strata-chat", "payload": {"model": "qwen4"}}
+    }
+    local = {"hostId": "mriczo", "available": True, "immediate": True, "warm": True}
+    with patch.object(server, "configured_peers", return_value={"swac": "http://swac:18886"}), \
+         patch.object(server, "local_route_state", return_value=local), \
+         patch.object(server, "peer_route_candidate_quick", return_value=None):
+      route = server.select_route({}, job, {"strata": {}}, "mriczo")
+
+    self.assertEqual(route["selected"]["hostId"], "mriczo")
+    self.assertEqual(route["selectionPolicy"], "qwen4-pool-session-rehome")
+
   def test_qwen4_new_session_uses_idle_host_before_queuing_on_preferred_peer(self):
     job = {
       "runtimeName": "strata",

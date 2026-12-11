@@ -332,13 +332,16 @@ For an inventory check:
 curl -fsS http://mriczo:18886/snapshot | jq '{routingMetrics, strataConversationCache, modelCallEstimates}'
 ```
 
-Conversation slots are owned by Strata, not Housekeeper. Configure the future
-SWAC Strata instance with `--conversation-cache-slots 8`, then use the sampled
-cache counters to check whether eight sessions fit the chosen RAM budget and
-whether prefixes are being restored. Eight slots retain up to eight parked
-conversations; they do not make eight generations decode concurrently. Keep
-the current RTX 3090 Strata profile unchanged while validating the SWAC
-replica.
+Conversation slots are owned by Strata, not Housekeeper. Mriczo's Qwen4
+instance has a 12 GiB cache with four slots. SWAC's Qwen4 Compact `.strata`
+build runs on `strata-q4-lite` 0.1.77, whose current serving path does not
+support multi-conversation RAM parking: its metrics report the cache disabled,
+and its launch log says the prompt-cache and slot flags are omitted. Consecutive
+turns for the same active chat can still reuse its live prefix, but alternating
+between chats on SWAC can force a re-prefill when returning to an earlier chat.
+Use `strataConversationCache` to check actual cache support and watch parks,
+restores, evictions, and bytes on each host; a config flag alone does not prove
+that the engine applied it.
 
 Keep the peer list on each Housekeeper that will act as an entry point. In the
 usual single-entry layout, remote peers do not need a reciprocal list unless
@@ -929,14 +932,22 @@ queues there instead of consuming a lower-priority local GPU. It ranks only
 hosts that support the requested runtime/model and can admit or queue that
 request; if no host is eligible, it reports a no-route or capacity failure.
 
-Strata requests through the logical `qwen4` alias keep existing session
-affinity first. New sessions use an immediately executable eligible host,
-then the existing throughput and host ranking. When every eligible host is
-occupied, Housekeeper queues on the least-loaded eligible host. This lets
-independent Qwen4 sessions use different computers while preserving each
-session's local cache owner. Housekeeper stores the session-to-host affinity;
-Strata KV tensors remain in the runtime that created them. If a session has to
-resume on another host, its submitted transcript must be prefilled there.
+Strata requests through the logical `qwen4` alias keep an existing session on
+its cache owner while that host is immediately available. If the owner is
+occupied and another eligible Qwen4 host is immediately available, Housekeeper
+replays the request's submitted message history there and reassigns the
+session affinity after the peer accepts the job. The new host performs a cold
+prefill once; later turns return to that host and can reuse its local prefix.
+Housekeeper keeps turns on the current owner while an earlier turn for that
+same session is still active, and queues on the owner when no alternate host
+is immediately available. New sessions use an immediately executable host;
+when every eligible host is occupied, Housekeeper queues on the least-loaded
+eligible host. This balances existing and new sessions without copying
+device KV state between Strata variants. The client must submit the complete
+message history for each turn, as managed Pyash Strata calls do. A rehomed
+session stays warm on its destination for consecutive turns; if several chats
+alternate on a host without RAM conversation parking, those chats may each
+need to prefill again when they resume.
 
 The route priority and throughput prior live in a Pyash record, not JSON. The
 default Linux file is `container/gpu-housekeeper/service/state/routing.pya`;
