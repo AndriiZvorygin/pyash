@@ -45,6 +45,12 @@ jobs:
         run: npm run doc:prose
       - name: Check import graph
         run: npm run imports:check
+      - name: Build Pyac dictionary quiz executable
+        run: |
+          if ! rustup show active-toolchain; then
+            rustup toolchain install
+          fi
+          cargo build --locked --manifest-path rust/pyac/Cargo.toml --bin pyac-dictionary
       - name: Run quiz tests changed on dev
         shell: bash
         run: |
