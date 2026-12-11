@@ -27,6 +27,12 @@ helper_spec.loader.exec_module(strata_helper)
 
 
 class HousekeeperServerConfigTests(unittest.TestCase):
+  def test_macos_installer_copies_local_server_imports(self):
+    installer = pathlib.Path(__file__).parents[1] / "command" / "install-macos.sh"
+    source = installer.read_text()
+    self.assertIn('install -m 644 "$SOURCE_KUBERNETES_RUNTIME" "$INSTALL_DIR/kubernetes_runtime.py"', source)
+    self.assertIn('install -m 644 "$SOURCE_PYAC_WIRE" "$INSTALL_DIR/pyac_wire.py"', source)
+
   def test_server_defaults_to_port_18886_and_allows_explicit_override(self):
     self.assertEqual(server.parse_server_args([]).port, 18886)
     self.assertEqual(server.parse_server_args(["--port", "8090"]).port, 8090)

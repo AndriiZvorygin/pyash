@@ -9,6 +9,7 @@ fi
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 SOURCE_SERVER="$ROOT_DIR/service/server.py"
 SOURCE_KUBERNETES_RUNTIME="$ROOT_DIR/service/kubernetes_runtime.py"
+SOURCE_PYAC_WIRE="$ROOT_DIR/service/pyac_wire.py"
 APP_DIR="$HOME/Applications/Ollama.app"
 OLLAMA_BIN="$APP_DIR/Contents/Resources/ollama"
 INSTALL_DIR="$HOME/.local/share/pyash-gpu-housekeeper"
@@ -86,6 +87,7 @@ fi
 
 install -m 755 "$SOURCE_SERVER" "$SERVER_PATH"
 install -m 644 "$SOURCE_KUBERNETES_RUNTIME" "$INSTALL_DIR/kubernetes_runtime.py"
+install -m 644 "$SOURCE_PYAC_WIRE" "$INSTALL_DIR/pyac_wire.py"
 
 OLLAMA_BIN="$OLLAMA_BIN" \
 HOUSEKEEPER_PLIST="$HOUSEKEEPER_PLIST" \
