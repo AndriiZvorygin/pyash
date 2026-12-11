@@ -5783,6 +5783,8 @@ class HousekeeperLatencyAndAffinityTests(unittest.TestCase):
     server._SESSION_AFFINITY.clear()
     server._PEER_ROUTE_CACHE.clear()
     server._PEER_ROUTE_INFLIGHT.clear()
+    with server._QWEN4_ROUTE_LOCK:
+      server._QWEN4_ROUTE_RESERVATIONS.clear()
     server._PEER_ROUTE_STATS.update({"cacheHits": 0, "probeDeferrals": 0, "completedProbes": 0})
     server._LATENCY_OBSERVATIONS.clear()
     server._STRATA_STATUS_REFRESH_EVENT.clear()
@@ -5801,6 +5803,8 @@ class HousekeeperLatencyAndAffinityTests(unittest.TestCase):
     server._SESSION_AFFINITY.clear()
     server._PEER_ROUTE_CACHE.clear()
     server._PEER_ROUTE_INFLIGHT.clear()
+    with server._QWEN4_ROUTE_LOCK:
+      server._QWEN4_ROUTE_RESERVATIONS.clear()
     server._PEER_ROUTE_STATS.update({"cacheHits": 0, "probeDeferrals": 0, "completedProbes": 0})
     server._LATENCY_OBSERVATIONS.clear()
     server._STRATA_STATUS_CACHE_ENABLED = self.original_strata_status_cache_enabled
@@ -5999,6 +6003,77 @@ class HousekeeperLatencyAndAffinityTests(unittest.TestCase):
         busy_hosts.add(selected_host)
 
     self.assertEqual(selected_hosts, ["swac", "macstudio", "mriczo"])
+
+  def test_three_concurrent_qwen4_routes_reserve_distinct_hosts_against_stale_snapshots(self):
+    job = {
+      "runtimeName": "strata",
+      "profileName": "qwen4",
+      "modelAlias": "qwen4",
+      "jobSpec": {"kind": "strata-chat", "payload": {"model": "qwen4"}}
+    }
+    priorities = {"mriczo": 0, "macstudio": 50, "swac": 100}
+    route_barrier = threading.Barrier(3)
+
+    def candidate(host_id, url=""):
+      return {
+        "hostId": host_id,
+        "url": url,
+        "available": True,
+        "immediate": True,
+        "busy": False,
+        "score": 120,
+        "routePriority": priorities[host_id],
+        "queueDepth": 0
+      }
+
+    def local_candidate(*_args):
+      route_barrier.wait(timeout=1)
+      return candidate("mriczo")
+
+    with patch.object(server, "configured_peers", return_value={
+      "swac": "http://swac:18886", "macstudio": "http://macstudio:18886"
+    }), patch.object(server, "local_route_state", side_effect=local_candidate), \
+         patch.object(server, "peer_route_candidate_quick", side_effect=lambda host, url, _job: candidate(host, url)):
+      selected_hosts = []
+      selected_lock = threading.Lock()
+
+      def route_session(index):
+        route = server.select_route({}, {**job, "sessionAffinityId": f"session-{index}"}, {"strata": {}}, "mriczo")
+        with selected_lock:
+          selected_hosts.append(route["selected"]["hostId"])
+
+      threads = [threading.Thread(target=route_session, args=(index,)) for index in range(3)]
+      for thread in threads:
+        thread.start()
+      for thread in threads:
+        thread.join(timeout=2)
+
+    self.assertEqual(len(set(selected_hosts)), 3)
+
+  def test_qwen4_peer_probe_waits_long_enough_for_the_first_capacity_snapshot(self):
+    job = {
+      "runtimeName": "strata",
+      "profileName": "qwen4",
+      "modelAlias": "qwen4",
+      "jobSpec": {"kind": "strata-chat", "payload": {"model": "qwen4"}}
+    }
+    started = threading.Event()
+    release = threading.Event()
+    candidate = {"hostId": "swac", "url": "http://swac:18886", "available": True, "immediate": True}
+
+    def slow_probe(*_args):
+      started.set()
+      release.wait(timeout=1)
+      return candidate
+
+    release_timer = threading.Timer(0.1, release.set)
+    with patch.object(server, "_QWEN4_PEER_ROUTE_WAIT_SEC", 0.5), \
+         patch.object(server, "peer_route_candidate_with_fallback", side_effect=slow_probe):
+      release_timer.start()
+      result = server.peer_route_candidate_quick("swac", "http://swac:18886", job)
+      self.assertTrue(started.is_set())
+      self.assertEqual(result, candidate)
+    release_timer.cancel()
 
   def test_qwen4_queues_on_least_loaded_host_when_all_pool_hosts_are_busy(self):
     job = {

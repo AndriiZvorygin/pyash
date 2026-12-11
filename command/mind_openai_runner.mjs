@@ -34,6 +34,18 @@ function parseArgs(argv) {
   return { stream, strata, llamaCpp, managed, zaiCoding, minimax, payload, payloadFile };
 }
 
+function strataVramRequirementMb(payload = {}) {
+  const requestedModel = String(payload.modelRoutingName || payload.model || "").trim().toLowerCase();
+  if (requestedModel === "qwen4") {
+    return Number(process.env.PYA_QWEN4_VRAM_REQUIRED_MB || 10000);
+  }
+  return Number(
+    process.env.PYA_STRATA_VRAM_REQUIRED_MB
+      || process.env.PYASH_STRATA_VRAM_REQUIRED_MIB
+      || 20000
+  );
+}
+
 function readStdin() {
   try {
     return fs.readFileSync(0, "utf8");
@@ -402,7 +414,7 @@ async function main() {
       managerUrl: process.env.PYA_GPU_HOUSEKEEPER_URL || process.env.GPU_HOUSEKEEPER_URL || "",
       providerUrl: host,
       sessionAffinityKey: payload.sessionAffinityKey,
-      vramRequiredMb: Number(process.env.PYA_STRATA_VRAM_REQUIRED_MB || process.env.PYASH_STRATA_VRAM_REQUIRED_MIB || 20000),
+      vramRequiredMb: strataVramRequirementMb(payload),
       timeoutMs: Number(process.env.PYA_GPU_MANAGER_TIMEOUT_MS || 1800000),
       jobSpec: {
         kind: "strata-chat",

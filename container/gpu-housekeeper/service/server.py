@@ -41,6 +41,9 @@ _PEER_ROUTE_EXECUTOR = ThreadPoolExecutor(max_workers=16, thread_name_prefix="gp
 _PEER_ROUTE_CACHE: Dict[tuple, Dict[str, Any]] = {}
 _PEER_ROUTE_INFLIGHT: Dict[tuple, Any] = {}
 _PEER_ROUTE_STATS = {"cacheHits": 0, "probeDeferrals": 0, "completedProbes": 0}
+_QWEN4_ROUTE_LOCK = threading.RLock()
+_QWEN4_ROUTE_RESERVATIONS: Dict[str, list[float]] = {}
+_QWEN4_ROUTE_RESERVATION_SEC = 5.0
 _SESSION_AFFINITY: OrderedDict[str, Dict[str, Any]] = OrderedDict()
 _SESSION_AFFINITY_PERSIST_EVENT = threading.Event()
 _SESSION_AFFINITY_PERSIST_LOCK = threading.Lock()
@@ -48,6 +51,7 @@ _SESSION_AFFINITY_TTL_SEC = 24 * 60 * 60
 _SESSION_AFFINITY_MAX_ENTRIES = 1024
 _PEER_ROUTE_CACHE_TTL_SEC = 1.0
 _PEER_ROUTE_WAIT_SEC = 0.075
+_QWEN4_PEER_ROUTE_WAIT_SEC = 0.24
 _PEER_ROUTE_MAX_INFLIGHT = 128
 _LATENCY_LOCK = threading.Lock()
 _LATENCY_OBSERVATIONS = deque(maxlen=1024)
@@ -2046,9 +2050,15 @@ def peer_route_candidate_quick(
   peer_urls: str,
   job: Dict[str, Any],
   *,
-  wait_seconds: float = _PEER_ROUTE_WAIT_SEC
+  wait_seconds: Optional[float] = None
 ) -> Optional[Dict[str, Any]]:
   """Use recent peer capacity and bound first-probe latency for submission."""
+  if wait_seconds is None:
+    wait_seconds = (
+      _QWEN4_PEER_ROUTE_WAIT_SEC
+      if is_logical_qwen4_pool_job(job)
+      else _PEER_ROUTE_WAIT_SEC
+    )
   signature = peer_route_cache_signature(job)
   endpoints = [normalize_text(item) for item in peer_urls.split("|") if normalize_text(item)]
   peer_url = endpoints[0] if endpoints else ""
@@ -3045,6 +3055,51 @@ def is_logical_qwen4_pool_job(job: Dict[str, Any]) -> bool:
   return any(normalize_text(name).lower() == "qwen4" for name in names)
 
 
+def qwen4_route_reservation_count(host_id: str, now: Optional[float] = None) -> int:
+  host = normalize_text(host_id).lower()
+  if not host:
+    return 0
+  current = time.monotonic() if now is None else now
+  with _QWEN4_ROUTE_LOCK:
+    reservations = [
+      expires_at for expires_at in _QWEN4_ROUTE_RESERVATIONS.get(host, [])
+      if expires_at > current
+    ]
+    if reservations:
+      _QWEN4_ROUTE_RESERVATIONS[host] = reservations
+    else:
+      _QWEN4_ROUTE_RESERVATIONS.pop(host, None)
+    return len(reservations)
+
+
+def reserve_qwen4_route(host_id: str) -> None:
+  host = normalize_text(host_id).lower()
+  if not host:
+    return
+  now = time.monotonic()
+  with _QWEN4_ROUTE_LOCK:
+    reservations = [
+      expires_at for expires_at in _QWEN4_ROUTE_RESERVATIONS.get(host, [])
+      if expires_at > now
+    ]
+    reservations.append(now + _QWEN4_ROUTE_RESERVATION_SEC)
+    _QWEN4_ROUTE_RESERVATIONS[host] = reservations
+
+
+def release_qwen4_route(host_id: str) -> None:
+  host = normalize_text(host_id).lower()
+  if not host:
+    return
+  with _QWEN4_ROUTE_LOCK:
+    reservations = _QWEN4_ROUTE_RESERVATIONS.get(host, [])
+    if reservations:
+      reservations.pop()
+    if reservations:
+      _QWEN4_ROUTE_RESERVATIONS[host] = reservations
+    else:
+      _QWEN4_ROUTE_RESERVATIONS.pop(host, None)
+
+
 def local_capacity_wait_active(host_id: str) -> bool:
   local_host_id = normalize_text(host_id).lower()
   with _LOCK:
@@ -3189,40 +3244,66 @@ def select_route(payload: Dict[str, Any], job: Dict[str, Any], runtime_registry:
       "selectionPolicy": "session-affinity"
     }
 
-  if (
-    is_logical_qwen4_pool_job(job)
-    and any(
-      item.get("available")
-      and normalize_text(item.get("hostId")).lower() != normalize_text(host_id).lower()
-      for item in candidates
-    )
-  ):
-    immediate = [item for item in candidates if item.get("available") and item.get("immediate")]
-    if immediate:
-      selected, _ = select_fastest_route_candidate(immediate, host_id)
-      return {
-        "selected": selected,
-        "candidates": candidates,
-        "forwarded": normalize_text(selected.get("hostId")).lower() != normalize_text(host_id).lower(),
-        "reason": "new Qwen4 sessions use an immediately executable host",
-        "selectionPolicy": "qwen4-pool-immediate"
-      }
-    available = [item for item in candidates if item.get("available")]
-    if available:
-      selected = min(available, key=lambda item: (
-        int(item.get("queueDepth") or 0),
-        -int(item.get("score") or 0),
-        -float(item.get("measuredTokensPerSecond") or item.get("benchmarkTokensPerSecond") or 0),
-        -int(item.get("routePriority") or 0),
-        normalize_text(item.get("hostId")).lower()
-      ))
-      return {
-        "selected": selected,
-        "candidates": candidates,
-        "forwarded": normalize_text(selected.get("hostId")).lower() != normalize_text(host_id).lower(),
-        "reason": "all eligible Qwen4 hosts are occupied; queueing on the least-loaded host",
-        "selectionPolicy": "qwen4-pool-queue"
-      }
+  if is_logical_qwen4_pool_job(job) and any(item.get("available") for item in candidates):
+    with _QWEN4_ROUTE_LOCK:
+      balanced_candidates = []
+      for item in candidates:
+        host_reservations = qwen4_route_reservation_count(item.get("hostId"))
+        if host_reservations:
+          item = {
+            **item,
+            "busy": True,
+            "immediate": False,
+            "queueDepth": int(item.get("queueDepth") or 0) + host_reservations,
+            "reservationCount": host_reservations,
+            "reason": "host has a recent Qwen4 placement reservation"
+          }
+        balanced_candidates.append(item)
+      remote_available = [
+        item for item in balanced_candidates
+        if item.get("available")
+        and normalize_text(item.get("hostId")).lower() != normalize_text(host_id).lower()
+      ]
+      if not remote_available:
+        selected = next(
+          (item for item in balanced_candidates if normalize_text(item.get("hostId")).lower() == normalize_text(host_id).lower()),
+          {}
+        )
+        if selected.get("available"):
+          reserve_qwen4_route(host_id)
+          return {
+            "selected": selected,
+            "candidates": balanced_candidates,
+            "forwarded": False,
+            "reason": selected.get("reason") or "no peer has an executable Qwen4 route",
+            "selectionPolicy": "capacity-score" if selected.get("immediate") else "local-queued"
+          }
+      else:
+        immediate = [item for item in balanced_candidates if item.get("available") and item.get("immediate")]
+        if immediate:
+          selected, _ = select_fastest_route_candidate(immediate, host_id)
+          reason = "new Qwen4 sessions use an immediately executable host"
+          selection_policy = "qwen4-pool-immediate"
+        else:
+          available = [item for item in balanced_candidates if item.get("available")]
+          selected = min(available, key=lambda item: (
+            int(item.get("queueDepth") or 0),
+            int(item.get("reservationCount") or 0),
+            -int(item.get("score") or 0),
+            -float(item.get("measuredTokensPerSecond") or item.get("benchmarkTokensPerSecond") or 0),
+            -int(item.get("routePriority") or 0),
+            normalize_text(item.get("hostId")).lower()
+          ))
+          reason = "all eligible Qwen4 hosts are occupied; queueing on the least-loaded host"
+          selection_policy = "qwen4-pool-queue"
+        reserve_qwen4_route(selected.get("hostId"))
+        return {
+          "selected": selected,
+          "candidates": balanced_candidates,
+          "forwarded": normalize_text(selected.get("hostId")).lower() != normalize_text(host_id).lower(),
+          "reason": reason,
+          "selectionPolicy": selection_policy
+        }
 
   immediate = [item for item in candidates if item.get("available") and item.get("immediate")]
   preferred_waiting_remote = [
@@ -3892,6 +3973,7 @@ def submit_job(
     else:
       route = select_route(payload, job, runtime_registry, selected_host)
     selected = route.get("selected") or {}
+    qwen4_route_reserved = normalize_text(route.get("selectionPolicy")).startswith("qwen4-pool-")
     if route.get("forwarded"):
       try:
         result = forward_job_to_peer(payload, job, route)
@@ -3907,11 +3989,15 @@ def submit_job(
           result["route"] = job["route"]
         if result.get("accepted") and affinity_id:
           remember_session_affinity(affinity_id, normalize_text(result.get("executionHostId")) or normalize_text(selected.get("hostId")))
+        if not result.get("accepted") and qwen4_route_reserved:
+          release_qwen4_route(selected.get("hostId"))
         return result
       except Exception as err:
         peer_host_id = normalize_text(selected.get("hostId"))
         if peer_host_id:
           record_peer_failure(peer_host_id, normalize_text(err) or "forwarded submission failed")
+        if qwen4_route_reserved:
+          release_qwen4_route(peer_host_id)
         return {
           "accepted": False,
           "retryable": isinstance(err, PeerRequestError) and err.retryable,
@@ -3949,6 +4035,8 @@ def submit_job(
       try:
         persist_durable_job(job)
       except OSError as err:
+        if qwen4_route_reserved:
+          release_qwen4_route(selected_host)
         return {
           "accepted": False,
           "error": f"could not persist accepted job: {normalize_text(err)}",

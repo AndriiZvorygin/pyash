@@ -423,6 +423,12 @@ compared under the same requested alias. Exact model IDs remain supported for
 requests that need a particular variant. No model weights are copied or
 downloaded by alias routing.
 
+Pyash sends logical `qwen4` requests with a 10,000 MiB base VRAM request so the
+12 GiB SWAC GPU remains eligible. Each host applies its configured Strata
+minimum on top of that base (20,000 MiB on mriczo and 45,000 MiB on MacStudio).
+Set `PYA_QWEN4_VRAM_REQUIRED_MB` only when the logical model needs a different
+shared baseline; keep it within the smallest GPU's total memory.
+
 ### llama.cpp server
 
 Set `GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_URL` to the llama-server base URL to

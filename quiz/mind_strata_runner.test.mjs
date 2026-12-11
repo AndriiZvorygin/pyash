@@ -143,3 +143,34 @@ test("managed Strata backend submits chat through the GPU Housekeeper", async ()
     await api.close();
   }
 });
+
+test("managed logical Qwen4 requests fit the 12 GiB host pool", async () => {
+  const api = await startServer((request, response) => {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify(request.url === "/submit"
+      ? { remoteJobId: "job-qwen4-pool-test" }
+      : { status: "success", result: { choices: [{ message: { content: "queued qwen4" } }] } }));
+  });
+  try {
+    const result = await runRunner(["--strata", "--managed"], {
+      host: "http://unused-strata:8081",
+      model: "qwen4",
+      messages: [{ role: "user", content: "Say hello" }]
+    }, {
+      ...localStrataEnv("http://unused-strata:8081"),
+      PYA_GPU_HOUSEKEEPER_URL: api.host,
+      PYA_GPU_MANAGER_POLL_MS: "1",
+      PYA_STRATA_VRAM_REQUIRED_MB: "20000"
+    });
+
+    assert.equal(result.code, 0, result.stderr);
+    const submit = api.calls.find((call) => call.path === "/submit");
+    assert.ok(submit);
+    const submitted = JSON.parse(submit.body);
+    assert.equal(submitted.profileName, "qwen4");
+    assert.equal(submitted.jobSpec.resourceRequest.vramRequiredMb, 10000);
+    assert.equal(JSON.parse(result.stdout.trim()).choices[0].message.content, "queued qwen4");
+  } finally {
+    await api.close();
+  }
+});
