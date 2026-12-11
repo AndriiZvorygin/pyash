@@ -399,7 +399,7 @@ export async function submitManagedGpuJob({
   const normalizedJobSpec = { ...jobSpec };
   if (Object.keys(resourceRequest).length) normalizedJobSpec.resourceRequest = resourceRequest;
   else delete normalizedJobSpec.resourceRequest;
-  const baseHandleId = text(handleId) || `managed-${normalizedRuntime}-${Date.now().toString(36)}`;
+  const baseHandleId = text(handleId) || `managed-${normalizedRuntime}-${crypto.randomUUID()}`;
   let interruptedRetries = 0;
   let id = "";
   let activeHandleId = baseHandleId;

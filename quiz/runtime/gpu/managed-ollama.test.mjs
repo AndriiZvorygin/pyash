@@ -63,6 +63,47 @@ test("remote Ollama requests leave Qwen resource demand to the host housekeeper"
   assert.match(calls[1].url, /\/job\/job-abc\/wait\?timeoutMs=/u);
 });
 
+test("concurrent managed GPU submissions get unique idempotency handles", async () => {
+  const calls = [];
+  const registrations = new Map();
+  let nextJob = 0;
+  const fetchImpl = async (url, options = {}) => {
+    const body = options.body ? JSON.parse(options.body) : null;
+    calls.push({ url, body });
+    if (url.endsWith("/submit")) {
+      const prior = registrations.get(body.handleId);
+      if (prior && JSON.stringify(prior.body) !== JSON.stringify(body)) {
+        return response({ accepted: false, error: "handleId is already registered with different job content" }, 400);
+      }
+      if (prior) return response({ accepted: true, remoteJobId: prior.remoteJobId });
+      const remoteJobId = `job-concurrent-${++nextJob}`;
+      registrations.set(body.handleId, { body, remoteJobId });
+      return response({ accepted: true, remoteJobId });
+    }
+    const remoteJobId = url.match(/\/job\/([^/]+)\/wait\?/u)?.[1];
+    return response({ status: "success", result: { remoteJobId } });
+  };
+  const originalNow = Date.now;
+  Date.now = () => 123456789;
+  try {
+    const results = await Promise.all([1, 2].map((index) => submitManagedGpuJob({
+      runtimeName: "strata",
+      profileName: "qwen4",
+      managerUrl: "http://test-housekeeper:8090",
+      jobSpec: { kind: "strata-chat", payload: { model: "qwen4", prompt: `session ${index}` } },
+      fetchImpl,
+      pollIntervalMs: 1,
+    })));
+
+    const submitted = calls.filter((call) => call.url.endsWith("/submit"));
+    assert.equal(submitted.length, 2);
+    assert.equal(new Set(submitted.map((call) => call.body.handleId)).size, 2);
+    assert.equal(new Set(results.map((result) => result.remoteJobId)).size, 2);
+  } finally {
+    Date.now = originalNow;
+  }
+});
+
 test("aborting a managed Ollama turn cancels its Housekeeper job before returning", async () => {
   const controller = new AbortController();
   const calls = [];
