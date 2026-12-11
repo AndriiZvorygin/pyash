@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Pyash GPU Housekeeper",
+    "description": "Adds a selectable DSH model provider that routes the `qwen4` alias through Pyash GPU Housekeeper as durable Strata jobs, allowing Housekeeper to choose from the Qwen4 pool. Installation leaves the profile default unchanged. Requests include text and tool calls, but no token streaming is available, so output appears after the Housekeeper job finishes. Images are projected to text-only references."
+  }
+}

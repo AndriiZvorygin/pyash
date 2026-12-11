@@ -1,0 +1,30 @@
+# Pyash GPU Housekeeper for DSH
+
+This Host plugin registers the `pyash-gpu-housekeeper` LLM provider. It sends DSH messages and tool declarations to the Pyash GPU Housekeeper `/submit` endpoint as `strata-chat` jobs, then waits on `/job/<id>/wait` and converts the completed OpenAI-compatible response back to DSH stream chunks.
+
+## Defaults
+
+- Housekeeper URL: `PYA_GPU_HOUSEKEEPER_URL`, otherwise `http://mriczo:18886`
+- Runtime: Strata
+- Model alias: `qwen4` (lets Housekeeper choose from the Qwen4 pool)
+- VRAM admission request: 20,000 MB
+- Context window: 262,144 tokens
+- Default output cap: 8,192 tokens
+
+The plugin registers this model as a selectable DSH provider. Choose it from the model selector for agents that should use Housekeeper; installation leaves the profile's existing default unchanged. Existing sessions keep their recorded model route.
+
+## Important behavior
+
+Housekeeper's Strata job interface is non-streaming: DSH receives the assistant response only after the durable job finishes, not token by token. Tool calls and usage are preserved. The route advertises text input; DSH projects images to text-only references before the adapter sends the request. If a Housekeeper job is cancelled after acceptance, the plugin asks Housekeeper to cancel the remote job.
+
+All requests use DSH's provider attribution headers. The plugin does not call Strata directly and does not bypass Housekeeper's routing, queueing, or VRAM admission.
+
+## Configuration
+
+Edit the `gpu-housekeeper-llm` plugin config if the Housekeeper URL, model, VRAM request, context capacity, output limit, or request timeout differs. The provider model id must match a model name accepted by the Strata runtime on the Housekeeper fleet. The profile's default remains unchanged until you select this provider as the default in DSH model settings.
+
+## Local setup and tests
+
+When installing this workspace directory as a linked bundle, run `npm install --ignore-scripts --no-save --package-lock=false --no-audit --no-fund` once from this directory; DSH links local bundles but does not install their nested dependencies. The install command disables package scripts.
+
+Run `node --test tests/*.test.mjs` from this package directory. These tests use fake DSH contexts and an in-memory fetch stub; they do not submit GPU work.
