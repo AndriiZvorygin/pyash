@@ -316,6 +316,47 @@ test("command sandbox allows world conduct project roots for an agent", async ()
   assert.match(written, /allowed/);
 });
 
+test("command sandbox allows the active agent to write inside its own house", async () => {
+  forget();
+  const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), "pyash-agent-house-write-"));
+  const worldRoot = path.join(rootDir, "world");
+  const projectDir = path.join(rootDir, "workspace");
+  const houseRoot = path.join(worldRoot, "house", "workspace-coding-saddle");
+  const memoryDir = path.join(houseRoot, "memory");
+  const memoryFile = path.join(memoryDir, "MEMORY.md");
+  await fs.mkdir(path.join(worldRoot, "conduct"), { recursive: true });
+  await fs.mkdir(projectDir, { recursive: true });
+  await fs.mkdir(memoryDir, { recursive: true });
+  await fs.writeFile(
+    path.join(worldRoot, "conduct", "agent.pya"),
+    `su name coding saddle house directory ob filename "${houseRoot}" ya\n`,
+    "utf8"
+  );
+
+  try {
+    await interpret(parse("su name command configure be map def"));
+    await interpret(parse("su name policy mode ob wo allow ya"));
+    await interpret(parse("su name classifier enabled ob bool truth ya"));
+    await interpret(parse("prah"));
+    await interpret(parse(`exists su name world root ob filename "${worldRoot}" be default ya`));
+    await interpret(parse(`exists su name agent cwd ob filename "${projectDir}" be default ya`));
+    await interpret(parse('exists su name agent name ob text "coding saddle" be default ya'));
+    await interpret(parse("exists su name agent sandbox ob bool truth be default ya"));
+
+    const result = await command({
+      mood: "do",
+      be: "command",
+      ob: { text: `printf '%s\\n' 'durable decision' >> ${JSON.stringify(memoryFile)}` }
+    });
+
+    assert.equal(result?.be, "command");
+    assert.equal(await fs.readFile(memoryFile, "utf8"), "durable decision\n");
+  } finally {
+    forget();
+    await fs.rm(rootDir, { recursive: true, force: true });
+  }
+});
+
 test("command audit omits unknown class in by while preserving known classes", async () => {
   forget();
   const records = [];

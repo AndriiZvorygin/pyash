@@ -126,6 +126,7 @@ test("coding saddle seeds and injects its house guide without replacing user ide
     assert.match(guide, /relative paths from that directory/u);
     assert.match(guide, /memory\/MEMORY\.md/u);
     assert.match(guide, /coding saddle can run commands, including destructive changes, in the project directory without a per-command approval prompt/u);
+    assert.match(guide, /Bash can also read and write inside this agent's own house/u);
     const prompt = await buildAgentSystemPrompt({ agentHouse, mindName: "coding saddle" });
     assert.match(prompt, /Coding Saddle House/u);
     assert.match(prompt, /Project-specific identity/u);

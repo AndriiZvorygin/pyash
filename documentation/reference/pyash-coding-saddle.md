@@ -175,8 +175,9 @@ tool paths resolve from the saddle's project working directory. `~/...` and
 explicit absolute paths under the user's home are enabled for saddle read,
 write, list, and repair tools. Unprefixed relative paths cannot escape the
 project directory with `..`. Shell commands still run from the project
-directory under the existing command sandbox; the file-tool home permission
-does not widen command roots. A project's selected conversation and its
+directory under the command sandbox. The active agent's own house is also
+included in its command and write roots, so Bash can save durable memory there;
+other locations follow the configured and declared roots. A project's selected conversation and its
 backend/model choice are saved in `conduct/coding-saddle.pya`, separately from
 transcript history. The most recently selected backend, model, host, and
 reasoning effort are stored separately as a fallback for a fresh project

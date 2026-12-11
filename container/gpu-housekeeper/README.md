@@ -94,9 +94,13 @@ Housekeeper opens its HTTP listener before restoring durable jobs. While the
 queue is restoring, `/health` returns `503` with `ready: false`, and `/submit`
 returns a retryable `503` with `Retry-After: 2`. Clients retry the same
 `handleId`, so startup does not create duplicate jobs. Docker's healthcheck
-tracks readiness separately from the container process state. Housekeeper-to-
-Housekeeper submissions retry for five minutes by default; set
-`GPU_HOUSEKEEPER_SUBMIT_RETRY_SECONDS` in `service/.env` to change that window.
+tracks readiness separately from the container process state. Forwarded JSON
+and PyAC submissions retry a peer for three seconds by default, then return a
+retryable response to the entry client. The managed Pyash client retries the
+same `handleId`, avoiding a long blocked request while the peer starts. Tune
+the peer retry with `GPU_HOUSEKEEPER_FORWARD_SUBMIT_RETRY_SECONDS` and its
+per-attempt timeout with `GPU_HOUSEKEEPER_FORWARD_SUBMIT_TIMEOUT_MS` in
+`service/.env`.
 
 Only queued and running jobs are restored into Housekeeper's active state.
 Active records live under `state/jobs/active/`; completed and failed records
@@ -143,6 +147,24 @@ The worker can process one batch and exit with `--once`. For normal use, omit
 that option so it continues polling. It discovers dispatch slots from the
 Housekeeper topology; `PYA_GPU_WORKER_CONCURRENCY` is an optional override for
 worker dispatch fan-out. Housekeeper still controls admission on each device.
+
+Jobs may set an integer `priority` in the `/submit` payload; higher values run
+first among jobs competing for the same device, equal values follow queue order,
+and the default is `0`. Values are clamped to `-100000` through `100000`.
+Priority is non-preemptive: a running job finishes normally. A positive-priority
+job waiting for capacity keeps its place ahead of lower-priority jobs while
+Housekeeper reclaims idle, registered runtimes. To raise an already queued job:
+
+```sh
+curl -fsS -X POST http://mriczo:18886/prioritize \
+  -H 'Content-Type: application/json' \
+  -d '{"remoteJobId":"job-...","priority":1000}'
+```
+
+`/queue` and `/job/<id>` report the current priority. This is per-device job
+scheduling; `route priority` remains a separate setting for choosing a host.
+Forwarded submissions carry this value, and live reprioritization requires the
+execution host to run a Housekeeper version with `/prioritize` support.
 
 ## Configure multiple GPU hosts
 
@@ -248,7 +270,10 @@ reboot; see [Apple Silicon peer](#apple-silicon-peer).
 Routing is capacity- and runtime-aware, not round-robin. The Housekeeper skips
 busy or ineligible hosts when another peer can run immediately. If no peer can
 start now but the entry host is eligible, it keeps the accepted job queued
-there; if no host supports the request, it reports that no route is available.
+there. A peer whose capacity preview says `waitForCapacity: true` is also a
+valid deferred route when `dischargeAllowed` is true; the accepted job waits in
+that peer's queue for safe capacity recovery. If no host supports the request,
+the Housekeeper reports that no route is available.
 Live throughput
 samples for the same model and job kind, plus matching routing priors, rank
 eligible hosts. See
@@ -256,6 +281,64 @@ eligible hosts. See
 `routing.pya` calibration. Peer health uses a circuit breaker; its failure
 count and cooldown are configurable with `GPU_HOUSEKEEPER_PEER_FAILURE_LIMIT`
 and `GPU_HOUSEKEEPER_PEER_COOLDOWN_SEC`.
+
+### Request latency and conversation-cache affinity
+
+The entry Housekeeper refreshes peer capacity probes in the background. It
+uses a recent result immediately, serves a result up to five seconds old while
+refreshing it, and bounds a new probe's wait to 75 ms. If no route is currently
+known, `/submit` responds with retryable HTTP `503` and `Retry-After: 1`;
+managed Pyash clients retry with the same `handleId`, so a lost response does
+not create a duplicate job. The peer timeout applies to the background probe
+and no longer determines the normal submission delay.
+
+`/submit` accepts an optional `sessionAffinityKey`. Housekeeper hashes it with
+the runtime and profile, keeps the host assignment in a bounded 24-hour LRU,
+and forwards only the hash to the selected host. Later turns stay on the host
+that owns the conversation's model-side KV prefix, including when that host
+must queue the request. If the owner is temporarily unavailable, Housekeeper
+can route to another eligible host. A request without an affinity key keeps
+the ordinary capacity-aware route. Pyash mind calls derive the key from the
+mind name and source session identity. The bounded host map is checkpointed to
+`state/session-affinity.pya`, so a Housekeeper restart does not forget session
+placement while the serving process keeps its conversation cache.
+
+Managed clients wait on `GET /job/<id>/wait?timeoutMs=20000`; Housekeeper wakes
+them when a job changes instead of making repeated half-second status
+requests. They retry transient transport errors while waiting on the same job.
+Older peers that return `404` for this endpoint continue to use status polling.
+Job responses include `timings.routeMs`,
+`timings.queueWaitMs`, and `timings.runtimeMs` when those measurements are
+available.
+
+`/snapshot` exposes `routingMetrics` with peer-cache hits, deferred probes,
+active session assignments, and rolling p50/p95 route, queue, and runtime
+latencies. `modelCallEstimates` includes `cachedPromptShare` when the serving
+runtime reports cached prompt tokens in its response usage. Strata's own
+`/metrics` `conversation_cache` counters are sampled in a background thread
+and appear as `strataConversationCache`; snapshot requests never wait for that
+Strata request. The sample interval defaults to 15 seconds and can be set with
+`GPU_HOUSEKEEPER_STRATA_METRICS_INTERVAL_SEC` (5–60 seconds).
+
+Strata readiness is sampled in the background once per second. Admission uses
+a warm status sample up to two seconds old and may use a sample up to five
+seconds old while a refresh runs; job execution still checks readiness before
+loading or sending a request. Disk-backed load and call estimates share a
+five-second snapshot, with new model-load observations invalidating it.
+
+For an inventory check:
+
+```sh
+curl -fsS http://mriczo:18886/snapshot | jq '{routingMetrics, strataConversationCache, modelCallEstimates}'
+```
+
+Conversation slots are owned by Strata, not Housekeeper. Configure the future
+SWAC Strata instance with `--conversation-cache-slots 8`, then use the sampled
+cache counters to check whether eight sessions fit the chosen RAM budget and
+whether prefixes are being restored. Eight slots retain up to eight parked
+conversations; they do not make eight generations decode concurrently. Keep
+the current RTX 3090 Strata profile unchanged while validating the SWAC
+replica.
 
 Keep the peer list on each Housekeeper that will act as an entry point. In the
 usual single-entry layout, remote peers do not need a reciprocal list unless
@@ -299,6 +382,8 @@ The available managed job features depend on each host's runtime registry:
 | `katago` | Go analysis and runtime lifecycle operations | Check the KataGo entry in `/runtime`. |
 | `huggingface` | The configured Criterion sequence-to-sequence service | Check the Hugging Face entry in `/runtime`. |
 | `strata` | Strata chat/model work on a configured Strata host | Check `/runtime` and `/runtime/strata/models`. |
+| `llama.cpp` | OpenAI-compatible chat requests to a configured llama-server | Check `/runtime` and `/runtime/llama.cpp/models`. |
+| `qwen4_fast` | Qwen4 Fast OpenAI-compatible chat with Housekeeper-managed GPU admission and container lifecycle | Check `/runtime/qwen4_fast` and `/runtime/qwen4_fast/models`. |
 | `vliw` | Canonical `pyac-pack-execute` jobs through the Rust/WGPU service | `/runtime/vliw` must report `runtimeMode: rust-vliw-http` and protocol v1. |
 | Kubernetes-managed Ollama | Ollama jobs through the opt-in Kubernetes runtime profile | `/snapshot` reports `capabilities.kubernetesRuntimeControl`; `/runtime` shows `runtimeMode`. |
 
@@ -308,6 +393,97 @@ host but absent from another. Housekeeper does not copy weights between hosts
 or silently pull missing models. Model pulls are explicit, require host-side
 authorization, and can be pinned to a host with `targetHostId`; see
 [model installation and provisioning](#model-installation-and-provisioning).
+
+### Logical model names across hosts
+
+Housekeeper automatically publishes the logical alias `qwen4` on any Strata
+host whose configured model ID starts with `qwen4`. Each host resolves the
+same alias to its own exact model ID, so the RTX 3090's hyphenated ID and the
+Mac's underscore variant can be called through one stable name.
+
+For an additional nickname such as `qwen4-coder`, map it to that host's exact
+Strata model ID through this environment variable in the Linux Housekeeper's
+`.env` or when running the macOS installer:
+
+```sh
+GPU_HOUSEKEEPER_STRATA_MODEL_ALIASES='{"qwen4-coder":"qwen4-35b-a3b-ud-iq4-xs"}'
+```
+
+Each host can map that nickname to a different exact ID. Routing checks the
+mapping against the host's configured Strata model, so a stale mapping is
+excluded. Aliases appear in `/runtime/strata`, the Housekeeper snapshot, and
+the Strata model catalog used by Pyash model selection.
+
+Submit `profileName: "qwen4"` with `runtimeName: "strata"` and use `qwen4` as
+the payload's `model` (or omit the payload model). Housekeeper selects among
+hosts that declare that alias, then substitutes the selected host's exact
+model ID before calling Strata. The logical name is retained in routing and
+throughput observations, so speed data from different exact variants can be
+compared under the same requested alias. Exact model IDs remain supported for
+requests that need a particular variant. No model weights are copied or
+downloaded by alias routing.
+
+### llama.cpp server
+
+Set `GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_URL` to the llama-server base URL to
+register the runtime. On Linux, the Housekeeper reaches loopback endpoints
+through its host-network helper; keep llama-server bound to loopback. The
+server must implement `/health`, `/v1/models`, and OpenAI Chat Completions.
+`/runtime/llama.cpp/models` reports its model IDs. Set
+`GPU_HOUSEKEEPER_LLAMACPP_API_KEY` only when the server requires bearer auth.
+
+For lifecycle control, set `GPU_HOUSEKEEPER_LLAMACPP_CONTAINER` to a Docker
+container name; Housekeeper can then start it and stop it after the safe idle
+grace. A host process managed outside Docker remains queryable and GPU-admitted,
+but Housekeeper will not stop it. If the server is in Docker, publish its API
+on host loopback (for example `127.0.0.1:8082:8082`). Configure llama-server's
+GPU offload, such as `--n-gpu-layers`, when starting it. Chat jobs must declare
+an explicit `resourceRequest.vramRequiredMb`; Pyash uses
+`PYA_LLAMACPP_VRAM_REQUIRED_MB` for that value.
+
+Housekeeper can also own a native server process with
+`GPU_HOUSEKEEPER_LLAMACPP_COMMAND` and `GPU_HOUSEKEEPER_LLAMACPP_ARGS`, where
+the latter is a JSON array of `llama-server` arguments. The executable, model,
+and accelerator libraries must be available inside the Housekeeper container;
+in this mode its runtime URL should be `http://127.0.0.1:8082`. Leave the
+command unset to connect to an independently managed server.
+
+On Apple Silicon, `command/install-macos.sh` accepts the same settings. Pass
+`GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_URL` with `GPU_HOUSEKEEPER_LLAMACPP_COMMAND`
+and `GPU_HOUSEKEEPER_LLAMACPP_ARGS` to have the native Housekeeper start and
+supervise an MLX/llama.cpp-compatible server, such as the bundled `sushi`
+binary used by the `dsv41-loop-eval` kit. The registered entry reports
+`runtimeMode: llama.cpp-openai` and `exclusiveHostGpu: true`, so the Mac admits
+llama.cpp work only when Ollama is idle or unloaded. Keep the server off
+Ollama's `11434`; use a separate loopback port. See
+[Apple Silicon peer](#apple-silicon-peer).
+
+### qwen4_fast server
+
+Register this runtime with `GPU_HOUSEKEEPER_QWEN4_FAST_RUNTIME_URL` and
+`GPU_HOUSEKEEPER_QWEN4_FAST_CONTAINER`. The named container must expose the
+Qwen4 Fast `/health`, `/v1/models`, and `/v1/chat/completions` endpoints on a
+network shared with Housekeeper. Housekeeper manages its container lifecycle,
+serializes inference on its GPU, and may stop it after the idle grace or when
+another admitted job needs the device. Set
+`GPU_HOUSEKEEPER_QWEN4_FAST_CONTEXT_LENGTH` and
+`GPU_HOUSEKEEPER_QWEN4_FAST_VRAM_REQUIRED_MB` to the actual serving profile;
+the ready wait is capped at 60 seconds. Set
+`GPU_HOUSEKEEPER_QWEN4_FAST_KEEP_WARM=true` to retain it as the resident
+default after requests; Housekeeper can still reclaim it when a managed job
+needs the 3090. `/runtime/qwen4_fast/models` lists the model IDs. Submit chat
+jobs as `runtimeName: qwen4_fast` with `jobSpec.kind: qwen4-fast-chat`; pin the
+request to the host that has the runtime registered. For the 3090 1M-token
+profile, the server must be launched with `--max-seq 1048576 --kv int4` and a
+22,500 MiB Housekeeper VRAM floor.
+
+For direct OpenAI-compatible clients on the same host, use base URL
+`http://127.0.0.1:8082/v1` and model ID `qwen4-fast-1m-iq3_xxs`. This API port
+is loopback-only and does not require an API key. The configured default is
+8,192 output tokens with reasoning off; clients can override these request
+options. A remote client can use an SSH local forward. Direct API requests do
+not count as Housekeeper jobs, so Housekeeper cannot see an active direct
+request when deciding whether the GPU can be reclaimed.
 
 Model choice and host choice are separate. A Pyash request names its runtime
 and model; federation chooses an eligible host for that request. It does not
@@ -393,6 +569,44 @@ to warm-load and inference requests unless a job explicitly sets `num_ctx`.
 Ollama residency is checked through
 /api/ps; idle models are discharged with keep_alive=0 and verified absent
 from that endpoint.
+
+For native Apple Silicon ComfyUI, install the Comfy-Org source checkout with
+an Apple Silicon PyTorch build and verify `torch.backends.mps.is_available()`.
+The Linux CUDA container image does not provide Metal access on macOS. Start
+ComfyUI through Housekeeper so its GPU capacity admission and idle `/free`
+handoff apply. Configure the Mac installer with the native API URL, executable,
+argument array, and working directory:
+
+```sh
+GPU_HOUSEKEEPER_COMFYUI_RUNTIME_URL=http://127.0.0.1:8188 \
+GPU_HOUSEKEEPER_COMFYUI_COMMAND="$HOME/services/ComfyUI/.venv/bin/python" \
+GPU_HOUSEKEEPER_COMFYUI_ARGS='["-u","main.py","--listen","127.0.0.1","--port","8188"]' \
+GPU_HOUSEKEEPER_COMFYUI_WORKING_DIRECTORY="$HOME/services/ComfyUI" \
+container/gpu-housekeeper/command/install-macos.sh
+```
+
+The ComfyUI listener remains loopback-only; federated requests reach it through
+the Mac Housekeeper peer. Install workflow models under the same `models/`
+subdirectories used by the corresponding Linux workflows. Housekeeper confirms
+the native ComfyUI API reports an MPS device before advertising it as a GPU
+runtime. Its unified-memory admission can unload idle Ollama or ComfyUI models
+when a larger job needs the space.
+
+Pyash-managed ComfyUI jobs request 12 GiB by default. A workflow loading an
+AceStep XL UNet requests at least 20 GiB, so a 12 GiB GPU is not selected for
+that workflow. Set `PYA_COMFYUI_VRAM_REQUIRED_MB` to raise the baseline for a
+deployment whose workflows need more memory.
+
+The `qwen3-asr-timestamps-attn2` hear workflow requests 8 GiB by default and
+targets the `swac` Housekeeper peer (`hear qwen housekeeper host` in
+`configure/default.pya`). This keeps ASR work on the RTX 3060, where its
+ComfyUI node is installed; it can wait there while managed Ollama work releases
+capacity. Other ComfyUI workflows keep the 12 GiB default.
+
+Linux hosts may set `GPU_HOUSEKEEPER_STRATA_KEEP_WARM=true` to keep an idle
+Strata model resident for direct interactive use. This disables only the idle
+reaper for Strata. Capacity admission can still unload Strata after its normal
+idle grace when another managed runtime needs the GPU memory.
 
 Port 18886 is the Housekeeper port. Configure workers and federated peers to
 use this port; Linux Compose publishes only this port.
@@ -527,7 +741,9 @@ start and stop it through the Strata CLI, calls its API directly from macOS,
 and admits Strata work only when the configured unified-memory floor is free.
 This lets a model hand off safely from idle Ollama instead of loading both
 models beside one another. The default Mac profile uses Apple device `apple0`,
-an 8K context, and a 50,000 MiB admission floor.
+family `deepseek41`, an 8K context, and a 50,000 MiB admission floor. The
+installer can also register other Strata families, context sizes, KV formats,
+vision, MTP and reasoning effort.
 
 Install Strata's official Terminal CLI, then check the DeepSeek plan before
 downloading its weights:
@@ -561,6 +777,39 @@ hours for the initial model and engine download. A `strata` mind request is queu
 first checks unified-memory capacity, discharges idle Ollama if needed, starts
 Strata if its API is down, and loads the model for the request. The API remains
 bound to loopback; only the Housekeeper peer is exposed to trusted workers.
+
+For Qwen4-35B-A3B on a 64 GB Apple Silicon Mac, first check the exact disk
+download with Strata's plan command, then configure the Housekeeper profile.
+The UD-IQ4_XS profile at 256K with vision and MTP enabled planned a 36.6 GB
+download on a 64 GB M1 Ultra; Qwen4 has been tested on an M5 Max, while other
+Mac chips remain unverified. The model uses the Mac Metal engine and Housekeeper
+admission, not the NVIDIA-specific expert-cache settings used on the RTX 3090.
+
+```sh
+strata launch --family qwen4-35b-a3b --model ud-iq4_xs --context 256k \
+  --kv int8 --vision on --mtp on --effort off --access local --port 8080 --plan
+
+GPU_HOUSEKEEPER_STRATA_RUNTIME_URL=http://127.0.0.1:8080 \
+GPU_HOUSEKEEPER_STRATA_FAMILY=qwen4-35b-a3b \
+GPU_HOUSEKEEPER_STRATA_MODEL=ud-iq4_xs \
+GPU_HOUSEKEEPER_STRATA_DEFAULT_CONTEXT_LENGTH=262144 \
+GPU_HOUSEKEEPER_STRATA_KV_FORMAT=int8 \
+GPU_HOUSEKEEPER_STRATA_VISION=on \
+GPU_HOUSEKEEPER_STRATA_MTP=on \
+GPU_HOUSEKEEPER_STRATA_EFFORT=off \
+GPU_HOUSEKEEPER_STRATA_VRAM_REQUIRED_MB=45000 \
+container/gpu-housekeeper/command/install-macos.sh
+```
+
+The macOS installer rebuilds the Housekeeper launchd runtime registry from its
+environment. When adding Strata to a Mac that already runs ComfyUI or llama.cpp,
+also pass their existing `GPU_HOUSEKEEPER_COMFYUI_*` and
+`GPU_HOUSEKEEPER_LLAMACPP_*` settings so those runtimes remain registered. If
+the active service is installed as `/Library/LaunchDaemons/com.pyash.gpu-housekeeper.plist`,
+run the installer as root with `HOME` preserved as the service user's home;
+the installer updates that system service and moves any duplicate user LaunchAgent
+aside. Running it unprivileged refuses instead of leaving a stale system process
+and starting a duplicate listener.
 
 Add the Mac as a peer in the GPU Housekeeper host's GPU_HOUSEKEEPER_PEERS
 setting, for example:
@@ -664,15 +913,15 @@ its configured `GPU_HOUSEKEEPER_PYA_DIR`. A busy or capacity-blocked host is
 skipped so work can run concurrently on the next eligible host; when all hosts
 are busy, existing queue behavior is retained. Update priors after re-running
 the same benchmark following material model, driver, or power-limit changes.
-Measured generation throughput from at least three successful calls for the
-same runtime, model tag, and job kind on every candidate takes precedence over
-static priors. Otherwise, the throughput prior is used when every candidate
-has a valid prior for that exact model; if not, differing configured host
-priorities rank them, followed by warmth/capacity observations when priorities
-tie. The Housekeeper ranks only hosts that support the requested runtime/model
-and can admit that request now. If no peer has an immediate slot, it queues
-locally when the entry host is eligible; if no host is eligible, it reports a
-no-route or capacity failure.
+Different `route priority` values define placement preference among eligible
+hosts, so an explicitly preferred peer can receive small-model work even when
+a different host has higher measured throughput. The Housekeeper uses measured
+throughput after at least three successful calls when priorities tie; matching
+benchmark priors follow when available, then warmth and capacity observations.
+If the preferred peer is occupied but can accept queued work, Housekeeper
+queues there instead of consuming a lower-priority local GPU. It ranks only
+hosts that support the requested runtime/model and can admit or queue that
+request; if no host is eligible, it reports a no-route or capacity failure.
 
 The route priority and throughput prior live in a Pyash record, not JSON. The
 default Linux file is `container/gpu-housekeeper/service/state/routing.pya`;

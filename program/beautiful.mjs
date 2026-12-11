@@ -17,6 +17,16 @@ for (const ctxKey of COMPOSITIONAL_CONTEXT_ORDER) {
   }
 }
 
+// "by" (instrumental/agentive) is a base role token, not a compositional grid
+// keyword (quantity.way uses "howmuch"), so the grid-derived prep list no
+// longer carries it. Restore its historical serialization slot — between
+// quantity.source (times) and quantity.destination (per) — so serialized
+// sentences keep their established byte order.
+const bySlot = COMPOSITIONAL_PREPS.indexOf("times") + 1;
+if (bySlot > 0 && !COMPOSITIONAL_PREPS.includes("by")) {
+  COMPOSITIONAL_PREPS.splice(bySlot, 0, "by");
+}
+
 const CASE_ORDER = ["su", "ob", "vyah", "fromindex", "atindex", "toindex", ...COMPOSITIONAL_PREPS];
 const NAME_BOUNDARIES = new Set([...CASE_ORDER, "be", "then", "else", "ta", "ret"]);
 

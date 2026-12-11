@@ -44,6 +44,7 @@ import {
   layoutSaddleInput,
   listSaddleBackendOptions,
   listSaddleMindNames,
+  buildSaddleMindRelayProfiles,
   normalizeSaddleThinkSelection,
   resolveSaddleThinkSetting,
   isSaddleCodeChangeRequest,
@@ -467,6 +468,8 @@ test("coding saddle routes work through its Bash tool and agent-home workflows",
   assert.ok(DEFAULT_CODING_SADDLE_SYSTEM_PROMPT.includes("active agent house's `identity/TOOLS.md`"));
   assert.ok(DEFAULT_CODING_SADDLE_SYSTEM_PROMPT.includes("A tool error is a result for the active task"));
   assert.ok(DEFAULT_CODING_SADDLE_SYSTEM_PROMPT.includes("do not invent titles or URLs"));
+  assert.ok(DEFAULT_CODING_SADDLE_SYSTEM_PROMPT.includes("command sandbox allows the active project and active agent house"));
+  assert.ok(DEFAULT_CODING_SADDLE_SYSTEM_PROMPT.includes("Write durable agent memory only inside the active agent house"));
   assert.doesNotMatch(DEFAULT_CODING_SADDLE_SYSTEM_PROMPT, /search_zim_library|web_search|command_session_start|read_archive_focus/u);
 });
 
@@ -1336,7 +1339,7 @@ test("coding saddle loads its configured mind when launched from another project
     assert.equal(config.model, "qwen3.5:9b");
     assert.equal(remember("run root")?.ob?.filename, runtimeRoot);
 
-    configureSaddleSelection(config, { model: "replacement-model" });
+    await configureSaddleSelection(config, { model: "replacement-model" });
     assert.equal(remember("run root")?.ob?.filename, runtimeRoot);
     assert.equal(remember("world root")?.ob?.filename, worldRoot);
     assert.equal(remember("coding saddle system")?.ob?.text, config.systemPrompt);
@@ -1439,6 +1442,55 @@ test("coding saddle keeps histories per project while reusing the recent model p
     assert.equal(second.model, "glm-5.3-flash");
     const secondHistory = await loadSaddleSessionHistory({ agentHouse: second.agentHouse, sessionName: "coding" });
     assert.deepEqual(secondHistory.messages, []);
+  } finally {
+    for (const key of envKeys) {
+      if (previousEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = previousEnv[key];
+    }
+    forget();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("coding saddle reads the global recent preference without migrating a stale global house", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "pyash-saddle-stale-global-house-"));
+  const runtimeRoot = path.join(root, "runtime");
+  const cwd = path.join(root, "projects", "biography");
+  const worldRoot = path.join(runtimeRoot, "world");
+  const globalHouse = path.join(worldRoot, "house", "coding saddle");
+  const staleManifest = path.join(worldRoot, "coding-saddle-project.pya");
+  const envKeys = ["PYA_SADDLE_MIND", "PYA_SADDLE_MODEL", "PYA_SADDLE_HOST", "PYA_SADDLE_SESSION_NAME"];
+  const previousEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
+  for (const key of envKeys) delete process.env[key];
+  await fs.mkdir(path.join(runtimeRoot, "configure"), { recursive: true });
+  await fs.mkdir(cwd, { recursive: true });
+  await fs.mkdir(globalHouse, { recursive: true });
+  try {
+    await fs.writeFile(path.join(runtimeRoot, "configure", "default.pya"), [
+      "exists su name mind backend be default ob name ollama command mind ya",
+      'exists su name mind model ob text "qwen3.5:9b" be default ya',
+      'exists su name coding saddle mind ob text "mind" be default ya',
+      'exists su name mind be mind from name "http://localhost:11434" via state "qwen3.5:9b" ya',
+      'exists su name zai be mind from space "https://api.z.ai/api/v1" via state "glm-5.3-flash" ya'
+    ].join("\n") + "\n", "utf8");
+    const originalManifest = `su name coding saddle project cwd ob filename ${JSON.stringify(path.join(root, "old-checkout"))} ya\n`;
+    await fs.writeFile(staleManifest, originalManifest, "utf8");
+    const recentState = setCodingSaddleProfile({}, { sessionName: "__recent_model__" }, {
+      mindName: "zai",
+      backend: "zai",
+      model: "glm-5.3-flash",
+      host: "https://api.z.ai/api/v1",
+      reasoningEffort: "high"
+    });
+    await writeCodingSaddleState(path.join(globalHouse, "conduct", "coding-saddle-recent.pya"), recentState);
+
+    const prepared = await prepareSaddle({ cwd, runtimeRoot });
+
+    assert.equal(prepared.selectionSource, "recent model preference");
+    assert.equal(prepared.mindName, "zai");
+    assert.equal(prepared.model, "glm-5.3-flash");
+    assert.equal(prepared.recentModelStatePath, path.join(globalHouse, "conduct", "coding-saddle-recent.pya"));
+    assert.equal(await fs.readFile(staleManifest, "utf8"), originalManifest);
   } finally {
     for (const key of envKeys) {
       if (previousEnv[key] === undefined) delete process.env[key];
@@ -1573,7 +1625,42 @@ test("coding saddle selects named Pyash minds without changing global defaults",
     });
     assert.equal(minimaxCall.fromstate.text, "minimax");
 
-    assert.deepEqual(listSaddleMindNames({ minds: allRemember() }), ["mind", "minimax", "openai", "zai"]);
+    const strata = await prepareSaddle({
+      cwd: root,
+      runtimeRoot,
+      worldRoot,
+      mindName: "strata"
+    });
+    assert.equal(strata.mindName, "strata");
+    assert.equal(strata.backend, "strata");
+    assert.equal(strata.model, remember("strata")?.as?.name || "strata");
+    assert.equal(strata.host, "http://127.0.0.1:8081");
+    const availableMinds = listSaddleMindNames({ minds: allRemember() });
+    for (const name of ["mind", "minimax", "openai", "strata", "zai"]) {
+      assert.ok(availableMinds.includes(name), `expected the default mind list to include ${name}`);
+    }
+    const strataBackend = listSaddleBackendOptions({
+      minds: allRemember(),
+      currentBackend: "zai",
+      currentMindName: "zai",
+      currentModel: "glm-5.3",
+      currentHost: "https://api.z.ai/api/coding/paas/v4"
+    }).find(({ backend }) => backend === "strata");
+    assert.deepEqual(strataBackend && {
+      backend: strataBackend.backend,
+      mindName: strataBackend.mindName,
+      model: strataBackend.model,
+      host: strataBackend.host,
+      label: strataBackend.label,
+      current: strataBackend.current
+    }, {
+      backend: "strata",
+      mindName: "strata",
+      model: remember("strata")?.as?.name || "strata",
+      host: "http://127.0.0.1:8081",
+      label: "Strata",
+      current: false
+    });
     await assert.rejects(prepareSaddle({ cwd: root, runtimeRoot, worldRoot, mindName: "missing" }), /Pyash mind not found: missing/);
   } finally {
     forget();
@@ -1664,6 +1751,37 @@ test("coding saddle resolves Pyash mind cases and rejects non-mind facts", () =>
   assert.throws(() => resolveSaddleMindProfile({ mindName: "ordinary fact", profile: { be: "text" } }), /Pyash mind not found/);
 });
 
+test("coding saddle converts configured relay map entries into selectable mind profiles", () => {
+  const profiles = buildSaddleMindRelayProfiles({
+    be: "map",
+    ob: {
+      map: {
+        "default relay": { ob: { text: "ollama orchestrator" } },
+        "relay strata source": { ob: { text: "strata" } },
+        "relay strata backend": { ob: { text: "strata command mind" } },
+        "relay strata host": { ob: { text: "http://127.0.0.1:8081" } },
+        "relay strata model": { ob: { text: "strata" } },
+        "relay strata reasoning effort": { ob: { text: "" } }
+      }
+    }
+  });
+
+  assert.deepEqual(profiles, [{
+    mood: "ya",
+    su: { name: "strata" },
+    be: "mind",
+    as: { name: "strata" },
+    fromstate: { text: "strata command mind" },
+    from: { text: "http://127.0.0.1:8081" }
+  }]);
+  assert.deepEqual(resolveSaddleMindProfile({ mindName: "strata", profile: profiles[0] }), {
+    mindName: "strata",
+    backend: "strata",
+    model: "strata",
+    host: "http://127.0.0.1:8081"
+  });
+});
+
 test("coding saddle recognizes /mind list and selection commands, not provider commands", () => {
   assert.deepEqual(parseSaddleMindCommand("/mind"), { type: "list" });
   assert.deepEqual(parseSaddleMindCommand("/mind ZAI"), { type: "select", mindName: "ZAI" });
@@ -1744,6 +1862,7 @@ test("coding saddle discovers Strata models through Housekeeper, never its provi
     backend: "strata",
     host: "http://127.0.0.1:8081",
     housekeeperUrl: "http://housekeeper:18886",
+    currentModel: "strata",
     fetchFn: async (url) => {
       assert.equal(url, "http://housekeeper:18886/runtime/strata/models");
       return { ok: true, async json() { return { data: [{ id: "qwen3.8-flash-next-iq2_xs" }] }; } };
@@ -1790,14 +1909,21 @@ test("coding saddle maps Ollama thinking to boolean and Strata thinking to suppo
   });
   assert.equal(normalizeSaddleThinkSelection("medium", "ollama"), null);
   assert.deepEqual(normalizeSaddleThinkSelection("off", "strata"), {
-    value: "none", think: null, reasoningEffort: "none"
+    value: "off", think: null, reasoningEffort: "off"
+  });
+  assert.deepEqual(normalizeSaddleThinkSelection("none", "strata"), {
+    value: "off", think: null, reasoningEffort: "off"
   });
   assert.deepEqual(normalizeSaddleThinkSelection("low", "strata"), {
     value: "low", think: null, reasoningEffort: "low"
   });
+  assert.deepEqual(normalizeSaddleThinkSelection("xhigh", "strata"), {
+    value: "xhigh", think: null, reasoningEffort: "xhigh"
+  });
   assert.deepEqual(normalizeSaddleThinkSelection("on", "strata"), {
     value: "high", think: null, reasoningEffort: "high"
   });
+  assert.equal(normalizeSaddleThinkSelection("medium", "strata"), null);
   assert.deepEqual(normalizeSaddleThinkSelection("low", "zai"), {
     value: "low", think: null, reasoningEffort: "low"
   });
@@ -1814,6 +1940,11 @@ test("coding saddle maps Ollama thinking to boolean and Strata thinking to suppo
     reasoningEffort: "low"
   });
   assert.equal(strataSentence.reasoningEffort, "low");
+  assert.equal(buildSaddleMindSentence({
+    input: "answer without reasoning",
+    backend: "strata",
+    reasoningEffort: "off"
+  }).reasoningEffort, "off");
   const zaiSentence = buildSaddleMindSentence({
     input: "compare effort levels",
     backend: "zai",

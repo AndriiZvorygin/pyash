@@ -6,6 +6,7 @@ from filename "./module/mind_openai.pya" ob name litellm command mind be import 
 from filename "./module/mind_openai.pya" ob name openrouter command mind be import do
 from filename "./module/mind_openai.pya" ob name vllm command mind be import do
 from filename "./module/mind_strata.pya" ob name strata command mind be import do
+from filename "./module/mind_llama_cpp.pya" ob name local model command mind be import do
 from filename "./module/mind_zai.pya" ob name zai command mind be import do
 from filename "./module/mind_minimax.pya" ob name minimax command mind be import do
 from filename "./module/mind_katago.pya" ob name katago command mind be import do
@@ -49,6 +50,7 @@ exists su name mind model ob text "qwen3.5:9b" be default ya
 # reads as a stage that never replies. Off unless the house wants the reasoning.
 exists su name mind think ob bool lie be default ya
 exists su name coding saddle mind ob text "mind" be default ya
+exists su name strata be mind from state "strata" from space "http://127.0.0.1:8081" via state "strata" ya
 exists su name zai be mind from state "zai" from space "https://api.z.ai/api/coding/paas/v4" via state "glm-5.3" ya
 exists su name openai be mind from state "openai" from space "https://api.openai.com" via state "gpt-5.3-codex" ya
 exists su name minimax be mind from state "minimax" from space "https://api.minimax.io/v1" via state "MiniMax-M3.1-Flash" ya
@@ -129,6 +131,7 @@ exists su name hear whisperx fallback qwen ob bool lie be default ya
 exists su name hear qwen host ob text "http://localhost:8188" be default ya
 exists su name hear workflow root ob filename "./hear/" be default ya
 exists su name hear workflow default ob text "qwen3-asr-timestamps-attn2" be default ya
+exists su name hear qwen housekeeper host ob text "swac" be default ya
 exists su name hear qwen chunk max seconds ob num 30 be default ya
 exists su name hear qwen chunk overlap seconds ob num 1.5 be default ya
 exists su name whisperx enabled ob bool lie be default ya

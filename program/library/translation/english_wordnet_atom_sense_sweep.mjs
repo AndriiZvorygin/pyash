@@ -620,7 +620,7 @@ export function renderEnglishWordNetAtomSenseManifestPya({
   return lines.join("\n");
 }
 
-function makeBatches(pending, { claimedSources, config }) {
+function makeBatches(pending, { claimedSources, config, buildPrompt = buildEnglishWordNetAtomSensePrompt }) {
   const batches = [];
   const skipped = [];
   let current = [];
@@ -665,11 +665,11 @@ function makeBatches(pending, { claimedSources, config }) {
     const overlaps = [...candidateSources].some((source) => currentSources.has(source));
     const itemEntry = { item, candidates };
     const proposed = [...current, itemEntry];
-    const promptSize = buildEnglishWordNetAtomSensePrompt(proposed).length;
+    const promptSize = buildPrompt(proposed).length;
     if (current.length && (current.length >= config["batch-max-items"] || overlaps || promptSize > config["batch-max-chars"])) {
       flush();
     }
-    const singlePromptSize = buildEnglishWordNetAtomSensePrompt([itemEntry]).length;
+    const singlePromptSize = buildPrompt([itemEntry]).length;
     if (singlePromptSize > config["batch-max-chars"]) {
       skipped.push({
         id: item.id,
@@ -770,6 +770,11 @@ export async function runEnglishWordNetAtomSenseSweep({
   submit,
   awaitHandle,
   runId,
+  promptRevision = ENGLISH_WORDNET_ATOM_SENSE_PROMPT_REVISION,
+  buildPrompt = buildEnglishWordNetAtomSensePrompt,
+  parseResponse = parseEnglishWordNetAtomSenseResponse,
+  responseFormat = ENGLISH_WORDNET_ATOM_SENSE_RESPONSE_FORMAT,
+  allowActiveCandidates = false,
   maxBatches = Number.POSITIVE_INFINITY,
   onBatch = () => {},
   onDispatch = () => {}
@@ -783,7 +788,6 @@ export async function runEnglishWordNetAtomSenseSweep({
   await mkdir(directory, { recursive: true });
   const release = await acquireLock(join(directory, ".atom-sense.lock"));
   const manifestPath = join(directory, "manifest.pya");
-  const promptRevision = ENGLISH_WORDNET_ATOM_SENSE_PROMPT_REVISION;
   const completed = new Map();
   const writeProgress = async (status, error = "") => {
     const rows = worklist.map((item) => completed.get(item.id)).filter(Boolean);
@@ -828,9 +832,11 @@ export async function runEnglishWordNetAtomSenseSweep({
     }
 
     const allSources = new Set(worklist.flatMap((item) => item.candidates.map((candidate) => candidate.source)));
-    const activeSources = new Set(worklist.flatMap((item) => item.candidates
-      .filter((candidate) => (candidate.activeTargetIds ?? []).length > 0)
-      .map((candidate) => candidate.source)));
+    const activeSources = allowActiveCandidates
+      ? new Set()
+      : new Set(worklist.flatMap((item) => item.candidates
+        .filter((candidate) => (candidate.activeTargetIds ?? []).length > 0)
+        .map((candidate) => candidate.source)));
     const selectedSources = new Set();
     for (const row of completed.values()) if (row.status === "select" && row.source) selectedSources.add(row.source);
     const priorDecisionCount = completed.size;
@@ -842,7 +848,7 @@ export async function runEnglishWordNetAtomSenseSweep({
     while (completed.size < worklist.length && submittedBatchCount < maxBatches) {
       const claimedSources = new Set([...activeSources, ...selectedSources]);
       const pending = worklist.filter((item) => !completed.has(item.id));
-      const { batches, skipped } = makeBatches(pending, { claimedSources, config });
+      const { batches, skipped } = makeBatches(pending, { claimedSources, config, buildPrompt });
       dynamicSkipped = skipped;
       if (batches.length === 0) {
         const records = skipped.filter((row) => !completed.has(row.id));
@@ -866,7 +872,7 @@ export async function runEnglishWordNetAtomSenseSweep({
         const sources = candidateBatch.flatMap(({ candidates }) => candidates.map((candidate) => candidate.source));
         if (sources.some((source) => waveSources.has(source))) continue;
         const nextBatchIndex = batchIndex + wave.length + 1;
-        const prompt = buildEnglishWordNetAtomSensePrompt(candidateBatch);
+        const prompt = buildPrompt(candidateBatch);
         const recovered = recoveredAttempts.get(nextBatchIndex);
         if (recovered && recovered.prompt !== prompt) {
           throw invalid("saved attempt prompt no longer matches the resumed batch", { batchIndex: nextBatchIndex });
@@ -881,7 +887,7 @@ export async function runEnglishWordNetAtomSenseSweep({
           parsed: { valid: false, reason: "not submitted" }
         };
         for (const attempt of attempts) {
-          if (attempt.response) mergeAtomSenseParse(state, parseEnglishWordNetAtomSenseResponse(attempt.response, candidateBatch));
+          if (attempt.response) mergeAtomSenseParse(state, parseResponse(attempt.response, candidateBatch));
           else if (attempt.error && !state.parsed.valid) state.parsed.reason = attempt.error;
         }
         if (attempts.at(-1)?.status === "submitted" && !state.parsed.valid) {
@@ -914,7 +920,7 @@ export async function runEnglishWordNetAtomSenseSweep({
           const submitted = await submit({
             handleId,
             prompt: requestPrompt,
-            responseFormat: ENGLISH_WORDNET_ATOM_SENSE_RESPONSE_FORMAT,
+            responseFormat,
             maxOutputTokens: config["max-output-tokens"]
           });
           state.attempts.push({ attempt, handleId: submitted?.handleId ?? handleId, status: "submitted" });
@@ -944,7 +950,7 @@ export async function runEnglishWordNetAtomSenseSweep({
             try {
               last.response = String(await awaitHandle(last.handleId) ?? "");
               last.status = "complete";
-              mergeAtomSenseParse(state, parseEnglishWordNetAtomSenseResponse(last.response, state.batch));
+              mergeAtomSenseParse(state, parseResponse(last.response, state.batch));
             } catch (error) {
               last.error = text(error?.message ?? error).slice(0, 500);
               last.status = "failed";

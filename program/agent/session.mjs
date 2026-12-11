@@ -25,6 +25,7 @@ import { jsonToPyashText } from "../verbs/exchange/json_map.mjs";
 import { replySentence } from "../verbs/mind/reply.mjs";
 
 const SESSION_ROLE_NAMES = new Set(["user", "assistant", "agent", "tool"]);
+const sessionSummaryUpdates = new Map();
 
 export function normalizeHistoryWindow(historyWindow, {
   defaultPairs = 50,
@@ -318,6 +319,40 @@ export async function updateSessionSummary({
   }
   if (!summaryText) return;
   await fs.writeFile(summaryPath, summaryText.trim() + "\n", "utf8");
+}
+
+export function scheduleSessionSummaryUpdate(options = {}, updateFn = updateSessionSummary) {
+  const agentHouse = String(options.agentHouse ?? "").trim();
+  if (!agentHouse) return Promise.resolve();
+
+  const summaryPath = path.resolve(agentHouse, "memory", "SUMMARY.md");
+  const previous = sessionSummaryUpdates.get(summaryPath) ?? Promise.resolve();
+  const update = previous
+    .catch(() => {})
+    .then(() => updateFn(options))
+    .catch((error) => {
+      const message = String(error?.message ?? error ?? "unknown error");
+      try {
+        options.debugMind?.("summary update failed", message);
+      } catch {
+        // A failed debug callback must not affect the completed answer.
+      }
+      console.error(`Pyash session summary update failed: ${message}`);
+    });
+  sessionSummaryUpdates.set(summaryPath, update);
+  void update.then(() => {
+    if (sessionSummaryUpdates.get(summaryPath) === update) sessionSummaryUpdates.delete(summaryPath);
+  });
+  return update;
+}
+
+// Summary updates run their mind call inside a sandpit memory context. Draining
+// them before a config write keeps that write from landing in a context that a
+// later pop would discard.
+export async function awaitPendingSessionSummaries() {
+  while (sessionSummaryUpdates.size > 0) {
+    await Promise.allSettled([...sessionSummaryUpdates.values()]);
+  }
 }
 
 export async function generateSessionName({

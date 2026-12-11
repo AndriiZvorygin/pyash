@@ -31,6 +31,14 @@ import {
   buildWordNetHeadRelationIndex,
   hasWordNetHeadSenseRelation
 } from "../program/library/translation/english_wordnet.mjs";
+import {
+  activeEnglishWordNetAtomCollisionReviews,
+  loadEnglishWordNetAtomCollisionReviews
+} from "../program/library/translation/english_wordnet_atom_collision_reviews.mjs";
+import {
+  parseReviewCatalog,
+  VOCABULARY_ENTRY_REVIEW_URL
+} from "../program/library/translation/vocabulary_entry_review.mjs";
 import { loadCoverage } from "./compound_coverage.mjs";
 
 export { buildWordNetHeadRelationIndex, hasWordNetHeadSenseRelation };
@@ -111,7 +119,12 @@ function targetIdentity(coverage, target, partOfSpeech) {
   };
 }
 
-export function buildWordResolver(resources, compoundCoverage, wordNetSenseCompounds = compoundCoverage.wordnetSenseCompounds ?? []) {
+export function buildWordResolver(
+  resources,
+  compoundCoverage,
+  wordNetSenseCompounds = compoundCoverage.wordnetSenseCompounds ?? [],
+  vocabularyReviews = []
+) {
   const atoms = new Map();
   for (const entry of pyashWords) {
     const target = normalized(entry?.en);
@@ -154,6 +167,14 @@ export function buildWordResolver(resources, compoundCoverage, wordNetSenseCompo
       terms: new Set([record.target, ...(record.aliases ?? [])].map(normalized).filter(Boolean))
     }]);
   }
+  const curatedBySense = new Map();
+  for (const review of vocabularyReviews) {
+    if (review?.reviewStatus !== "accepted-curated") continue;
+    const senseId = String(review.senseId ?? "").trim().toLowerCase();
+    const pyashSequence = sequence(review.pyashSequence);
+    if (!senseId || pyashSequence.length === 0) continue;
+    curatedBySense.set(senseId, { ...review, pyashSequence });
+  }
   return (word, options = {}) => {
     const pos = String(options?.partOfSpeech ?? options?.pos ?? "").trim().toLowerCase();
     const targetPos = canonicalWordNetTargetPartOfSpeech(pos);
@@ -161,6 +182,21 @@ export function buildWordResolver(resources, compoundCoverage, wordNetSenseCompo
     const senseId = String(options?.senseId ?? options?.source ?? "").trim();
     const coverage = lookupEnglish30kCoverage(resources.coverage, word);
     if (senseId) {
+      const curated = curatedBySense.get(senseId.toLowerCase());
+      const curatedTerms = new Set([
+        normalized(curated?.coverageTarget),
+        normalized(curated?.target)
+      ].filter(Boolean));
+      if (curated && curatedTerms.has(key)) {
+        return {
+          coverageType: curated.pyashSequence.length === 1 ? "atomic" : "compound",
+          canonicalEnglish: String(curated.coverageTarget ?? curated.target).normalize("NFC").trim(),
+          target: String(curated.target).normalize("NFC").trim(),
+          pyashSequence: [...curated.pyashSequence],
+          id: curated.reviewId,
+          senseId
+        };
+      }
       const exact = (compoundsBySense.get(senseId) ?? [])
         .find((row) => row.terms.has(key));
       if (exact) return exact.coverage;
@@ -353,6 +389,7 @@ export function compoundWorklist(
   {
     wordnetIndex = null,
     senseTagCounts = new Map(),
+    atomCollisionExcludedSources = new Set(),
     rankForEnglish = () => Number.POSITIVE_INFINITY,
     resolveWord = () => null,
     activeAtomicTargetIds = [],
@@ -368,7 +405,7 @@ export function compoundWorklist(
   const residualByTerm = new Map();
   const residualBySource = new Map();
   for (const record of residual) {
-    const alreadyCoveredByAtom = record.lemmas.some((lemma) => {
+    const alreadyCoveredByAtom = !atomCollisionExcludedSources.has(record.source) && record.lemmas.some((lemma) => {
       const coverage = resolveWord(lemma, { partOfSpeech: record.pos, senseId: record.source });
       const coverageType = coverage?.canonicalCoverageType || coverage?.coverageType;
       const pyashSequence = sequence(coverage?.pyashSequence);
@@ -600,11 +637,14 @@ async function writeBatches(directory, { kind, name, format, runId, records, bat
 export async function prepareWordNetFrequencyAllocation({ reselectAtomTargetIds = [] } = {}) {
   const allocationConfigSource = await readFile(ENGLISH_WORDNET_FREQUENCY_ALLOCATION_CONFIG_URL, "utf8");
   const allocationConfig = parseEnglishWordNetFrequencyAllocationConfig(allocationConfigSource);
-  const [resources, frequency, linkerSource] = await Promise.all([
+  const [resources, frequency, linkerSource, atomCollisionReviews, vocabularyReviewSource] = await Promise.all([
     loadDefaultEnglishSentenceResources(),
     loadEnglishWordNetFrequencyResources(),
-    readFile(new URL("../program/library/translation/english_wordnet_bridges.pya", import.meta.url), "utf8")
+    readFile(new URL("../program/library/translation/english_wordnet_bridges.pya", import.meta.url), "utf8"),
+    loadEnglishWordNetAtomCollisionReviews(),
+    readFile(VOCABULARY_ENTRY_REVIEW_URL, "utf8")
   ]);
+  const vocabularyReviews = parseReviewCatalog(vocabularyReviewSource);
   const compoundCoverage = await loadCoverage({
     maximumCompoundComponents: allocationConfig["maximum-compound-components"],
     wordnetIndex: resources.wordnet.index
@@ -614,7 +654,12 @@ export async function prepareWordNetFrequencyAllocation({ reselectAtomTargetIds 
     compoundCoverage.candidates.map((record) => record.id)
   );
   const catalog = parseEnglishWordNetBridgeCatalog(linkerSource);
-  const resolveWord = buildWordResolver(resources, compoundCoverage);
+  const resolveWord = buildWordResolver(resources, compoundCoverage, compoundCoverage.wordnetSenseCompounds ?? [], vocabularyReviews);
+  const activeAtomCollisionState = activeEnglishWordNetAtomCollisionReviews({
+    reviews: atomCollisionReviews.records,
+    bridgeEntries: catalog.entries,
+    resolveTarget: resolveWord
+  });
   const rankForEnglish = rankLookup(resources);
   const princetonSynsetIds = new Set(frequency.frequency.rows.map((row) => (
     `${row.pos}:${String(row.offset).padStart(8, "0")}-${row.pos}`
@@ -642,7 +687,11 @@ export async function prepareWordNetFrequencyAllocation({ reselectAtomTargetIds 
   }))];
   const reservedTargetIds = [...preservedRecords.map((record) => record.link.targetId), ...reopenedTargetIds];
   const reservedSources = [...preservedRecords.map((record) => record.source), ...reopenedSources];
-  const allocation = allocateEnglishWordNetAnchors(records, { reservedTargetIds, reservedSources });
+  const allocation = allocateEnglishWordNetAnchors(records, {
+    reservedTargetIds,
+    reservedSources,
+    excludedSources: activeAtomCollisionState.excludedSources
+  });
   const reconciliation = reconcileEnglishWordNetFrequencyBridgeRows({
     existingEntries: allocationCatalogEntries.filter((entry) => !staleBridgeLinks.some((row) => row.source === entry.source)),
     assignments: allocation.assignments,
@@ -707,6 +756,7 @@ export async function prepareWordNetFrequencyAllocation({ reselectAtomTargetIds 
         .filter((record) => String(record.link?.targetId ?? "").startsWith("atom:"))
         .map((record) => record.link.targetId)
         .concat(reopenedTargetIds),
+      atomCollisionExcludedSources: new Set(activeAtomCollisionState.excludedSources.keys()),
       maximumCompoundComponents: allocationConfig["maximum-compound-components"],
       headRelationPolicy: allocationConfig["compound-head-relation-policy"]
     }
@@ -731,7 +781,16 @@ export async function prepareWordNetFrequencyAllocation({ reselectAtomTargetIds 
       (record.componentGlosses ?? []).map(normalized),
       sequence(record.pyashSequence)
     ]).sort((a, b) => a[0].localeCompare(b[0])),
+    vocabularyReviews: vocabularyReviews.map((review) => [
+      review.senseId,
+      review.coverageTarget,
+      review.pyashSequence,
+      review.reviewStatus
+    ]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
     compoundDecisions: compoundDecisionIndex.entries(),
+    atomCollisionReviews: [...activeAtomCollisionState.reviews.values()].map((review) => [
+      review.atom, review.winnerSource, review.excludedSources
+    ]).sort((left, right) => left[0].localeCompare(right[0])),
     allocationConfig,
     tagMatches: frequency.joined.matchedCount
   };
@@ -748,10 +807,14 @@ export async function prepareWordNetFrequencyAllocation({ reselectAtomTargetIds 
     residualCompounds,
     atomCoverage,
     resolveWord,
+    vocabularyReviews,
     wordnetIndex: resources.wordnet.index,
     rankForEnglish,
     finalCatalog,
     reopenedAtomSenseEntries,
+    atomCollisionReviews: activeAtomCollisionState.reviews,
+    atomCollisionExcludedSources: activeAtomCollisionState.excludedSources,
+    senseTagCounts: senseTagCountIndex(frequency.joined.entries),
     staleBridgeLinks,
     sourceRecordCount: records.length,
     exactTagMatches: frequency.joined.matchedCount,

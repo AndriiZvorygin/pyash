@@ -1,4 +1,4 @@
-# Vocabulary operations on dev-vocab
+# Vocabulary operations
 
 This is the operator guide for agents maintaining Pyash atoms, compounds, English
 forms, WordNet links, Chinese character links, and the active WordNet compound
@@ -8,8 +8,9 @@ order of operations.
 
 ## 1. Confirm the checkout before acting
 
-Vocabulary work belongs on dev-vocab. Do not edit it on dev,
-dev-vliw-backend, or the separate /home/htaf/pyash checkout.
+For ordinary vocabulary edits and reconciliation, use the current working
+branch as allowed by the repository's root <code>AGENTS.md</code>. Preserve
+unrelated changes and do not switch branches for vocabulary work.
 
 In the local workspace, check:
 
@@ -18,18 +19,17 @@ git branch --show-current
 git status --short
 ~~~
 
-For the vocabulary checkout on zvorygin, check:
+For sweep work on zvorygin, check the dedicated sweep checkout:
 
 ~~~sh
 ssh zvorygin 'cd /home/htaf/pyash-vocab-sweep && git branch --show-current && git status --short'
 ~~~
 
-The expected remote checkout is /home/htaf/pyash-vocab-sweep on
-dev-vocab. Stop before editing or running a sweep if the host, path, or branch
-does not match. Preserve every existing change in git status; sweep-owned
-catalogs may be changing while the process runs. Never reset, clean, stash, or
-switch the active sweep checkout to make it look clean. The /home/htaf/pyash
-checkout is a different branch and is not the vocabulary workspace.
+The expected remote sweep checkout is /home/htaf/pyash-vocab-sweep on
+dev-vocab. Stop before running or recovering a sweep if the host, path, or
+branch does not match. Preserve every existing change in git status;
+sweep-owned catalogs may be changing while the process runs. Never reset,
+clean, stash, or switch the active sweep checkout to make it look clean.
 
 Use the configured GPU Housekeeper for every model call. Do not call Ollama or
 another model endpoint directly. For real work, ensure fixture variables such
@@ -41,10 +41,96 @@ as PYA_MIND_RESPONSE and PYA_*_FIXTURE are unset.
 | --- | --- | --- |
 | Look up an English term or one WordNet sense | <code>kwon TERM</code> or <code>kwon n:07558676-n</code> | A WordNet link is sense-specific; a lemma match alone does not prove a link. |
 | Count currently linked WordNet senses | <code>node command/wordnet_link_coverage.mjs</code> | Read atom links, compound links, overlap, and unresolved bridge rows separately. |
+| Resolve multiple WordNet links on one Pyash atom | <code>node command/wordnet_atom_collision_refinery.mjs</code> | Selects one pertinent sense across all parts of speech; only selected decisions unlink the other atom links. |
 | Check the running compound sweep without starting work | Run the read-only <code>inspectWordnetSweep</code> command below | <code>state</code> and <code>remainingSenseCount</code> describe the configured run; inspect the artifact timestamp and lock too. |
 | Inspect a sweep decision or prompt | Read the run's <code>.pya</code> artifact with <code>node command/pya_to_json.mjs PATH --pretty</code> | Use <code>progress.pya</code>, <code>component-compositions.pya</code>, <code>sense-compound-decisions.pya</code>, and <code>translation-failures.pya</code>; avoid dumping a large newspaper. |
 | Inspect a translation-to-VLIW run | <code>node command/read_translation_refinery.mjs RUN_ID [CHECKPOINT_CWD]</code> | This reads saved checkpoints; it does not rerun the translation. |
 | Add an atom, compound, or sense link | Follow “Add or update a vocabulary entry” below | Write to the canonical catalog, then run the narrow validation and refresh derived indexes if needed. |
+| Refresh local WordNet citations from Pyac | <code>node command/sync_pyac_wordnet_citations.mjs</code> | Imports exact Pyac dictionary citations and glosses into the generated Pyash reference source; this does not select active Pyash atom senses. |
+| Fill missing unique English forms | Read <code>node command/pyac_english_form_refinery_status.mjs</code>, then run <code>node command/pyac_english_form_refinery.mjs</code> | Reads the authoritative sibling Pyac volume, queues proposals through Housekeeper, and promotes accepted forms to the Pyash catalog. Pyac synchronization is separate. |
+
+### Fill missing unique English forms
+
+Eligibility comes from the compiled sibling volume
+<code>../pyac/dictionary/reference.pyac</code>, decoded by the already-built
+<code>../pyac/target/release/pyac-dictionary</code>. Both paths are configured
+in <code>program/library/translation/pyac_english_form_refinery.pya</code>.
+Do not substitute the generated Pyash reference projection: its volume and
+source-link counts differ from Pyac's authoritative counts.
+
+Inspect progress without starting inference:
+
+~~~sh
+node command/pyac_english_form_refinery_status.mjs
+~~~
+
+Before the first run, status decodes the local Pyac volume and reports the
+coverage and eligible queue size without submitting model work.
+
+Start or resume the bounded queue:
+
+~~~sh
+node command/pyac_english_form_refinery.mjs
+~~~
+
+The worklist contains source-linked Pyac entries without a unique English
+surface. Uniqueness follows case-preserving NFC normalization and
+whitespace/hyphen folding; English forms ending in <code>_</code> are grammar
+markers and do not count. Qwen can propose a specific established English word
+or concise compound using attached citations and glosses. All inference goes
+through GPU Housekeeper.
+
+Accepted rows are promoted incrementally to
+<code>program/library/translation/pyac_english_unique_forms.pya</code>. Each row
+has one form per Pyac key and cites source links attached to that key. Prompts,
+uncertain outcomes, and operational failures remain under ignored
+<code>artifacts/</code>. This workflow updates the Pyash catalog only; the Pyac
+agent owns synchronizing accepted forms into Pyac source data.
+
+The refinery config can set <code>housekeeper-target-host-ids</code> to a
+comma-separated set of Housekeeper host IDs. Each Pyac key is assigned
+deterministically across those hosts, and a retry rotates to the next host.
+This pins the work to the configured peers while Housekeeper still owns
+admission, queueing, and device safety. The ordered host list is part of the run
+identity, so changing the routing set starts a separate artifact stream while
+continuing to use already accepted catalog rows.
+
+### Resolve multiple senses on one atom
+
+The atom collision refinery groups active bridge rows by their resolved Pyash
+atom spelling, across all parts of speech. It uses the Pyac dictionary's forms,
+definitions, and direct citations as evidence, then asks the configured model to
+select the broadest pertinent linked sense. The prompt omits English target
+labels: the Pyash atom is the identity, and Pyac evidence grounds the choice.
+
+Run the command only when the task calls for this reconciliation. It requires
+the sibling <code>../pyac/dictionary</code> source tree configured in
+<code>english_wordnet_atom_collision_refinery.pya</code>, and sends bounded work
+through GPU Housekeeper. The stable run artifacts are stored under
+<code>artifacts/wordnet-atom-collision-*/</code>; inspect its manifest, batch
+records, and <code>activation.pya</code> with
+<code>node command/pya_to_json.mjs PATH --pretty</code>.
+
+The runner must leave one active sense for every collision. If a model response
+is invalid or returns <code>uncertain</code>/<code>no-fit</code>, it uses the
+deterministic ranked fallback and marks the review record with
+<code>decisionSource: ranked-fallback</code>. Review those records separately:
+the fallback ranks Pyac-cited senses first, then WordNet hierarchy support,
+Princeton tag count, and English30k rank; it cannot judge semantic fit as well
+as the model. Accepted curated atom-level Pyash reviews lock their sense and
+take precedence over model selection. Exact accepted compound reviews keep
+their sense mapped to the reviewed compound while it is removed from the
+component atom's collision set. The canonical
+<code>program/library/translation/english_wordnet_atom_collision_reviews.pya</code>
+records the selected source and exclusions. Frequency allocation honors these
+exclusions, so a removed sense cannot silently return as another atom anchor;
+the compound allocator can still consider it when a compound candidate fits.
+This refinery resolves collisions among existing atomic links; it does not add
+WordNet links to Pyac entries that currently have none.
+Do not edit generated bridge indexes to apply the decision. After it completes,
+rebuild the reference dictionary and lookup indexes from the canonical bridge
+with <code>node command/reference_dictionary.mjs rebuild</code> and
+<code>node command/vocab_lookup_index.mjs</code>.
 
 From the repository root on zvorygin, the sweep status command is:
 
@@ -224,9 +310,10 @@ Before committing:
    promoted-vocabulary-only policy instead of staging the whole ledger.
 2. Confirm every accepted entry is present in its canonical active catalog and
    every generated index or dictionary projection is reproducible.
-3. Commit on dev-vocab with a short lower-case imperative message. Push with
-   <code>bash command/push_all.sh</code>; never force-push or publish these
-   changes to dev or dev-vliw-backend.
+3. Commit on the current authorized branch with a short lower-case imperative
+   message. Push with <code>bash command/push_all.sh</code> when the repository
+   instructions require publishing; never force-push. For commits made in the
+   dedicated remote sweep checkout, use its configured dev-vocab workflow.
 
 ### Committing promoted output while a sweep is running
 
@@ -285,6 +372,13 @@ catalogs plus the SUMO mapping source
 cannot rebuild it. Do not fabricate the input and do not hand-edit the
 generated snapshot. Rebuild it in an environment that has the source, then
 verify that it matches the promoted catalogs before publishing it.
+
+The generated reference also mirrors WordNet exact-sense citations and glosses
+from the sibling Pyac reference volume. When Pyac publishes citation changes,
+run <code>node command/sync_pyac_wordnet_citations.mjs</code> before rebuilding
+the Pyash reference. The snapshot records the Pyac commit and volume hash. These
+are dictionary source links; active Pyash atom assignments remain controlled by
+the bridge and collision-review catalogs.
 
 The generated catalogs exceed GitHub's 50 MB recommendation. Treat any move to
 Git LFS as its own decision, taken separately from a sweep and never while one

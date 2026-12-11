@@ -574,3 +574,21 @@ Default behavior rule:
    - `quiz/review_loop.test.mjs`
 3. Dataset export and automated LoRA/SFT training are roadmap work:
    - `documentation/roadmap.md` (`Session gold emission/export pipeline`, `Sleep-mode pipeline`)
+
+## Related systems (non-normative context)
+
+This section is context, not part of the contract above.
+
+- **Elinga** (an independent multi-agent experiment) is a parallel design with the
+  same sleep/dream shape but a different substrate: it consolidates episodic into
+  semantic memory with an emotion-weighted importance and keeps the base model
+  **frozen**. That is the Complementary Learning Systems reading of sleep; this
+  document takes the synaptic-homeostasis reading (LoRA/SFT updates gated by
+  dream-phase benchmarks). Both are coherent; this document commits to the latter
+  and treats the benchmark gate as its price.
+- **Candidate, not accepted:** an emotional-salience weight in the retrieval
+  ranking (beside relevance/confidence/recency/identity). It is an internally
+  generated signal, so it must not substitute for provenance or confidence. This
+  is recorded as an open idea, not a contract change.
+- The originating exchange (author vs. the Elinga author) is recorded in
+  `documentation/suggest/sleep-framework-continual-learning.md` §2.8.

@@ -9,7 +9,7 @@ The volume format and record grammar are specified in
 `reference.pya` is the generated source snapshot of accepted Pyash vocabulary.
 Its profile-v3 marker describes the source entry grammar; the Rust build
 converts it to the current profile-v4 runtime volume in `reference.pyac`. Both
-contain 64,595 entries. The current v4 volume is 131,233,984 bytes. The snapshot includes
+contain 64,616 entries. The current v4 volume is 133,558,944 bytes. The snapshot includes
 7,084 promoted SUMO links: 5,658 `superclass-of` and 1,426 `equivalent-to`.
 
 ## Operation signatures
@@ -139,6 +139,20 @@ keeps one Pyash atom per character and drops unresolved frequency ties.
 Each WordNet gloss is stored as `source-gloss` attached to its exact
 `source-link`. That linked sense gloss is the interim definition; a native
 Pyash definition is optional. Compound component keys remain ordered.
+
+WordNet citation and gloss rows mirror the authoritative Pyac dictionary
+snapshot. Refresh that source before rebuilding the local reference dictionary
+when Pyac citations change:
+
+```sh
+node command/sync_pyac_wordnet_citations.mjs
+node command/reference_dictionary.mjs rebuild
+```
+
+The sync reads `../pyac/dictionary/reference.pyac` and records its Git commit
+and volume hash in `program/library/translation/pyac_wordnet_citations.pya`.
+Those source citations do not change Pyash's active atom-to-sense assignments;
+the bridge and collision-review catalogs continue to own those assignments.
 
 For multi-character Chinese forms, the snapshot includes composed Mandarin
 Pinyin or Cantonese Jyutping when each Han character has one local reading and

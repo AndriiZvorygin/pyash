@@ -60,6 +60,23 @@ test("Strata mind backend module exposes configured signature", async () => {
   }
 });
 
+test("llama.cpp mind backend module exposes its Housekeeper-managed signature", async () => {
+  forget();
+  process.env.PYA_COMMAND_RESPONSE = JSON.stringify({ response: "llama.cpp module ok" });
+
+  try {
+    await run('from filename "./module/mind_llama_cpp.pya" ob name local model command mind be import do');
+    await run("exists su name mind backend be default ob name local model command mind ya");
+    await run("exists su name mind be mind ya");
+
+    const res = await run('su name prompt ob text "Hello" for name mind to name text out be write do');
+    assert.equal(res?.ob?.text, "llama.cpp module ok");
+  } finally {
+    delete process.env.PYA_COMMAND_RESPONSE;
+    forget();
+  }
+});
+
 test("Z.AI mind backend routes through its isolated Codex runner", async () => {
   forget();
   process.env.PYA_COMMAND_RESPONSE = "{\"response\":\"zai module ok\"}";

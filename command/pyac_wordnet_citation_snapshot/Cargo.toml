@@ -1,0 +1,9 @@
+[package]
+name = "pyac-wordnet-citation-snapshot"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+pyac = { path = "../../../pyac/crates/pyac" }
+serde_json = "1"

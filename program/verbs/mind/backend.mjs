@@ -12,7 +12,9 @@ const MIND_BACKEND_ALIASES = new Map([
   ["z.ai", "zai command mind"],
   ["zai-codex", "zai command mind"],
   ["vllm", "vllm command mind"],
-  ["strata", "strata command mind"]
+  ["strata", "strata command mind"],
+  ["llama.cpp", "local model command mind"],
+  ["llama-cpp", "local model command mind"]
 ]);
 
 function normalizeMindBackendName(value) {

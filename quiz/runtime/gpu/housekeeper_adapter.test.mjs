@@ -168,7 +168,8 @@ test("housekeeper adapter submitJob posts expected payload", async () => {
         handleId: "h-1",
         runtimeName: "ollama",
         profileName: "qwen2.5",
-        jobSpec: { prompt: "hello" }
+        jobSpec: { prompt: "hello" },
+        targetHostId: "SWAC"
       });
 
       assert.equal(calls.length, 1);
@@ -180,6 +181,7 @@ test("housekeeper adapter submitJob posts expected payload", async () => {
         runtimeName: "ollama",
         profileName: "qwen2.5",
         jobSpec: { prompt: "hello" },
+        targetHostId: "swac",
         hostId: "renderbox",
         source: {
           hostId: "renderbox",
