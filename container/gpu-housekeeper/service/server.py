@@ -6656,25 +6656,184 @@ def prepare_capacity(payload: Dict[str, Any], runtime_registry: Dict[str, Dict[s
   return {"prepared": True, "deviceId": device_id, "capacity": capacity}
 
 
+def strata_sse_data(lines):
+  """Yield OpenAI-compatible SSE data payloads, including a final unterminated event."""
+  data_lines = []
+  for raw_line in lines:
+    line = raw_line.decode("utf-8", errors="replace") if isinstance(raw_line, bytes) else str(raw_line)
+    line = line.rstrip("\r\n")
+    if not line:
+      if data_lines:
+        yield "\n".join(data_lines)
+        data_lines = []
+      continue
+    if line.startswith(":"):
+      continue
+    field, separator, value = line.partition(":")
+    if field != "data":
+      continue
+    if separator and value.startswith(" "):
+      value = value[1:]
+    data_lines.append(value)
+  if data_lines:
+    yield "\n".join(data_lines)
+
+
+def merge_strata_stream_delta(message: Dict[str, Any], delta: Dict[str, Any]) -> None:
+  for key, value in delta.items():
+    if value is None:
+      continue
+    if key in {"content", "reasoning_content", "reasoning", "refusal"} and isinstance(value, str):
+      message[key] = message.get(key, "") + value
+    elif key == "content" and isinstance(value, list):
+      message.setdefault(key, []).extend(copy.deepcopy(value))
+    elif key == "tool_calls" and isinstance(value, list):
+      calls = message.setdefault(key, [])
+      for update in value:
+        if not isinstance(update, dict):
+          continue
+        try:
+          index = max(0, int(update.get("index", len(calls))))
+        except (TypeError, ValueError):
+          index = len(calls)
+        while len(calls) <= index:
+          calls.append({})
+        call = calls[index]
+        for field, part in update.items():
+          if field == "index":
+            continue
+          if field == "function" and isinstance(part, dict):
+            function = call.setdefault(field, {})
+            for function_field, function_part in part.items():
+              if function_field in {"name", "arguments"} and isinstance(function_part, str):
+                function[function_field] = function.get(function_field, "") + function_part
+              else:
+                function[function_field] = copy.deepcopy(function_part)
+          elif field == "id" and isinstance(part, str):
+            call[field] = call.get(field, "") + part
+          elif field == "type":
+            call.setdefault(field, copy.deepcopy(part))
+          else:
+            call[field] = copy.deepcopy(part)
+    elif key == "function_call" and isinstance(value, dict):
+      function = message.setdefault(key, {})
+      for field, part in value.items():
+        if field in {"name", "arguments"} and isinstance(part, str):
+          function[field] = function.get(field, "") + part
+        else:
+          function[field] = copy.deepcopy(part)
+    elif key == "annotations" and isinstance(value, list):
+      message.setdefault(key, []).extend(copy.deepcopy(value))
+    else:
+      message[key] = copy.deepcopy(value)
+
+
+def strata_stream_response(lines, on_chunk) -> Dict[str, Any]:
+  """Forward Strata OpenAI SSE chunks and assemble the ordinary Chat Completions result."""
+  metadata: Dict[str, Any] = {}
+  choices: Dict[int, Dict[str, Any]] = {}
+  usage = None
+  event_count = 0
+  for data in strata_sse_data(lines):
+    if data.strip() == "[DONE]":
+      break
+    try:
+      chunk = json.loads(data)
+    except (TypeError, json.JSONDecodeError) as err:
+      raise RuntimeError("Strata returned invalid OpenAI streaming JSON") from err
+    if not isinstance(chunk, dict):
+      raise RuntimeError("Strata OpenAI streaming event must be a JSON object")
+    if chunk.get("error"):
+      error = chunk["error"]
+      detail = normalize_text(error.get("message") if isinstance(error, dict) else error)
+      raise RuntimeError(f"Strata streaming request failed: {detail or 'upstream error'}")
+
+    event_count += 1
+    on_chunk(chunk)
+    for key in ("id", "created", "model", "system_fingerprint", "service_tier"):
+      if key in chunk:
+        metadata[key] = copy.deepcopy(chunk[key])
+    if isinstance(chunk.get("usage"), dict):
+      usage = copy.deepcopy(chunk["usage"])
+
+    chunk_choices = chunk.get("choices")
+    if not isinstance(chunk_choices, list):
+      continue
+    for item in chunk_choices:
+      if not isinstance(item, dict):
+        continue
+      try:
+        index = max(0, int(item.get("index", 0)))
+      except (TypeError, ValueError):
+        index = 0
+      choice = choices.setdefault(index, {
+        "message": {"role": "assistant"},
+        "finish_reason": None
+      })
+      delta = item.get("delta")
+      if not isinstance(delta, dict):
+        delta = item.get("message")
+      if isinstance(delta, dict):
+        merge_strata_stream_delta(choice["message"], delta)
+      if item.get("finish_reason") is not None:
+        choice["finish_reason"] = item["finish_reason"]
+      logprobs = item.get("logprobs")
+      if isinstance(logprobs, dict):
+        target_logprobs = choice.setdefault("logprobs", {})
+        for key, value in logprobs.items():
+          if key == "content" and isinstance(value, list):
+            target_logprobs.setdefault(key, []).extend(copy.deepcopy(value))
+          else:
+            target_logprobs[key] = copy.deepcopy(value)
+
+  if not event_count:
+    raise RuntimeError("Strata returned an empty OpenAI streaming response")
+  if not choices or any(choice["finish_reason"] is None for choice in choices.values()):
+    raise RuntimeError("incomplete Strata streaming response")
+  response: Dict[str, Any] = {**metadata, "object": "chat.completion"}
+  response["choices"] = [
+    {"index": index, **choice}
+    for index, choice in sorted(choices.items())
+  ]
+  if usage is not None:
+    response["usage"] = usage
+  return response
+
+
 def request_strata_json(pathname: str, payload: Optional[Dict[str, Any]] = None, timeout_sec: int = 30) -> Dict[str, Any]:
   """Reach loopback-only Strata directly on Apple Silicon or via the Linux helper."""
   base = normalize_text(os.environ.get("GPU_HOUSEKEEPER_STRATA_RUNTIME_URL")) or "http://127.0.0.1:8081"
   method = "GET" if payload is None else "POST"
-  body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+  callback = getattr(_JOB_CONTEXT, "on_chunk", None)
+  streaming = bool(payload and payload.get("stream") is True and callable(callback))
+  request_payload = dict(payload) if isinstance(payload, dict) else payload
+  if request_payload is not None:
+    if streaming:
+      stream_options = request_payload.get("stream_options")
+      stream_options = dict(stream_options) if isinstance(stream_options, dict) else {}
+      stream_options["include_usage"] = True
+      request_payload["stream_options"] = stream_options
+    elif request_payload.get("stream") is True:
+      request_payload["stream"] = False
+  body = json.dumps(request_payload, ensure_ascii=False, separators=(",", ":"))
   url = f"{base.rstrip('/')}/{pathname.lstrip('/')}"
   if accelerator_memory_backend() == "apple-unified":
     headers = {"Content-Type": "application/json"}
+    if streaming:
+      headers["Accept"] = "text/event-stream"
     key = normalize_text(os.environ.get("STRATA_API_KEY"))
     if key:
       headers["Authorization"] = f"Bearer {key}"
     request = Request(
       url,
-      data=None if payload is None else body.encode("utf-8"),
+      data=None if request_payload is None else body.encode("utf-8"),
       headers=headers,
       method=method
     )
     try:
       with urlopen(request, timeout=max(1, int(timeout_sec))) as response:
+        if streaming:
+          return strata_stream_response(response, callback)
         raw = response.read().decode("utf-8")
     except HTTPError as err:
       detail = err.read().decode("utf-8", errors="replace")
@@ -6690,26 +6849,115 @@ def request_strata_json(pathname: str, payload: Optional[Dict[str, Any]] = None,
     return response
 
   helper_image = normalize_text(os.environ.get("GPU_HOUSEKEEPER_STRATA_HELPER_IMAGE")) or "liberit/gpu-housekeeper:latest"
-  helper_script = "\n".join([
-    "import json, os, sys, urllib.error, urllib.request",
-    "url, method, timeout = sys.argv[1:4]",
-    "headers = {'Content-Type': 'application/json'}",
-    "key = os.environ.get('STRATA_API_KEY', '').strip()",
-    "if key:",
-    "  headers['Authorization'] = 'Bearer ' + key",
-    "raw = sys.stdin.buffer.read()",
-    "data = None if method == 'GET' else raw",
-    "req = urllib.request.Request(url, data=data, headers=headers, method=method)",
-    "try:",
-    "  with urllib.request.urlopen(req, timeout=int(timeout)) as response:",
-    "    print(response.read().decode())",
-    "except urllib.error.HTTPError as err:",
-    "  print(json.dumps({'_httpStatus': err.code, '_httpBody': err.read().decode(errors='replace')}))",
-  ])
+  if streaming:
+    helper_script = "\n".join([
+      "import json, os, sys, urllib.error, urllib.request",
+      "url, method, timeout = sys.argv[1:4]",
+      "headers = {'Content-Type': 'application/json', 'Accept': 'text/event-stream'}",
+      "key = os.environ.get('STRATA_API_KEY', '').strip()",
+      "if key:",
+      "  headers['Authorization'] = 'Bearer ' + key",
+      "raw = sys.stdin.buffer.read()",
+      "data = None if method == 'GET' else raw",
+      "req = urllib.request.Request(url, data=data, headers=headers, method=method)",
+      "try:",
+      "  with urllib.request.urlopen(req, timeout=int(timeout)) as response:",
+      "    while True:",
+      "      line = response.readline()",
+      "      if not line:",
+      "        break",
+      "      sys.stdout.buffer.write(line)",
+      "      sys.stdout.buffer.flush()",
+      "except urllib.error.HTTPError as err:",
+      "  print(json.dumps({'_httpStatus': err.code, '_httpBody': err.read().decode(errors='replace')}), file=sys.stderr)",
+      "  sys.exit(1)",
+      "except Exception as err:",
+      "  print(str(err), file=sys.stderr)",
+      "  sys.exit(1)",
+    ])
+  else:
+    helper_script = "\n".join([
+      "import json, os, sys, urllib.error, urllib.request",
+      "url, method, timeout = sys.argv[1:4]",
+      "headers = {'Content-Type': 'application/json'}",
+      "key = os.environ.get('STRATA_API_KEY', '').strip()",
+      "if key:",
+      "  headers['Authorization'] = 'Bearer ' + key",
+      "raw = sys.stdin.buffer.read()",
+      "data = None if method == 'GET' else raw",
+      "req = urllib.request.Request(url, data=data, headers=headers, method=method)",
+      "try:",
+      "  with urllib.request.urlopen(req, timeout=int(timeout)) as response:",
+      "    print(response.read().decode())",
+      "except urllib.error.HTTPError as err:",
+      "  print(json.dumps({'_httpStatus': err.code, '_httpBody': err.read().decode(errors='replace')}))",
+    ])
   args = ["run", "--rm", "-i", "--pull=never", "--network", "host", "--entrypoint", "python3"]
   if normalize_text(os.environ.get("STRATA_API_KEY")):
     args.extend(["-e", "STRATA_API_KEY"])
   args.extend([helper_image, "-c", helper_script, url, method, str(max(1, int(timeout_sec)))])
+  if streaming:
+    try:
+      process = subprocess.Popen(
+        ["docker", *args],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE
+      )
+    except OSError as err:
+      raise RuntimeError(f"Strata host-network helper failed: {normalize_text(err)}") from err
+    stderr_output: Dict[str, bytes] = {}
+    stderr_reader = threading.Thread(
+      target=lambda: stderr_output.update(raw=process.stderr.read() if process.stderr else b""),
+      name="strata-stream-helper-stderr",
+      daemon=True
+    )
+    stderr_reader.start()
+    try:
+      if process.stdin is None or process.stdout is None:
+        raise RuntimeError("Strata host-network helper did not expose its streaming pipes")
+      process.stdin.write(body.encode("utf-8"))
+      process.stdin.close()
+      try:
+        response = strata_stream_response(process.stdout, callback)
+      except Exception:
+        if process.poll() is None:
+          process.kill()
+        process.wait()
+        stderr_reader.join(timeout=1)
+        error_text = (stderr_output.get("raw") or b"").decode("utf-8", errors="replace")
+        try:
+          error = json.loads(error_text)
+        except (TypeError, json.JSONDecodeError):
+          error = {}
+        if isinstance(error, dict) and error.get("_httpStatus") is not None:
+          detail = normalize_text(error.get("_httpBody"))
+          raise RuntimeError(f"Strata API request failed ({error['_httpStatus']}): {detail or 'HTTP error'}")
+        raise
+      return_code = process.wait(timeout=max(10, int(timeout_sec) + 10))
+      stderr_reader.join(timeout=1)
+      if return_code != 0:
+        error_text = (stderr_output.get("raw") or b"").decode("utf-8", errors="replace")
+        try:
+          error = json.loads(error_text)
+        except (TypeError, json.JSONDecodeError):
+          error = {}
+        if isinstance(error, dict) and error.get("_httpStatus") is not None:
+          detail = normalize_text(error.get("_httpBody"))
+          raise RuntimeError(f"Strata API request failed ({error['_httpStatus']}): {detail or 'HTTP error'}")
+        raise RuntimeError(normalize_text(error_text) or "Strata host-network helper failed")
+      return response
+    except Exception:
+      if process.poll() is None:
+        process.kill()
+        process.wait()
+      raise
+    finally:
+      stderr_reader.join(timeout=1)
+      for pipe in (process.stdin, process.stdout, process.stderr):
+        if pipe is not None:
+          pipe.close()
+
   result = run_docker(
     args,
     timeout_sec=max(10, int(timeout_sec) + 10),
@@ -8774,7 +9022,7 @@ def execute_strata_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str
   request = dict(payload)
   if resolved_model:
     request["model"] = resolved_model
-  request["stream"] = False
+  request["stream"] = payload.get("stream") is True and callable(getattr(_JOB_CONTEXT, "on_chunk", None))
   timeout_sec = int(job_spec.get("timeoutSec") or os.environ.get("STRATA_RUNTIME_TIMEOUT_SEC", "1800"))
   result = request_strata_json("/v1/chat/completions", request, timeout_sec=timeout_sec)
   profile_name = resolved_model or normalize_text(job.get("profileName"))
