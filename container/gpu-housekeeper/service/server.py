@@ -2038,6 +2038,7 @@ def peer_route_cache_signature(job: Dict[str, Any]) -> str:
   options = payload.get("options") if isinstance(payload.get("options"), dict) else {}
   signature = {
     "runtime": runtime_name,
+    "requiresVision": strata_job_requires_vision(job),
     "profile": profile_name,
     "device": normalize_text(job.get("deviceId")),
     "dischargeAllowed": job.get("dischargeAllowed", True) is not False,
@@ -2426,6 +2427,39 @@ def route_forward_depth(payload: Dict[str, Any]) -> int:
 MAX_ROUTE_FORWARD_DEPTH = 2
 
 
+def strata_job_requires_vision(job: Dict[str, Any]) -> bool:
+  if normalize_text(job.get("runtimeName")).lower() != "strata":
+    return False
+  job_spec = job.get("jobSpec") if isinstance(job.get("jobSpec"), dict) else {}
+  payload = job_spec.get("payload") if isinstance(job_spec.get("payload"), dict) else job_spec
+
+  def contains_image(value: Any) -> bool:
+    if isinstance(value, dict):
+      block_type = normalize_text(value.get("type") or value.get("kind")).lower()
+      if block_type in {"image", "image_url", "input_image"}:
+        return True
+      if any(key in value and value.get(key) not in (None, "", [], {}) for key in ("image", "image_url", "images")):
+        return True
+      return any(contains_image(value.get(key)) for key in ("messages", "input", "content", "parts"))
+    if isinstance(value, list):
+      return any(contains_image(item) for item in value)
+    return False
+
+  return contains_image(payload)
+
+
+def strata_vision_available(status: Dict[str, Any]) -> Optional[bool]:
+  vision = status.get("vision")
+  if isinstance(vision, dict):
+    if isinstance(vision.get("enabled"), bool) and isinstance(vision.get("available"), bool):
+      return vision["enabled"] and vision["available"]
+    return None
+  for key in ("visionAvailable", "images"):
+    if isinstance(status.get(key), bool):
+      return status[key]
+  return None
+
+
 def local_route_state(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str, Any]], host_id: str) -> Dict[str, Any]:
   runtime_name = normalize_text(job.get("runtimeName")).lower()
   if runtime_name not in runtime_registry:
@@ -2512,6 +2546,12 @@ def local_route_state(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str,
         strata_status = parse_runtime_status(runtime_entry)
       except Exception as err:
         strata_status = {"status": "unknown", "message": normalize_text(err)}
+      vision_available = strata_vision_available(strata_status)
+      if strata_job_requires_vision(job) and vision_available is not True:
+        return {"hostId": host_id, "available": False, "immediate": False,
+                "deviceId": explicit_execution_device_id(job), "modelName": model_name,
+                "reason": "Strata runtime does not advertise image support",
+                "visionAvailable": vision_available}
       resolved_model, model_error = resolve_strata_model(
         normalize_text(job.get("profileName")), normalize_text(payload.get("model")),
         runtime_entry, strata_status
@@ -2792,6 +2832,13 @@ def peer_route_candidate(
   if not isinstance(runtime, dict):
     return {"hostId": peer_host_id, "url": peer_url, "available": False, "reason": f"runtime not advertised: {runtime_name}"}
   if runtime_name == "strata":
+    if strata_job_requires_vision(job) and runtime.get("visionAvailable") is not True:
+      return {
+        "hostId": peer_host_id,
+        "url": peer_url,
+        "available": False,
+        "reason": "peer Strata runtime does not advertise image support"
+      }
     requested_alias = normalize_text(job.get("modelAlias") or job.get("modelRoutingName")).lower()
     if requested_alias:
       capabilities = snapshot.get("capabilities") if isinstance(snapshot.get("capabilities"), dict) else {}
@@ -5174,6 +5221,7 @@ def parse_runtime_status(runtime_entry: Dict[str, Any]) -> Dict[str, Any]:
       "loaded": loaded,
       "model": normalize_text(status.get("model")),
       "modelAliases": strata_model_aliases(runtime_entry, status),
+      "visionAvailable": strata_vision_available(status),
       "contextLength": status.get("max_context") or (status.get("context") or {}).get("max_positions"),
       "message": "Strata model loaded" if loaded else "Strata API is running with its model unloaded"
     }
@@ -9022,6 +9070,8 @@ def execute_strata_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str
   request = dict(payload)
   if resolved_model:
     request["model"] = resolved_model
+  if strata_job_requires_vision(job) and strata_vision_available(status) is not True:
+    raise RuntimeError("Strata runtime does not advertise image support")
   request["stream"] = payload.get("stream") is True and callable(getattr(_JOB_CONTEXT, "on_chunk", None))
   timeout_sec = int(job_spec.get("timeoutSec") or os.environ.get("STRATA_RUNTIME_TIMEOUT_SEC", "1800"))
   result = request_strata_json("/v1/chat/completions", request, timeout_sec=timeout_sec)

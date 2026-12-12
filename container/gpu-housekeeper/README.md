@@ -362,6 +362,15 @@ are replayable in memory. On completion, reconcile any missing suffix against
 only JSON may supply the entire answer this way. Do not infer GPU decode speed
 from the time it takes to deliver a batch or replay a completed answer.
 
+Image-bearing `strata-chat` jobs route only to hosts whose Strata `/v1/status`
+reports `vision.enabled` and `vision.available` as true. The resulting per-host
+`visionAvailable` field is included in `/runtime` and `/snapshot`; a missing or
+unknown capability is treated as unsupported. This keeps text-only GPU hosts
+eligible for text while avoiding intermittent image errors. If no vision-ready
+host has capacity, submission fails/retries instead of sending the image to a
+text-only engine. The worker host reports the same capability from its local
+Strata status.
+
 `/snapshot` exposes `routingMetrics` with peer-cache hits, deferred probes,
 active session assignments, and rolling p50/p95 route, queue, and runtime
 latencies. `modelCallEstimates` includes `cachedPromptShare` when the serving

@@ -6763,5 +6763,108 @@ class HousekeeperResidenceAndLatencyGuidelineTests(unittest.TestCase):
     self.assertEqual(server._LATENCY_GUIDELINE_STATS["failed"], 1)
 
 
+class HousekeeperVisionRoutingTests(unittest.TestCase):
+  def image_job(self):
+    return {
+      "runtimeName": "strata", "profileName": "qwen4", "modelAlias": "qwen4",
+      "jobSpec": {"kind": "strata-chat", "payload": {"model": "qwen4", "messages": [
+        {"role": "user", "content": [
+          {"type": "text", "text": "What is in this image?"},
+          {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+        ]}
+      ]}}
+    }
+
+  def test_image_job_requires_explicit_strata_vision_capability(self):
+    job = self.image_job()
+    self.assertTrue(server.strata_job_requires_vision(job))
+    self.assertFalse(server.strata_job_requires_vision({
+      "runtimeName": "strata", "jobSpec": {"kind": "strata-chat", "payload": {
+        "messages": [{"role": "user", "content": "What is in this image?"}]
+      }}
+    }))
+    self.assertFalse(server.strata_job_requires_vision({**job, "runtimeName": "ollama"}))
+
+  def test_text_and_image_routes_do_not_share_peer_probes(self):
+    job = self.image_job()
+    image_key = server.peer_route_cache_signature(job)
+    payload = job["jobSpec"]["payload"]
+    payload["messages"][0]["content"].pop()
+    payload["tools"] = [{"parameters": {"properties": {"image": {"type": "string"}}}}]
+    self.assertFalse(server.strata_job_requires_vision(job))
+    self.assertNotEqual(image_key, server.peer_route_cache_signature(job))
+
+  def test_runtime_status_projects_only_enabled_and_available_vision(self):
+    entry = {"runtimeName": "strata", "dischargeKind": "strata"}
+    for vision, expected in [
+      ({"enabled": True, "available": True}, True),
+      ({"enabled": False, "available": True}, False),
+      ({"enabled": True, "available": False}, False),
+      ({"enabled": True}, None)
+    ]:
+      with patch.object(server, "request_strata_status", return_value={
+        "service": "strata", "loaded": True, "model": "qwen4", "vision": vision
+      }):
+        status = server.parse_runtime_status(entry)
+      self.assertEqual(status["visionAvailable"], expected)
+
+  def test_local_strata_route_fails_closed_when_vision_is_unavailable_or_unknown(self):
+    job = self.image_job()
+    registry = {"strata": {"runtimeName": "strata", "dischargeKind": "strata"}}
+    for vision, reason in [(False, "does not advertise image support"), (None, "does not advertise image support")]:
+      status = {"status": "running", "model": "qwen4", "loaded": True,
+                "visionAvailable": vision}
+      with patch.object(server, "parse_nvidia_smi", return_value={"available": False, "devices": []}), \
+           patch.object(server, "routing_estimate_snapshot", return_value={"loadingObservations": [], "loadingEstimates": [], "callEstimates": []}), \
+           patch.object(server, "parse_runtime_status", return_value=status):
+        candidate = server.local_route_state(job, registry, "swac")
+      self.assertFalse(candidate["available"])
+      self.assertIn(reason, candidate["reason"])
+
+  def test_vision_ready_local_strata_remains_a_route_candidate(self):
+    job = self.image_job()
+    job["resourceRequest"] = {"vramRequiredMb": 10000}
+    telemetry = {"available": True, "devices": [{
+      "deviceId": "gpu0", "vramTotalMb": 24576, "vramFreeMb": 16000
+    }]}
+    status = {"status": "running", "model": "qwen4", "loaded": True,
+              "modelAliases": {"qwen4": "qwen4"}, "visionAvailable": True}
+    with patch.object(server, "parse_nvidia_smi", return_value=telemetry), \
+         patch.object(server, "routing_estimate_snapshot", return_value={
+           "loadingObservations": [], "loadingEstimates": [], "callEstimates": []
+         }), patch.object(server, "parse_runtime_status", return_value=status), \
+         patch.object(server, "resolve_strata_model", return_value=("qwen4", "")), \
+         patch.object(server, "device_candidates_for_job", return_value=["gpu0"]), \
+         patch.object(server, "capacity_plan_for_job", return_value={"decision": "fits"}), \
+         patch.object(server, "local_execution_slot_busy", return_value=False), \
+         patch.object(server, "project_strata_profile_residency", return_value=[]), \
+         patch.object(server, "model_loading_estimate", return_value=None), \
+         patch.object(server, "model_call_estimate", return_value=None), \
+         patch.object(server, "route_throughput_prior", return_value={"modelName": "", "tokensPerSecond": 0}), \
+         patch.object(server, "queue_depth", return_value=0):
+      candidate = server.local_route_state(job, {"strata": {"runtimeName": "strata"}}, "mriczo")
+    self.assertTrue(candidate["available"])
+
+  def test_strata_execution_does_not_send_image_to_text_only_engine(self):
+    status = {"status": "running", "loaded": True, "model": "qwen4", "visionAvailable": False}
+    with patch.object(server, "ensure_runtime_ready"), \
+         patch.object(server, "parse_runtime_status", return_value=status), \
+         patch.object(server, "request_strata_json") as request:
+      with self.assertRaisesRegex(RuntimeError, "does not advertise image support"):
+        server.execute_strata_job(self.image_job(), {"strata": {}})
+    request.assert_not_called()
+
+  def test_peer_strata_route_rejects_image_when_vision_is_not_advertised(self):
+    snapshot = {"runtimes": [{
+      "runtimeName": "strata", "status": "running", "loaded": True,
+      "model": "qwen4-35b-a3b-compact", "modelAliases": {"qwen4": "qwen4-35b-a3b-compact"},
+      "visionAvailable": False
+    }], "capabilities": {"strataModelAliases": 1}}
+    with patch.object(server, "peer_request_json", return_value=snapshot):
+      candidate = server.peer_route_candidate("swac", "http://swac:18886", self.image_job())
+    self.assertFalse(candidate["available"])
+    self.assertIn("does not advertise image support", candidate["reason"])
+
+
 if __name__ == "__main__":
   unittest.main()
