@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildOpenAiPayload, chunksFromResponse, submitAndWait } from "../housekeeper-client.js";
+import { buildOpenAiPayload, chunksFromResponse, streamAndWait } from "../housekeeper-client.js";
 
 test("maps DSH messages and tools to Strata chat format", async () => {
   const payload = await buildOpenAiPayload({
@@ -36,7 +36,7 @@ test("maps DSH messages and tools to Strata chat format", async () => {
   ]);
   assert.equal(payload.max_tokens, 4096);
   assert.equal(payload.reasoning_effort, "high");
-  assert.equal(payload.stream, false);
+  assert.equal(payload.stream, true);
   assert.equal(payload.tools[0].function.name, "read");
 });
 
@@ -70,26 +70,64 @@ test("reconstructs text, reasoning, tool calls, usage, and finish", () => {
   assert.ok(chunks.some((chunk) => chunk.type === "reasoning-delta" && chunk.text === "Need a tool"));
 });
 
-test("submits through Housekeeper and polls its durable job result", async () => {
+test("streams Strata deltas and reconciles a canonical result without terminal chunks", async () => {
   const calls = [];
+  const received = [];
+  const usage = {
+    prompt_tokens: 17,
+    completion_tokens: 6,
+    total_tokens: 23,
+    prompt_tokens_details: { cached_tokens: 4 },
+    completion_tokens_details: { reasoning_tokens: 2 }
+  };
+  const firstChunks = [
+    { choices: [{ index: 0, delta: { role: "assistant" }, finish_reason: null }] },
+    { choices: [{ index: 0, delta: { content: "hel" }, finish_reason: null }] },
+    { choices: [{ index: 0, delta: { reasoning_content: "Think" }, finish_reason: null }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{
+      index: 0,
+      id: "call-1",
+      function: { name: "read", arguments: '{"path":' }
+    }] }, finish_reason: null }] },
+    { choices: [], usage }
+  ];
   const fetchImpl = async (url, init) => {
-    calls.push({ url: String(url), init });
-    if (String(url).endsWith("/submit")) {
+    const parsed = new URL(String(url));
+    calls.push({ url: parsed, init });
+    if (parsed.pathname === "/submit") {
       const submitted = JSON.parse(init.body);
       assert.equal(submitted.runtimeName, "strata");
       assert.equal(submitted.profileName, "qwen4");
       assert.equal(submitted.sessionAffinityKey, "session-1");
+      assert.equal(submitted.jobSpec.payload.stream, true);
       assert.deepEqual(submitted.jobSpec.resourceRequest, { vramRequiredMb: 20000 });
       return Response.json({ accepted: true, remoteJobId: "job 1" });
     }
-    assert.match(String(url), /\/job\/job%201\/wait\?timeoutMs=/u);
+    assert.equal(parsed.pathname, "/job/job%201/wait");
+    const after = Number(parsed.searchParams.get("after"));
+    if (after === 0) {
+      assert.equal(parsed.searchParams.get("timeoutMs") !== null, true);
+      return Response.json({ status: "running", chunks: firstChunks });
+    }
+    assert.equal(after, firstChunks.length);
+    assert.equal(received.filter((chunk) => chunk.type === "text-delta").map((chunk) => chunk.text).join(""), "hel");
     return Response.json({
       status: "success",
-      result: { choices: [{ message: { content: "done" }, finish_reason: "stop" }] }
+      result: {
+        choices: [{
+          finish_reason: "tool_calls",
+          message: {
+            reasoning_content: "Think it through",
+            content: "hello",
+            tool_calls: [{ id: "call-1", function: { name: "read", arguments: '{"path":"a"}' } }]
+          }
+        }],
+        usage
+      }
     });
   };
 
-  const result = await submitAndWait({
+  for await (const chunk of streamAndWait({
     baseUrl: "http://housekeeper.test/",
     model: "qwen4",
     payload: { model: "qwen4", messages: [], stream: false },
@@ -99,11 +137,57 @@ test("submits through Housekeeper and polls its durable job result", async () =>
     headers: { "user-agent": "dsh-test" },
     fetchImpl,
     handleId: "test-handle"
-  });
+  })) received.push(chunk);
 
-  assert.equal(result.choices[0].message.content, "done");
-  assert.equal(calls.length, 2);
+  assert.deepEqual(calls.map(({ url }) => url.searchParams.get("after")), [null, "0", String(firstChunks.length)]);
   assert.equal(calls[0].init.headers["user-agent"], "dsh-test");
+  assert.equal(received.filter((chunk) => chunk.type === "text-delta").map((chunk) => chunk.text).join(""), "hello");
+  assert.equal(received.filter((chunk) => chunk.type === "reasoning-delta").map((chunk) => chunk.text).join(""), "Think it through");
+  assert.equal(received.filter((chunk) => chunk.type === "tool-call-delta").map((chunk) => chunk.argumentsDelta).join(""), '{"path":"a"}');
+  assert.ok(received.some((chunk) => chunk.type === "block-end" && chunk.block.type === "tool-call" && chunk.block.name === "read"));
+  assert.deepEqual(received.filter((chunk) => chunk.type === "usage"), [{
+    type: "usage",
+    usage: { inputTokens: 13, outputTokens: 6, totalTokens: 23, cacheReadTokens: 4, reasoningTokens: 2 }
+  }]);
+  assert.deepEqual(received.at(-1), { type: "finish", reason: { kind: "tool-calls" } });
+});
+
+test("uses terminal OpenAI chunks once before reconciling the assembled response", async () => {
+  const received = [];
+  let waitCount = 0;
+  const fetchImpl = async (url, init) => {
+    const parsed = new URL(String(url));
+    if (parsed.pathname === "/submit") {
+      assert.equal(JSON.parse(init.body).jobSpec.payload.stream, true);
+      return Response.json({ accepted: true, remoteJobId: "job-final-chunk" });
+    }
+    if (parsed.pathname.endsWith("/wait")) {
+      waitCount += 1;
+      if (waitCount === 1) {
+        assert.equal(parsed.searchParams.get("after"), "0");
+        return Response.json({ status: "running", chunks: [
+          { choices: [{ index: 0, delta: { content: "hel" }, finish_reason: null }] }
+        ] });
+      }
+      assert.equal(parsed.searchParams.get("after"), "1");
+      return Response.json({ status: "success", chunks: [
+        { choices: [{ index: 0, delta: { content: "lo" }, finish_reason: null }] }
+      ], result: { choices: [{ finish_reason: "stop", message: { content: "hello" } }] } });
+    }
+    throw new Error(`unexpected request: ${parsed.pathname}`);
+  };
+
+  for await (const chunk of streamAndWait({
+    baseUrl: "http://housekeeper.test",
+    model: "qwen4",
+    payload: { model: "qwen4", messages: [] },
+    vramRequiredMb: 10000,
+    timeoutMs: 60000,
+    fetchImpl
+  })) received.push(chunk);
+
+  assert.equal(received.filter((chunk) => chunk.type === "text-delta").map((chunk) => chunk.text).join(""), "hello");
+  assert.deepEqual(received.at(-1), { type: "finish", reason: { kind: "stop" } });
 });
 
 test("projects DSH image blocks to OpenAI image_url data URLs with an offloaded placeholder", async () => {
@@ -140,29 +224,40 @@ test("projects DSH image blocks to OpenAI image_url data URLs with an offloaded 
   ]);
 });
 
-test("cancels an accepted Housekeeper job when DSH aborts", async () => {
+test("preserves streamed deltas and cancels the accepted job when DSH aborts", async () => {
   const controller = new AbortController();
   const paths = [];
+  const received = [];
+  let waitCount = 0;
   const fetchImpl = async (url) => {
-    const path = new URL(String(url)).pathname;
-    paths.push(path);
-    if (path === "/submit") return Response.json({ accepted: true, remoteJobId: "job-cancel" });
-    if (path.endsWith("/wait")) {
+    const parsed = new URL(String(url));
+    paths.push(parsed.pathname);
+    if (parsed.pathname === "/submit") return Response.json({ accepted: true, remoteJobId: "job-cancel" });
+    if (parsed.pathname.endsWith("/wait")) {
+      waitCount += 1;
+      if (waitCount === 1) {
+        return Response.json({ status: "running", chunks: [
+          { choices: [{ index: 0, delta: { content: "partial" }, finish_reason: null }] }
+        ] });
+      }
       controller.abort();
       throw new DOMException("The operation was aborted", "AbortError");
     }
-    if (path === "/cancel") return Response.json({ accepted: true });
-    throw new Error(`unexpected request: ${path}`);
+    if (parsed.pathname === "/cancel") return Response.json({ accepted: true });
+    throw new Error(`unexpected request: ${parsed.pathname}`);
   };
 
-  await assert.rejects(submitAndWait({
-    baseUrl: "http://housekeeper.test",
-    model: "qwen4",
-    payload: { model: "qwen4", messages: [], stream: false },
-    vramRequiredMb: 20000,
-    signal: controller.signal,
-    fetchImpl,
-    handleId: "cancel-test"
-  }), (error) => error.code === "ABORTED");
-  assert.deepEqual(paths, ["/submit", "/job/job-cancel/wait", "/cancel"]);
+  await assert.rejects(async () => {
+    for await (const chunk of streamAndWait({
+      baseUrl: "http://housekeeper.test",
+      model: "qwen4",
+      payload: { model: "qwen4", messages: [], stream: true },
+      vramRequiredMb: 20000,
+      signal: controller.signal,
+      fetchImpl,
+      handleId: "cancel-test"
+    })) received.push(chunk);
+  }, (error) => error.code === "ABORTED");
+  assert.equal(received.filter((chunk) => chunk.type === "text-delta").map((chunk) => chunk.text).join(""), "partial");
+  assert.deepEqual(paths, ["/submit", "/job/job-cancel/wait", "/job/job-cancel/wait", "/cancel"]);
 });

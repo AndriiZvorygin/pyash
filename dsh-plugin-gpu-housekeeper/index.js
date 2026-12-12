@@ -1,6 +1,6 @@
 import Schema from "@deepseek-ai/schemastery";
 import { attributionHeaders, LlmAdapter, LlmError, resolveRetryPolicy } from "@deepseek-ai/dsh-llm";
-import { buildOpenAiPayload, chunksFromResponse, HousekeeperError, submitAndWait } from "./housekeeper-client.js";
+import { buildOpenAiPayload, HousekeeperError, streamAndWait } from "./housekeeper-client.js";
 
 const PROVIDER = "pyash-gpu-housekeeper";
 const DEFAULT_MODEL = "qwen4";
@@ -85,7 +85,7 @@ class GpuHousekeeperAdapter extends LlmAdapter {
         defaultMaxTokens: this.config.maxTokens,
         attachments: this.attachments
       });
-      const response = await submitAndWait({
+      yield* streamAndWait({
         baseUrl: this.config.managerUrl,
         model: options.model,
         payload,
@@ -95,7 +95,6 @@ class GpuHousekeeperAdapter extends LlmAdapter {
         headers,
         signal: options.signal
       });
-      yield* chunksFromResponse(response);
     } catch (error) {
       if (error instanceof LlmError) throw error;
       if (error instanceof HousekeeperError) {

@@ -165,7 +165,7 @@ export async function buildOpenAiPayload(options, { defaultMaxTokens, attachment
   const payload = {
     model: options.model,
     messages,
-    stream: false
+    stream: true
   };
   if (options.tools?.length) {
     payload.tools = options.tools.map((tool) => ({
@@ -259,7 +259,207 @@ async function requestJson(url, {
   return value;
 }
 
-export async function submitAndWait({
+function finiteCount(value) {
+  const number = Number(value);
+  return Number.isFinite(number) && number >= 0 ? Math.trunc(number) : undefined;
+}
+
+function openAiUsage(usage) {
+  if (!usage || typeof usage !== "object") return undefined;
+  const promptTokens = finiteCount(usage.prompt_tokens ?? usage.input_tokens) ?? 0;
+  const completionTokens = finiteCount(usage.completion_tokens ?? usage.output_tokens) ?? 0;
+  const promptDetails = usage.prompt_tokens_details ?? usage.input_tokens_details ?? {};
+  const cachedTokens = finiteCount(promptDetails.cached_tokens ?? usage.cache_read_input_tokens) ?? 0;
+  const usageValue = {
+    inputTokens: Math.max(0, promptTokens - cachedTokens),
+    outputTokens: completionTokens
+  };
+  const totalTokens = finiteCount(usage.total_tokens);
+  if (totalTokens !== undefined) usageValue.totalTokens = totalTokens;
+  if (cachedTokens > 0) usageValue.cacheReadTokens = cachedTokens;
+  const reasoningTokens = finiteCount(usage.completion_tokens_details?.reasoning_tokens);
+  if (reasoningTokens !== undefined) usageValue.reasoningTokens = reasoningTokens;
+  return { type: "usage", usage: usageValue };
+}
+
+function textFromDelta(value) {
+  if (typeof value === "string") return value;
+  if (!Array.isArray(value)) return "";
+  return value.map((part) => typeof part?.text === "string" ? part.text : "").join("");
+}
+
+function createOpenAiStreamTranslator() {
+  const blocks = new Map();
+  let nextBlockIndex = 0;
+  let streamedUsage;
+
+  const ensureBlock = (key, blockType, toolIndex) => {
+    let block = blocks.get(key);
+    const chunks = [];
+    if (!block) {
+      const value = blockType === "tool-call"
+        ? { type: blockType, id: `dsh-call-${toolIndex}`, name: "", arguments: "" }
+        : { type: blockType, text: "" };
+      block = { key, index: nextBlockIndex++, blockType, value, toolIndex };
+      blocks.set(key, block);
+      chunks.push({ type: "block-start", index: block.index, blockType });
+    }
+    return { block, chunks };
+  };
+
+  const push = (chunk) => {
+    if (!chunk || typeof chunk !== "object" || Array.isArray(chunk)) {
+      throw new HousekeeperError("Strata returned a malformed stream chunk", { code: "INVALID_RESPONSE", body: chunk });
+    }
+    if (chunk.usage && typeof chunk.usage === "object") streamedUsage = chunk.usage;
+    const choices = Array.isArray(chunk.choices) ? chunk.choices : [];
+    const choice = choices.find((candidate) => candidate?.index === 0) ?? choices[0];
+    const delta = choice?.delta;
+    if (!delta || typeof delta !== "object") return [];
+
+    const output = [];
+    const appendText = (kind, text) => {
+      if (!text) return;
+      const { block, chunks } = ensureBlock(kind, kind, undefined);
+      output.push(...chunks);
+      block.value.text += text;
+      output.push({
+        type: kind === "text" ? "text-delta" : "reasoning-delta",
+        index: block.index,
+        text
+      });
+    };
+    const content = textFromDelta(delta.content);
+    appendText("text", content);
+    appendText("reasoning", textFromDelta(delta.reasoning_content ?? delta.reasoning));
+    if (!content && typeof delta.refusal === "string") appendText("text", delta.refusal);
+
+    if (Array.isArray(delta.tool_calls)) {
+      delta.tool_calls.forEach((call, position) => {
+        if (!call || typeof call !== "object") return;
+        const toolIndex = finiteCount(call.index) ?? position;
+        const key = `tool:${toolIndex}`;
+        const { block, chunks } = ensureBlock(key, "tool-call", toolIndex);
+        output.push(...chunks);
+        const fn = call.function && typeof call.function === "object" ? call.function : {};
+        const id = typeof call.id === "string" && call.id ? call.id : block.value.id;
+        const name = typeof fn.name === "string" ? fn.name : "";
+        const args = typeof fn.arguments === "string"
+          ? fn.arguments
+          : fn.arguments == null ? "" : JSON.stringify(fn.arguments);
+        block.value.id = id;
+        if (name) block.value.name = name;
+        block.value.arguments += args;
+        output.push({
+          type: "tool-call-delta",
+          index: block.index,
+          id,
+          ...(name ? { name } : {}),
+          argumentsDelta: args
+        });
+      });
+    }
+    return output;
+  };
+
+  const reconcile = (response) => {
+    const canonical = chunksFromResponse(response);
+    const finalBlocks = canonical.filter((chunk) => chunk.type === "block-end").map((chunk) => chunk.block);
+    const canonicalUsage = canonical.find((chunk) => chunk.type === "usage");
+    const canonicalFinish = canonical.find((chunk) => chunk.type === "finish");
+    const output = [];
+    const matched = new Set();
+    const streamedTools = [...blocks.values()]
+      .filter((block) => block.blockType === "tool-call")
+      .sort((left, right) => left.toolIndex - right.toolIndex);
+    let finalToolOrdinal = 0;
+
+    for (const finalBlock of finalBlocks) {
+      let partial;
+      if (finalBlock.type === "tool-call") {
+        partial = [...blocks.values()].find((block) =>
+          block.blockType === "tool-call" && !matched.has(block.key) && block.value.id === finalBlock.id
+        );
+        if (!partial) partial = streamedTools.find((block) => !matched.has(block.key));
+        const toolIndex = partial?.toolIndex ?? finalToolOrdinal;
+        const ensured = ensureBlock(partial?.key ?? `tool:${toolIndex}`, "tool-call", toolIndex);
+        partial = ensured.block;
+        output.push(...ensured.chunks);
+        finalToolOrdinal += 1;
+      } else {
+        const ensured = ensureBlock(finalBlock.type, finalBlock.type, undefined);
+        partial = ensured.block;
+        output.push(...ensured.chunks);
+      }
+
+      if (matched.has(partial.key) || partial.blockType !== finalBlock.type) {
+        throw new HousekeeperError("Strata stream chunks did not match the final response", { code: "INVALID_RESPONSE", body: response });
+      }
+      matched.add(partial.key);
+
+      if (finalBlock.type === "text" || finalBlock.type === "reasoning") {
+        const current = partial.value.text;
+        if (!finalBlock.text.startsWith(current)) {
+          throw new HousekeeperError("Strata stream text did not match the final response", { code: "INVALID_RESPONSE", body: response });
+        }
+        const suffix = finalBlock.text.slice(current.length);
+        if (suffix) {
+          output.push({
+            type: finalBlock.type === "text" ? "text-delta" : "reasoning-delta",
+            index: partial.index,
+            text: suffix
+          });
+        }
+        partial.value = finalBlock;
+      } else {
+        const current = partial.value.arguments;
+        if (!finalBlock.arguments.startsWith(current)) {
+          throw new HousekeeperError("Strata tool arguments did not match the final response", { code: "INVALID_RESPONSE", body: response });
+        }
+        const suffix = finalBlock.arguments.slice(current.length);
+        const idChanged = partial.value.id !== finalBlock.id;
+        const nameChanged = partial.value.name !== finalBlock.name;
+        if (suffix || idChanged || nameChanged) {
+          output.push({
+            type: "tool-call-delta",
+            index: partial.index,
+            id: finalBlock.id,
+            ...(finalBlock.name ? { name: finalBlock.name } : {}),
+            argumentsDelta: suffix
+          });
+        }
+        partial.value = finalBlock;
+      }
+      output.push({ type: "block-end", index: partial.index, block: finalBlock });
+    }
+
+    if ([...blocks.values()].some((block) => !matched.has(block.key))) {
+      throw new HousekeeperError("Strata returned streamed content missing from its final response", { code: "INVALID_RESPONSE", body: response });
+    }
+    const usage = canonicalUsage ?? openAiUsage(streamedUsage);
+    if (usage) output.push(usage);
+    output.push(canonicalFinish ?? { type: "finish", reason: { kind: "stop" } });
+    return output;
+  };
+
+  return { push, reconcile };
+}
+
+async function cancelAcceptedJob(base, remoteJobId, headers, fetchImpl) {
+  try {
+    await requestJson(`${base}/cancel`, {
+      method: "POST",
+      body: { remoteJobId },
+      headers,
+      timeoutMs: 3000,
+      fetchImpl
+    });
+  } catch {
+    // Preserve the original failure if best-effort remote cancellation fails.
+  }
+}
+
+export async function* streamAndWait({
   baseUrl,
   model,
   payload,
@@ -285,7 +485,7 @@ export async function submitAndWait({
       ...(sessionId ? { sessionAffinityKey: String(sessionId) } : {}),
       jobSpec: {
         kind: "strata-chat",
-        payload,
+        payload: { ...payload, stream: true },
         resourceRequest: { vramRequiredMb }
       }
     },
@@ -303,13 +503,16 @@ export async function submitAndWait({
 
   const remoteJobId = String(submitted.remoteJobId);
   const deadline = Date.now() + timeoutMs;
+  const translator = createOpenAiStreamTranslator();
+  let consumed = 0;
+  let terminal = false;
   try {
     while (Date.now() < deadline) {
       if (signal?.aborted) throw new HousekeeperError("Model request was cancelled", { code: "ABORTED" });
       const remainingMs = deadline - Date.now();
       const waitMs = Math.min(20000, Math.max(0, remainingMs - 1000));
       const status = await requestJson(
-        `${base}/job/${encodeURIComponent(remoteJobId)}/wait?timeoutMs=${waitMs}`,
+        `${base}/job/${encodeURIComponent(remoteJobId)}/wait?timeoutMs=${waitMs}&after=${consumed}`,
         {
           headers,
           signal,
@@ -317,9 +520,18 @@ export async function submitAndWait({
           fetchImpl
         }
       );
+      const chunks = Array.isArray(status.chunks) ? status.chunks : [];
+      for (const chunk of chunks) yield* translator.push(chunk);
+      consumed += chunks.length;
+
       const state = String(status.status ?? "").toLowerCase();
-      if (state === "success") return status.result;
+      if (state === "success") {
+        terminal = true;
+        yield* translator.reconcile(status.result);
+        return;
+      }
       if (TERMINAL_STATES.has(state)) {
+        terminal = true;
         throw new HousekeeperError(
           String(status.error?.message ?? status.error ?? status.message ?? `GPU Housekeeper job ${state}`),
           { code: "HOUSEKEEPER_JOB_FAILED", body: status }
@@ -328,29 +540,13 @@ export async function submitAndWait({
     }
     throw new HousekeeperError("GPU Housekeeper job exceeded the configured request timeout", { code: "TIMEOUT" });
   } catch (error) {
-    if (signal?.aborted || error?.code !== "HOUSEKEEPER_JOB_FAILED") {
-      try {
-        await requestJson(`${base}/cancel`, {
-          method: "POST",
-          body: { remoteJobId },
-          headers,
-          timeoutMs: 3000,
-          fetchImpl
-        });
-      } catch {
-        // Preserve the original failure if best-effort remote cancellation fails.
-      }
-    }
     if (signal?.aborted) {
       throw new HousekeeperError("Model request was cancelled", { code: "ABORTED", body: error });
     }
     throw error;
+  } finally {
+    if (!terminal) await cancelAcceptedJob(base, remoteJobId, headers, fetchImpl);
   }
-}
-
-function finiteCount(value) {
-  const number = Number(value);
-  return Number.isFinite(number) && number >= 0 ? Math.trunc(number) : undefined;
 }
 
 export function chunksFromResponse(response) {
@@ -404,23 +600,8 @@ export function chunksFromResponse(response) {
     throw new HousekeeperError("Strata returned an empty assistant response", { code: "EMPTY_RESPONSE", body: response });
   }
 
-  const usage = response.usage;
-  if (usage && typeof usage === "object") {
-    const promptTokens = finiteCount(usage.prompt_tokens ?? usage.input_tokens) ?? 0;
-    const completionTokens = finiteCount(usage.completion_tokens ?? usage.output_tokens) ?? 0;
-    const promptDetails = usage.prompt_tokens_details ?? usage.input_tokens_details ?? {};
-    const cachedTokens = finiteCount(promptDetails.cached_tokens ?? usage.cache_read_input_tokens) ?? 0;
-    const usageChunk = {
-      inputTokens: Math.max(0, promptTokens - cachedTokens),
-      outputTokens: completionTokens
-    };
-    const totalTokens = finiteCount(usage.total_tokens);
-    if (totalTokens !== undefined) usageChunk.totalTokens = totalTokens;
-    if (cachedTokens > 0) usageChunk.cacheReadTokens = cachedTokens;
-    const reasoningTokens = finiteCount(usage.completion_tokens_details?.reasoning_tokens);
-    if (reasoningTokens !== undefined) usageChunk.reasoningTokens = reasoningTokens;
-    chunks.push({ type: "usage", usage: usageChunk });
-  }
+  const usageChunk = openAiUsage(response.usage);
+  if (usageChunk) chunks.push(usageChunk);
 
   const finishReason = String(choice.finish_reason ?? "stop").toLowerCase();
   const reason = toolCalls.length || finishReason === "tool_calls" || finishReason === "function_call"
