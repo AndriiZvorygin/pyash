@@ -303,6 +303,43 @@ mind name and source session identity. The bounded host map is checkpointed to
 `state/session-affinity.pya`, so a Housekeeper restart does not forget session
 placement while the serving process keeps its conversation cache.
 
+### Preferred residence
+
+Any session or mind can declare a preferred host. Housekeeper reads the
+`gpu housekeeper residence` map from `configure/secret.pya` (in the container,
+`GPU_HOUSEKEEPER_SECRET_PYA_PATH`, default `/run/pyash/configure/secret.pya`):
+
+```
+su name gpu housekeeper residence be map def
+  su name <sessionAffinityKey> ob text "<hostId>" ya
+prah
+```
+
+Keys are the `sessionAffinityKey` values clients send (for the DSH GPU
+Housekeeper plugin, the DSH session id); values are target host ids. When a
+session routes to its preferred residence and that host can serve the request
+immediately, Housekeeper selects it (selection policy `preferred-residence`)
+and forwards to the peer when the residence is a different host. When the
+preferred residence is busy, quarantined, or cannot serve the request
+immediately, the session falls back to ordinary capacity-aware routing to any
+available host. The map is re-read when the file changes, and the resolved
+settings appear under `routingMetrics.preferredResidences`.
+
+### Queue-wait latency guideline
+
+A Strata job that stays queued longer than the maximum queue-wait budget is
+rehomed to another host that can serve it sooner. Warming a cold Strata model
+takes about 30 seconds, so a job that has already waited more than a minute is
+faster on an idle peer than continuing to wait. A background sweep (every
+`GPU_HOUSEKEEPER_LATENCY_GUIDELINE_INTERVAL_SEC`, default 5 seconds) checks
+queued Strata jobs whose wait exceeds `GPU_HOUSEKEEPER_MAX_QUEUE_WAIT_SEC`
+(default 60 seconds), picks an immediately available peer — or a cold peer
+whose estimated load still fits the budget — and hands the job over gracefully
+through the normal forwarding machinery: the job keeps the same remote id and
+clients keep waiting on it while the peer executes it. If the handoff fails the
+job keeps waiting locally. Running jobs are never rehomed, and counters appear
+under `routingMetrics.latencyGuideline`.
+
 Managed clients wait on `GET /job/<id>/wait?timeoutMs=20000`; Housekeeper wakes
 them when a job changes instead of making repeated half-second status
 requests. They retry transient transport errors while waiting on the same job.

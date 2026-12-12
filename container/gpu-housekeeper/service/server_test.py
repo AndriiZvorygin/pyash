@@ -6470,5 +6470,193 @@ class HousekeeperLatencyAndAffinityTests(unittest.TestCase):
       thread.join(timeout=2)
 
 
+class HousekeeperResidenceAndLatencyGuidelineTests(unittest.TestCase):
+  """Preferred-residence routing and the queue-wait latency guideline."""
+
+  def setUp(self):
+    self.temp_dir = tempfile.TemporaryDirectory()
+    self.secret_path = os.path.join(self.temp_dir.name, "secret.pya")
+    self.orig_secret_path = os.environ.get("GPU_HOUSEKEEPER_SECRET_PYA_PATH")
+    os.environ["GPU_HOUSEKEEPER_SECRET_PYA_PATH"] = self.secret_path
+    self.orig_configured_peers = server.configured_peers
+    self.orig_local_route_state = server.local_route_state
+    self.orig_peer_route_candidate_quick = server.peer_route_candidate_quick
+    self.orig_local_capacity_wait_active = server.local_capacity_wait_active
+    self.orig_forward_job_to_peer = server.forward_job_to_peer
+    self.orig_persist_durable_job = server.persist_durable_job
+    self.orig_host_id = server.Handler.host_id
+    self.orig_max_wait = os.environ.get("GPU_HOUSEKEEPER_MAX_QUEUE_WAIT_SEC")
+    server._JOBS.clear()
+    server._JOB_REHOME_EVENTS.clear()
+    server._JOB_REHOME_TARGETS.clear()
+    for key in server._LATENCY_GUIDELINE_STATS:
+      server._LATENCY_GUIDELINE_STATS[key] = 0
+    server._residence_preferences_cache["key"] = None
+    server._residence_preferences_cache["value"] = {}
+    server.Handler.host_id = "mriczo"
+
+  def tearDown(self):
+    self.temp_dir.cleanup()
+    if self.orig_secret_path is None:
+      os.environ.pop("GPU_HOUSEKEEPER_SECRET_PYA_PATH", None)
+    else:
+      os.environ["GPU_HOUSEKEEPER_SECRET_PYA_PATH"] = self.orig_secret_path
+    server.configured_peers = self.orig_configured_peers
+    server.local_route_state = self.orig_local_route_state
+    server.peer_route_candidate_quick = self.orig_peer_route_candidate_quick
+    server.local_capacity_wait_active = self.orig_local_capacity_wait_active
+    server.forward_job_to_peer = self.orig_forward_job_to_peer
+    server.persist_durable_job = self.orig_persist_durable_job
+    server.Handler.host_id = self.orig_host_id
+    if self.orig_max_wait is None:
+      os.environ.pop("GPU_HOUSEKEEPER_MAX_QUEUE_WAIT_SEC", None)
+    else:
+      os.environ["GPU_HOUSEKEEPER_MAX_QUEUE_WAIT_SEC"] = self.orig_max_wait
+    server._JOBS.clear()
+    server._JOB_REHOME_EVENTS.clear()
+    server._JOB_REHOME_TARGETS.clear()
+    server._residence_preferences_cache["key"] = None
+    server._residence_preferences_cache["value"] = {}
+
+  def _write_residence(self, entries):
+    lines = ["su name gpu housekeeper residence be map def"]
+    for key, host in entries.items():
+      lines.append(f'  su name {key} ob text "{host}" ya')
+    lines.append("prah")
+    with open(self.secret_path, "w", encoding="utf-8") as handle:
+      handle.write("\n".join(lines) + "\n")
+
+  def test_read_residence_preferences_parses_secret_pya_map(self):
+    self._write_residence({"session-abc": "swac"})
+    self.assertEqual(server.read_residence_preferences(), {"session-abc": "swac"})
+
+  def test_read_residence_preferences_returns_empty_without_config(self):
+    self.assertEqual(server.read_residence_preferences(), {})
+
+  def test_preferred_residence_host_matches_session_key(self):
+    self._write_residence({"session-abc": "swac"})
+    self.assertEqual(server.preferred_residence_host({"sessionAffinityKey": "session-abc"}, {}), "swac")
+    self.assertEqual(server.preferred_residence_host({"sessionAffinityKey": "other"}, {}), "")
+
+  def test_select_route_prefers_local_residence_when_immediate(self):
+    self._write_residence({"session-abc": "mriczo"})
+    server.configured_peers = lambda: {"swac": "http://swac:18886"}
+    server.local_route_state = lambda _job, _registry, _host: {
+      "hostId": "mriczo", "available": True, "immediate": True
+    }
+    payload = {"sessionAffinityKey": "session-abc"}
+    job = {"runtimeName": "strata", "profileName": "llama", "jobSpec": {}}
+    route = server.select_route(payload, job, {"strata": {}}, "mriczo")
+    self.assertEqual(route["selectionPolicy"], "preferred-residence")
+    self.assertEqual(route["selected"]["hostId"], "mriczo")
+    self.assertFalse(route["forwarded"])
+
+  def test_select_route_forwards_to_preferred_peer_residence(self):
+    self._write_residence({"session-abc": "swac"})
+    server.configured_peers = lambda: {"swac": "http://swac:18886"}
+    server.local_route_state = lambda _job, _registry, _host: {
+      "hostId": "mriczo", "available": True, "immediate": True
+    }
+    server.peer_route_candidate_quick = lambda host_id, urls, job, *, wait_seconds=None: {
+      "hostId": host_id, "url": urls.split("|")[0], "available": True, "immediate": True,
+      "deviceId": "gpu-0", "resolvedModel": "llama", "queueDepth": 0, "score": 50
+    }
+    payload = {"sessionAffinityKey": "session-abc"}
+    job = {"runtimeName": "strata", "profileName": "llama", "jobSpec": {}}
+    route = server.select_route(payload, job, {"strata": {}}, "mriczo")
+    self.assertEqual(route["selectionPolicy"], "preferred-residence")
+    self.assertTrue(route["forwarded"])
+    self.assertEqual(route["selected"]["hostId"], "swac")
+
+  def test_select_route_falls_back_when_residence_unavailable(self):
+    self._write_residence({"session-abc": "swac"})
+    server.configured_peers = lambda: {"swac": "http://swac:18886"}
+    server.local_route_state = lambda _job, _registry, _host: {
+      "hostId": "mriczo", "available": True, "immediate": False
+    }
+    server.peer_route_candidate_quick = lambda host_id, urls, job, *, wait_seconds=None: {
+      "hostId": host_id, "url": urls.split("|")[0], "available": False, "immediate": False,
+      "reason": "peer busy"
+    }
+    server.local_capacity_wait_active = lambda _host: False
+    payload = {"sessionAffinityKey": "session-abc"}
+    job = {"runtimeName": "strata", "profileName": "llama", "jobSpec": {}}
+    route = server.select_route(payload, job, {"strata": {}}, "mriczo")
+    self.assertNotEqual(route["selectionPolicy"], "preferred-residence")
+    self.assertEqual(route["selected"]["hostId"], "mriczo")
+
+  def test_latency_guideline_eligibility_requires_strata_queued_over_budget(self):
+    now = time.time()
+    server._JOBS.update({
+      "old-queued": {"remoteJobId": "old-queued", "status": "queued", "runtimeName": "strata", "submittedEpoch": now - 120, "forwarded": False},
+      "young-queued": {"remoteJobId": "young-queued", "status": "queued", "runtimeName": "strata", "submittedEpoch": now - 10, "forwarded": False},
+      "running-strata": {"remoteJobId": "running-strata", "status": "running", "runtimeName": "strata", "submittedEpoch": now - 120, "forwarded": False},
+      "forwarded-job": {"remoteJobId": "forwarded-job", "status": "queued", "runtimeName": "strata", "submittedEpoch": now - 120, "forwarded": True},
+      "old-ollama": {"remoteJobId": "old-ollama", "status": "queued", "runtimeName": "ollama", "submittedEpoch": now - 120, "forwarded": False},
+    })
+    eligible_ids = {job["remoteJobId"] for job in server.latency_guideline_eligible_jobs(now)}
+    self.assertEqual(eligible_ids, {"old-queued"})
+
+  def test_latency_guideline_peer_target_prefers_immediate_peer(self):
+    server.configured_peers = lambda: {"swac": "http://swac:18886", "macstudio": "http://macstudio:18886"}
+
+    def quick(host_id, urls, job, *, wait_seconds=None):
+      immediate = host_id == "swac"
+      return {
+        "hostId": host_id, "url": urls.split("|")[0], "available": True, "immediate": immediate,
+        "queueDepth": 0 if immediate else 3, "score": 50, "estimatedLoadSeconds": 0
+      }
+
+    server.peer_route_candidate_quick = quick
+    job = {"remoteJobId": "j", "runtimeName": "strata", "profileName": "llama", "jobSpec": {}}
+    target = server.latency_guideline_peer_target(job)
+    self.assertEqual(target["hostId"], "swac")
+
+  def test_try_rehome_job_forwards_queued_job(self):
+    server._JOBS["rehome-me"] = {
+      "remoteJobId": "rehome-me", "status": "queued", "runtimeName": "strata",
+      "profileName": "llama", "jobSpec": {}, "handleId": "h1", "submittedEpoch": time.time() - 120
+    }
+    event = threading.Event()
+    server._JOB_REHOME_EVENTS["rehome-me"] = event
+    server._JOB_REHOME_TARGETS["rehome-me"] = {
+      "hostId": "swac", "url": "http://swac:18886", "deviceId": "gpu-0", "resolvedModel": "llama"
+    }
+    event.set()
+    server.persist_durable_job = lambda _job: None
+    captured = {}
+
+    def fake_forward(payload, job, route):
+      captured["route"] = route
+      job["status"] = "running"
+      job["forwarded"] = True
+      job["peerJobId"] = "peer-1"
+      server._JOBS[job["remoteJobId"]] = job
+      return {"accepted": True, "remoteJobId": "peer-1"}
+
+    server.forward_job_to_peer = fake_forward
+    ok = server.try_rehome_job("rehome-me", server._JOBS["rehome-me"])
+    self.assertTrue(ok)
+    self.assertTrue(server._JOBS["rehome-me"]["forwarded"])
+    self.assertEqual(captured["route"]["selectionPolicy"], "latency-guideline-rehome")
+    self.assertEqual(server._LATENCY_GUIDELINE_STATS["rehomed"], 1)
+
+  def test_try_rehome_job_failure_keeps_job_queued_and_clears_event(self):
+    server._JOBS["rehome-fail"] = {
+      "remoteJobId": "rehome-fail", "status": "queued", "runtimeName": "strata",
+      "profileName": "llama", "jobSpec": {}, "handleId": "h2", "submittedEpoch": time.time() - 120
+    }
+    event = threading.Event()
+    server._JOB_REHOME_EVENTS["rehome-fail"] = event
+    server._JOB_REHOME_TARGETS["rehome-fail"] = {"hostId": "swac", "url": "http://swac:18886"}
+    event.set()
+    server.forward_job_to_peer = lambda payload, job, route: {"accepted": False, "error": "peer rejected"}
+    ok = server.try_rehome_job("rehome-fail", server._JOBS["rehome-fail"])
+    self.assertFalse(ok)
+    self.assertFalse(event.is_set())
+    self.assertEqual(server._JOBS["rehome-fail"]["status"], "queued")
+    self.assertEqual(server._LATENCY_GUIDELINE_STATS["failed"], 1)
+
+
 if __name__ == "__main__":
   unittest.main()

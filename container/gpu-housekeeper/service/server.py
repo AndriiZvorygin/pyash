@@ -34,6 +34,9 @@ import pyac_wire
 
 _JOBS: Dict[str, Dict[str, Any]] = {}
 _JOB_CANCEL_EVENTS: Dict[str, threading.Event] = {}
+_JOB_REHOME_EVENTS: Dict[str, threading.Event] = {}
+_JOB_REHOME_TARGETS: Dict[str, Dict[str, Any]] = {}
+_LATENCY_GUIDELINE_STATS: Dict[str, int] = {"requested": 0, "rehomed": 0, "failed": 0}
 _JOB_STATUS_EVENTS: Dict[str, threading.Event] = {}
 _PROFILES: Dict[str, Dict[str, Any]] = {}
 _LOCK = threading.Lock()
@@ -130,6 +133,10 @@ class RuntimePausedError(RuntimeError):
   pass
 
 
+class RehomeRequestedError(RuntimeError):
+  pass
+
+
 def parse_job_priority(value: Any) -> int:
   if isinstance(value, bool):
     raise ValueError("priority must be an integer")
@@ -170,6 +177,7 @@ class DeviceExecutionGate:
     can_share=None,
     cancel_event=None,
     pause_event=None,
+    rehome_event=None,
     waiter_id: str = "",
     priority: int = 0,
     submitted_at: str = ""
@@ -224,6 +232,9 @@ class DeviceExecutionGate:
         if pause_event is not None and pause_event.is_set():
           remove_waiter()
           raise RuntimePausedError("runtime dispatch paused for maintenance")
+        if rehome_event is not None and rehome_event.is_set():
+          remove_waiter()
+          raise RehomeRequestedError("job rehomed to another host while waiting for GPU capacity")
         if is_first_waiter() and can_acquire():
           remove_waiter()
           if shared:
@@ -292,6 +303,11 @@ DEFAULT_IDLE_GRACE_SECONDS = 300
 DEFAULT_IDLE_REAPER_INTERVAL_SECONDS = 30
 DEFAULT_CAPACITY_WAIT_SECONDS = 1800
 DEFAULT_CAPACITY_POLL_SECONDS = 2
+# Latency guideline: a queued Strata job that has waited longer than this is a
+# candidate to be rehomed to another immediately available host, because a cold
+# Strata model only takes ~30s to warm up elsewhere.
+DEFAULT_MAX_QUEUE_WAIT_SECONDS = 60.0
+DEFAULT_LATENCY_GUIDELINE_INTERVAL_SECONDS = 5.0
 DEFAULT_PEER_TIMEOUT_MS = 5000
 DEFAULT_PEER_SUBMIT_RETRY_SECONDS = 300
 DEFAULT_PEER_FAILURE_LIMIT = 3
@@ -2303,6 +2319,12 @@ def routing_metrics() -> Dict[str, Any]:
     peer_stats = dict(_PEER_ROUTE_STATS)
     peer_stats["cachedCandidates"] = len(_PEER_ROUTE_CACHE)
     peer_stats["inflightProbes"] = len(_PEER_ROUTE_INFLIGHT)
+  with _LOCK:
+    latency_guideline_stats = dict(_LATENCY_GUIDELINE_STATS)
+    pending_rehomes = sum(
+      1 for job_id, event in _JOB_REHOME_EVENTS.items()
+      if event.is_set() and normalize_text((_JOBS.get(job_id) or {}).get("status")).lower() == "queued"
+    )
   return {
     "peerRouteCache": peer_stats,
     "sessionAffinity": {
@@ -2310,7 +2332,14 @@ def routing_metrics() -> Dict[str, Any]:
       "ttlSeconds": _SESSION_AFFINITY_TTL_SEC,
       "maxEntries": _SESSION_AFFINITY_MAX_ENTRIES
     },
-    "latency": housekeeper_latency_metrics()
+    "latency": housekeeper_latency_metrics(),
+    "latencyGuideline": {
+      "maxQueueWaitSeconds": max_queue_wait_seconds(),
+      "intervalSeconds": latency_guideline_interval_seconds(),
+      "pendingRehomes": pending_rehomes,
+      **latency_guideline_stats
+    },
+    "preferredResidences": read_residence_preferences()
   }
 
 
@@ -3138,6 +3167,301 @@ def local_capacity_wait_active(host_id: str) -> bool:
   return False
 
 
+RESIDENCE_CONFIG_MAP = "gpu housekeeper residence"
+RESIDENCE_CONFIG_MAP_HEADER = f"su name {RESIDENCE_CONFIG_MAP} be map def"
+
+_residence_cache_lock = threading.Lock()
+_residence_preferences_cache: Dict[str, Any] = {"key": None, "value": {}}
+
+
+def secret_pya_path() -> Path:
+  return Path(normalize_text(os.environ.get("GPU_HOUSEKEEPER_SECRET_PYA_PATH", "/run/pyash/configure/secret.pya")))
+
+
+def read_residence_preferences() -> Dict[str, str]:
+  """Read per-session preferred residences from the Pyash secret config.
+
+  Expected shape inside configure/secret.pya:
+
+    su name gpu housekeeper residence be map def
+      su name <sessionAffinityKey> ob text "<hostId>" ya
+    prah
+
+  Keys are the sessionAffinityKey values the Housekeeper DSH plugin sends (DSH
+  session ids); values are target host ids. The file is re-read when it changes.
+  """
+  path = secret_pya_path()
+  try:
+    stat = path.stat()
+  except OSError:
+    return {}
+  cache_key = (stat.st_mtime_ns, stat.st_size)
+  with _residence_cache_lock:
+    if _residence_preferences_cache.get("key") == cache_key:
+      return dict(_residence_preferences_cache.get("value") or {})
+  preferences: Dict[str, str] = {}
+  try:
+    lines = path.read_text(encoding="utf-8").splitlines()
+  except OSError:
+    return {}
+  inside_map = False
+  for line in lines:
+    normalized = line.strip()
+    if not inside_map:
+      if normalized == RESIDENCE_CONFIG_MAP_HEADER:
+        inside_map = True
+      continue
+    if normalized == "prah":
+      break
+    match = re.fullmatch(r"su name (.+?) ob text (.+) ya", normalized)
+    if not match:
+      continue
+    key, raw = match.groups()
+    try:
+      value = json.loads(raw)
+    except json.JSONDecodeError:
+      continue
+    if isinstance(value, str) and value.strip():
+      preferences[key.strip().lower()] = value.strip().lower()
+  with _residence_cache_lock:
+    _residence_preferences_cache["key"] = cache_key
+    _residence_preferences_cache["value"] = dict(preferences)
+  return preferences
+
+
+def preferred_residence_host(payload: Dict[str, Any], job: Dict[str, Any]) -> str:
+  preferences = read_residence_preferences()
+  if not preferences:
+    return ""
+  keys: List[str] = []
+  for source in (payload, job):
+    if isinstance(source, dict):
+      key = normalize_text(source.get("sessionAffinityKey"))
+      if key:
+        keys.append(key.strip().lower())
+  affinity_id = normalize_text(payload.get("sessionAffinityId") or job.get("sessionAffinityId"))
+  if affinity_id:
+    keys.append(affinity_id.lower())
+  for key in keys:
+    host = preferences.get(key)
+    if host:
+      return host
+  return ""
+
+
+def max_queue_wait_seconds() -> float:
+  raw = os.environ.get("GPU_HOUSEKEEPER_MAX_QUEUE_WAIT_SEC", str(DEFAULT_MAX_QUEUE_WAIT_SECONDS))
+  try:
+    return max(0.0, float(raw))
+  except (TypeError, ValueError):
+    return DEFAULT_MAX_QUEUE_WAIT_SECONDS
+
+
+def latency_guideline_interval_seconds() -> float:
+  raw = os.environ.get("GPU_HOUSEKEEPER_LATENCY_GUIDELINE_INTERVAL_SEC", str(DEFAULT_LATENCY_GUIDELINE_INTERVAL_SECONDS))
+  try:
+    return max(1.0, float(raw))
+  except (TypeError, ValueError):
+    return DEFAULT_LATENCY_GUIDELINE_INTERVAL_SECONDS
+
+
+def parse_iso_epoch(value: Any) -> float:
+  text = normalize_text(value)
+  if not text:
+    return 0.0
+  try:
+    if text.endswith("Z"):
+      text = f"{text[:-1]}+00:00"
+    parsed = datetime.fromisoformat(text)
+  except ValueError:
+    return 0.0
+  if parsed.tzinfo is None:
+    parsed = parsed.replace(tzinfo=timezone.utc)
+  return parsed.timestamp()
+
+
+def job_queue_wait_seconds(job: Dict[str, Any], now: Optional[float] = None) -> float:
+  submitted_epoch = float(job.get("submittedEpoch") or 0)
+  if submitted_epoch <= 0:
+    submitted_epoch = parse_iso_epoch(job.get("submittedAt"))
+  if submitted_epoch <= 0:
+    return 0.0
+  return max(0.0, (time.time() if now is None else now) - submitted_epoch)
+
+
+def latency_guideline_eligible_jobs(now: Optional[float] = None) -> List[Dict[str, Any]]:
+  """Queued local Strata jobs that exceeded the maximum queue-wait guideline."""
+  max_wait = max_queue_wait_seconds()
+  if max_wait <= 0:
+    return []
+  current = time.time() if now is None else now
+  eligible: List[Dict[str, Any]] = []
+  with _LOCK:
+    for job in _JOBS.values():
+      remote_job_id = normalize_text(job.get("remoteJobId"))
+      if not remote_job_id:
+        continue
+      if normalize_text(job.get("status")).lower() != "queued":
+        continue
+      if bool(job.get("forwarded", False)):
+        continue
+      if normalize_text(job.get("runtimeName")).lower() != "strata":
+        continue
+      if remote_job_id in _JOB_REHOME_EVENTS:
+        continue
+      if job_queue_wait_seconds(job, current) <= max_wait:
+        continue
+      eligible.append(dict(job))
+  return eligible
+
+
+def latency_guideline_peer_target(job: Dict[str, Any]) -> Dict[str, Any]:
+  """Pick the peer that can execute the job soonest. A cold-but-idle peer is
+  acceptable when its estimated model load still fits the queue-wait budget,
+  because a Strata warmup only takes about 30 seconds."""
+  max_wait = max_queue_wait_seconds()
+  best: Dict[str, Any] = {}
+  best_rank: Optional[tuple] = None
+  for peer_host_id, peer_urls in configured_peers().items():
+    try:
+      candidate = peer_route_candidate_quick(peer_host_id, peer_urls, job)
+    except Exception:
+      continue
+    if candidate is None or not candidate.get("available"):
+      continue
+    immediate = bool(candidate.get("immediate"))
+    estimated_load = float(candidate.get("estimatedLoadSeconds") or 0)
+    if not immediate and estimated_load > max_wait:
+      continue
+    rank = (
+      0 if immediate else 1,
+      int(candidate.get("queueDepth") or 0),
+      -int(candidate.get("score") or 0),
+      normalize_text(candidate.get("hostId"))
+    )
+    if best_rank is None or rank < best_rank:
+      best_rank = rank
+      best = candidate if candidate.get("url") else {**candidate, "url": peer_urls.split("|")[0]}
+  return best
+
+
+def request_latency_guideline_rehome(job: Dict[str, Any]) -> bool:
+  remote_job_id = normalize_text(job.get("remoteJobId"))
+  if not remote_job_id:
+    return False
+  target = latency_guideline_peer_target(job)
+  if not target or not normalize_text(target.get("url")):
+    return False
+  with _LOCK:
+    current = _JOBS.get(remote_job_id)
+    if not current:
+      return False
+    if normalize_text(current.get("status")).lower() != "queued" or bool(current.get("forwarded", False)):
+      return False
+    if remote_job_id in _JOB_REHOME_EVENTS:
+      return False
+    event = _JOB_REHOME_EVENTS.setdefault(remote_job_id, threading.Event())
+    _JOB_REHOME_TARGETS[remote_job_id] = target
+    _LATENCY_GUIDELINE_STATS["requested"] += 1
+  event.set()
+  return True
+
+
+def try_rehome_job(remote_job_id: str, initial: Dict[str, Any]) -> bool:
+  """Hand a queued job over to the peer picked for it by the latency guideline.
+
+  The job record stays alive under the same remote id so in-flight clients keep
+  waiting on it; execution continues on the peer via the normal forwarded-job
+  machinery. Returns True when the job was forwarded successfully."""
+  with _LOCK:
+    event = _JOB_REHOME_EVENTS.get(remote_job_id)
+    if event is None or not event.is_set():
+      return False
+    target = dict(_JOB_REHOME_TARGETS.get(remote_job_id) or {})
+    current = _JOBS.get(remote_job_id)
+    if current is None:
+      return False
+    if bool(current.get("forwarded", False)):
+      return True
+    if normalize_text(current.get("status")).lower() != "queued":
+      return False
+  peer_url = normalize_text(target.get("url"))
+  if not peer_url:
+    return False
+  job = dict(current)
+  route = {
+    "selected": target,
+    "candidates": [target],
+    "selectionPolicy": "latency-guideline-rehome"
+  }
+  payload = {
+    "routing": {
+      "originHostId": normalize_text(Handler.host_id),
+      "forwardDepth": 0,
+      "visitedHosts": []
+    }
+  }
+  try:
+    result = forward_job_to_peer(payload, job, route)
+  except Exception as err:
+    result = {"accepted": False, "error": normalize_text(err) or "rehome forward failed"}
+  if result.get("accepted"):
+    with _LOCK:
+      _LATENCY_GUIDELINE_STATS["rehomed"] += 1
+      tracked = _JOBS.get(remote_job_id)
+      if tracked is not None:
+        tracked["message"] = (
+          f"rehomed to {normalize_text(target.get('hostId'))} after exceeding the "
+          f"{max_queue_wait_seconds():.0f}s queue-wait guideline"
+        )
+        try:
+          persist_durable_job(tracked)
+        except Exception as persist_error:
+          print(f"[gpu-housekeeper] could not persist rehomed job {remote_job_id}: {normalize_text(persist_error)}", flush=True)
+    print(
+      f"[gpu-housekeeper] rehomed queued job {remote_job_id} to {normalize_text(target.get('hostId'))} (latency guideline)",
+      flush=True
+    )
+    return True
+  with _LOCK:
+    _LATENCY_GUIDELINE_STATS["failed"] += 1
+    event.clear()
+  print(
+    f"[gpu-housekeeper] latency-guideline rehome failed for {remote_job_id}: {normalize_text(result.get('error'))}",
+    flush=True
+  )
+  return False
+
+
+def prune_latency_guideline_state() -> None:
+  """Drop rehome state for jobs that are gone, finished, or already forwarded."""
+  with _LOCK:
+    terminal = {"success", "fail", "cancelled"}
+    for job_id in list(_JOB_REHOME_EVENTS.keys()):
+      job = _JOBS.get(job_id)
+      if job is None or bool(job.get("forwarded", False)) or normalize_text(job.get("status")).lower() in terminal:
+        _JOB_REHOME_EVENTS.pop(job_id, None)
+        _JOB_REHOME_TARGETS.pop(job_id, None)
+
+
+def latency_guideline_sweep_once() -> List[str]:
+  prune_latency_guideline_state()
+  requested: List[str] = []
+  for job in latency_guideline_eligible_jobs():
+    if request_latency_guideline_rehome(job):
+      requested.append(normalize_text(job.get("remoteJobId")))
+  return requested
+
+
+def latency_guideline_loop() -> None:
+  while True:
+    time.sleep(latency_guideline_interval_seconds())
+    try:
+      latency_guideline_sweep_once()
+    except Exception as err:
+      print(f"[gpu-housekeeper] latency guideline sweep failed: {normalize_text(err)}", flush=True)
+
+
 def select_route(payload: Dict[str, Any], job: Dict[str, Any], runtime_registry: Dict[str, Dict[str, Any]], host_id: str) -> Dict[str, Any]:
   depth = route_forward_depth(payload)
   visited = set(route_visited_hosts(payload))
@@ -3204,6 +3528,35 @@ def select_route(payload: Dict[str, Any], job: Dict[str, Any], runtime_registry:
       "reason": f"target host {target_host_id} is unavailable: {target.get('reason') or 'no executable peer route'}",
       "selectionPolicy": "explicit-target"
     }
+
+  residence_host = preferred_residence_host(payload, job)
+  if residence_host:
+    if residence_host == normalize_text(host_id).lower():
+      if local.get("available") and local.get("immediate"):
+        return {
+          "selected": local,
+          "candidates": [local],
+          "forwarded": False,
+          "selectionPolicy": "preferred-residence",
+          "reason": "session declared this host as its preferred residence"
+        }
+    elif depth < MAX_ROUTE_FORWARD_DEPTH and residence_host not in visited:
+      peer_urls = configured_peers().get(residence_host)
+      if peer_urls:
+        try:
+          candidate = peer_route_candidate_quick(residence_host, peer_urls, job)
+        except Exception:
+          candidate = None
+        if candidate is not None and candidate.get("available") and candidate.get("immediate"):
+          return {
+            "selected": {**candidate, "url": candidate.get("url") or peer_urls.split("|")[0]},
+            "candidates": [local, candidate],
+            "forwarded": True,
+            "selectionPolicy": "preferred-residence",
+            "reason": "session declared this peer as its preferred residence"
+          }
+    # Residence unavailable or probe pending: fall through to capacity-based
+    # selection, which routes to any immediately available host.
 
   if (
     affinity_host == normalize_text(host_id).lower()
@@ -9185,6 +9538,7 @@ def execute_registered_job(remote_job_id: str, runtime_registry: Dict[str, Dict[
     if not initial or normalize_text(initial.get("status")).lower() not in {"queued", "running"}:
       return
     cancel_event = _JOB_CANCEL_EVENTS.setdefault(remote_job_id, threading.Event())
+    rehome_event = _JOB_REHOME_EVENTS.setdefault(remote_job_id, threading.Event())
     device_id = execution_device_id(initial)
     runtime_name = normalize_text(initial.get("runtimeName")).lower()
     pause_event = _RUNTIME_PAUSE_EVENTS.setdefault(runtime_name, threading.Event())
@@ -9196,17 +9550,27 @@ def execute_registered_job(remote_job_id: str, runtime_registry: Dict[str, Dict[
   gate = execution_gate_for(device_id)
   try:
     wait_for_dispatch_resume(cancel_event)
-    gate.acquire(
-      shared,
-      vram_required_mb,
-      can_share=lambda reserved: shared_vram_can_admit(device_id, vram_required_mb, reserved)
-      if shared else None,
-      cancel_event=cancel_event,
-      pause_event=pause_event,
-      waiter_id=remote_job_id,
-      priority=job_priority(initial),
-      submitted_at=normalize_text(initial.get("submittedAt"))
-    )
+    while True:
+      try:
+        gate.acquire(
+          shared,
+          vram_required_mb,
+          can_share=lambda reserved: shared_vram_can_admit(device_id, vram_required_mb, reserved)
+          if shared else None,
+          cancel_event=cancel_event,
+          pause_event=pause_event,
+          rehome_event=rehome_event,
+          waiter_id=remote_job_id,
+          priority=job_priority(initial),
+          submitted_at=normalize_text(initial.get("submittedAt"))
+        )
+        break
+      except RehomeRequestedError:
+        # The latency guideline picked a peer for this job. Hand it over; if the
+        # handoff is not possible, clear the request and keep waiting locally.
+        if try_rehome_job(remote_job_id, initial):
+          return
+        rehome_event.clear()
     gate_held = True
   except RuntimePausedError:
     hold_job_for_runtime_maintenance(remote_job_id)
@@ -9475,6 +9839,8 @@ def execute_registered_job(remote_job_id: str, runtime_registry: Dict[str, Dict[
       if isinstance(err, RuntimePausedError):
         outcome = "paused"
         hold_job_for_runtime_maintenance(remote_job_id)
+      elif isinstance(err, RehomeRequestedError) and try_rehome_job(remote_job_id, initial):
+        outcome = "rehomed"
       else:
         with _LOCK:
           current = _JOBS.get(remote_job_id)
@@ -10101,6 +10467,11 @@ def main() -> None:
           target=strata_cache_metrics_loop,
           args=(Handler.runtime_registry,),
           name="gpu-strata-cache-metrics",
+          daemon=True
+        ).start()
+        threading.Thread(
+          target=latency_guideline_loop,
+          name="gpu-latency-guideline",
           daemon=True
         ).start()
         for remote_job_id in restored_job_ids:
