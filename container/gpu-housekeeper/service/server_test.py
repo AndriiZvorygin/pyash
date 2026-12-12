@@ -140,6 +140,26 @@ class HousekeeperServerConfigTests(unittest.TestCase):
     })
     self.assertEqual(request["modelSizeEstimateMb"], 4168)
 
+  def test_ollama_stream_preserves_text_tools_thinking_and_final_metrics(self):
+    events = [
+      {"message": {"role": "assistant", "thinking": "plan"}, "done": False},
+      {"message": {"content": "a", "tool_calls": [{"function": {"name": "lookup"}}]}, "done": False},
+      {"message": {"content": " b"}, "done": True, "eval_count": 3, "eval_duration": 100000000}
+    ]
+    seen = []
+    def lines():
+      for i, event in enumerate(events):
+        self.assertEqual(seen, events[:i])
+        yield json.dumps(event).encode()
+    result = server.read_ollama_stream(lines(), seen.append)
+    self.assertEqual(seen, events)
+    self.assertEqual(result["message"], {**events[1]["message"], "content": "a b", "role": "assistant", "thinking": "plan"})
+    self.assertEqual(server.ollama_generation_metrics(result)["tokens_per_second"], 30)
+    with self.assertRaisesRegex(RuntimeError, "incomplete"):
+      server.read_ollama_stream([b'{"response":"partial","done":false}'], seen.append)
+    generated = server.read_ollama_stream([b'{"response":"hello"}', b'{"response":"!","done":true}'], seen.append)
+    self.assertEqual(generated["response"], "hello!")
+
   def test_default_ollama_context_is_32k_and_reaches_requests_without_override(self):
     with patch.dict(os.environ, {
       "GPU_HOUSEKEEPER_RUNTIME_REGISTRY": "",
@@ -4958,12 +4978,60 @@ class HousekeeperFederationTests(unittest.TestCase):
     self.assertTrue(all("su name gpu runtime call observation be json map def" in item for item in artifacts))
     self.assertEqual(server.model_call_estimate("ollama", "qwen3.5:9b", "ollama-generate"), None)
 
+  def test_impossible_decode_rates_do_not_affect_routing(self):
+    self.assertEqual(server.ollama_generation_metrics({"eval_count": 1000, "eval_duration": 764739}), {})
+    with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"GPU_HOUSEKEEPER_PYA_DIR": folder}):
+      record = server.record_runtime_call(
+        host_id="local", runtime_name="ollama", model_name="test", job_kind="ollama-chat",
+        execution_seconds=6, outcome="success", output_tokens=1000, generation_seconds=0.000764739
+      )
+    self.assertNotIn("generation tokens per second", record)
+    estimate, = server.model_call_estimates([
+      {**record, "generation tokens per second": 1307636},
+      {**record, "generation tokens per second": 50}
+    ])
+    self.assertEqual(estimate["sampleCount"], 2)
+    self.assertEqual(estimate["throughputSampleCount"], 1)
+    self.assertEqual(estimate["averageTokensPerSecond"], 50)
+
   def test_ollama_generation_metrics_use_output_eval_count_and_duration(self):
     self.assertEqual(
       server.ollama_generation_metrics({"eval_count": 50, "eval_duration": 2_500_000_000}),
       {"output_tokens": 50, "generation_seconds": 2.5, "tokens_per_second": 20.0}
     )
     self.assertEqual(server.ollama_generation_metrics({"eval_count": 50}), {})
+
+  def test_registered_job_publishes_before_completion_and_releases_replay(self):
+    key = "live-strata"
+    server._JOBS[key] = {
+      "remoteJobId": key, "runtimeName": "strata", "profileName": "qwen4",
+      "executionHostId": "local", "deviceId": "gpu0", "status": "queued",
+      "jobSpec": {"kind": "strata-chat", "payload": {"model": "qwen4", "stream": True}}
+    }
+    finish = threading.Event()
+    chunk = {"choices": [{"delta": {"content": "first"}}]}
+    result = {"choices": [{"message": {"content": "first second"}}]}
+
+    def execute(_job, _registry, **callbacks):
+      callbacks["on_capacity_ready"]()
+      server._JOB_CONTEXT.on_chunk(chunk)
+      if not finish.wait(5):
+        raise RuntimeError("client did not see live output")
+      return result
+
+    with patch.object(server, "execute_job", side_effect=execute):
+      worker = threading.Thread(target=server.execute_registered_job, args=(key, {"strata": {}}))
+      worker.start()
+      try:
+        status = server.wait_job_status(key, 2000, after=0)
+        self.assertEqual(status["status"], "running")
+        self.assertEqual(status["chunks"], [chunk])
+        self.assertNotIn("chunks", server.wait_job_status(key, 0, after=1))
+      finally:
+        finish.set()
+        worker.join(5)
+    self.assertNotIn(key, server._JOB_CHUNKS)
+    self.assertEqual(server.wait_job_status(key, 0, after=1)["result"], result)
 
   def test_completed_job_records_execution_duration_for_routing(self):
     original_execute_job = server.execute_job
@@ -6407,6 +6475,43 @@ class HousekeeperLatencyAndAffinityTests(unittest.TestCase):
     self.assertEqual(result["conversationCache"], conversation_cache)
     request_metrics.assert_called_once_with("/metrics", timeout_sec=3)
     self.assertEqual(server.strata_cache_metrics_snapshot(), result)
+
+  def test_stream_cursor_returns_only_new_deltas_while_running(self):
+    key = "job-stream"
+    server._JOBS[key] = {"remoteJobId": key, "status": "running"}
+    listener = server.create_housekeeper_server("127.0.0.1", 0)
+    thread = threading.Thread(target=listener.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{listener.server_address[1]}/job/{key}/wait?timeoutMs=0&after="
+    try:
+      for i, text in enumerate(["first", " second"]):
+        chunk = {"choices": [{"delta": {"content": text}}]}
+        server.publish_job_chunk(key, chunk)
+        with urlopen(url + str(i), timeout=2) as response:
+          status = json.load(response)
+        self.assertEqual(status["status"], "running")
+        self.assertEqual(status["chunks"], [chunk])
+      self.assertNotIn("chunks", server.job_status(key))
+      with self.assertRaises(HTTPError) as error:
+        urlopen(url + "-1", timeout=2)
+      self.assertEqual(error.exception.code, 400)
+    finally:
+      listener.shutdown()
+      listener.server_close()
+      thread.join(timeout=2)
+      server._JOB_CHUNKS.pop(key, None)
+
+  def test_forwarded_cursor_relays_live_chunks_without_durable_writes(self):
+    key = "forward-stream"
+    server._JOBS[key] = {"remoteJobId": key, "status": "running", "forwarded": True,
+                         "peerUrl": "http://peer", "peerJobId": "remote"}
+    remote = {"status": "running", "chunks": [{"choices": []}]}
+    with patch.object(server, "peer_request_json", return_value=remote) as peer, \
+         patch.object(server, "persist_durable_job") as persist:
+      result = server.wait_job_status(key, 20000, after=3)
+    self.assertIn("&after=3", peer.call_args.args[1])
+    self.assertEqual(result["chunks"], remote["chunks"])
+    persist.assert_not_called()
 
   def test_job_wait_endpoint_returns_when_status_event_signals_completion(self):
     remote_job_id = "job-long-poll"

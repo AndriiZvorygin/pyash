@@ -15,6 +15,10 @@ For Pyash job authoring, use the [GPU Housekeeper workbook](../../documentation/
 - Verify mind path behavior with a minimal probe before full refinery runs.
 - Ensure automatic discharges happen only for explicitly registered runtimes with a safe provider hook and verified idle state.
 
+## Verify streaming
+
+Submit a bounded managed chat request with `payload.stream: true`. Start `/job/<id>/wait?timeoutMs=20000&after=0` immediately and advance `after` by each returned `chunks` array length. Verify that a running response contains output before terminal success, including on a forwarded route. Compare the assembled answer with the terminal result. A session's first-delta-to-completion speed measures delivery, not Ollama's `eval_count` divided by `eval_duration` in seconds. A single terminal batch cannot establish decode speed.
+
 ## Canonical policy
 
 - Criterion and Pyash callers may declare a VRAM demand when a job needs

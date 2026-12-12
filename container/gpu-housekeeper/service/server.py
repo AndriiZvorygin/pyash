@@ -836,6 +836,15 @@ def record_model_loading(
   return record
 
 
+# Routing accepts single-sequence decode samples, not aggregate or prefill rates.
+MAX_DECODE_TOKENS_PER_SECOND = 10_000
+
+
+def valid_decode_sample(tokens: int, seconds: float) -> bool:
+  return (tokens > 0 and math.isfinite(seconds) and seconds > 0
+          and tokens <= seconds * MAX_DECODE_TOKENS_PER_SECOND)
+
+
 def model_call_estimates(observations: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
   grouped: Dict[tuple, List[Dict[str, Any]]] = {}
   records = observations if isinstance(observations, list) else runtime_call_observations()
@@ -855,8 +864,7 @@ def model_call_estimates(observations: Optional[List[Dict[str, Any]]] = None) ->
       for record in recent
       if record.get("outcome") == "success"
       and isinstance(record.get("generation tokens per second"), (int, float))
-      and math.isfinite(float(record["generation tokens per second"]))
-      and float(record["generation tokens per second"]) > 0
+      and 0 < record["generation tokens per second"] <= MAX_DECODE_TOKENS_PER_SECOND
     ]
     failures = sum(1 for record in recent if record.get("outcome") == "fail")
     prompt_records = [
@@ -1050,11 +1058,11 @@ def ollama_generation_metrics(result: Any) -> Dict[str, Any]:
   try:
     output_tokens = int(result.get("eval_count"))
     eval_duration_ns = float(result.get("eval_duration"))
-  except (TypeError, ValueError):
-    return {}
-  if output_tokens <= 0 or not math.isfinite(eval_duration_ns) or eval_duration_ns <= 0:
+  except (TypeError, ValueError, OverflowError):
     return {}
   generation_seconds = eval_duration_ns / 1_000_000_000
+  if not valid_decode_sample(output_tokens, generation_seconds):
+    return {}
   metrics = {
     "output_tokens": output_tokens,
     "generation_seconds": generation_seconds,
@@ -1129,9 +1137,9 @@ def record_runtime_call(
   try:
     token_count = int(output_tokens)
     generation_time = float(generation_seconds)
-  except (TypeError, ValueError):
+  except (TypeError, ValueError, OverflowError):
     token_count, generation_time = 0, 0
-  if token_count > 0 and math.isfinite(generation_time) and generation_time > 0:
+  if valid_decode_sample(token_count, generation_time):
     record["generation output tokens"] = token_count
     record["generation seconds"] = generation_time
     record["generation tokens per second"] = token_count / generation_time
@@ -4509,7 +4517,24 @@ def submit_job(
   }
 
 
-def refresh_forwarded_job(remote_job_id: str, wait_timeout_ms: int = 0) -> None:
+# In-memory replay only. Clients outside the window reconcile against the durable final result.
+_JOB_CHUNKS: Dict[str, OrderedDict] = {}
+
+
+def publish_job_chunk(remote_job_id: str, chunk: Dict[str, Any]) -> None:
+  with _LOCK:
+    if _JOBS.get(remote_job_id, {}).get("status") != "running":
+      return
+    chunks = _JOB_CHUNKS.setdefault(remote_job_id, OrderedDict())
+    chunks[next(reversed(chunks), -1) + 1] = chunk
+    if len(chunks) > 4096:
+      chunks.popitem(last=False)
+    event = _JOB_STATUS_EVENTS.get(remote_job_id)
+    if event is not None:
+      event.set()
+
+
+def refresh_forwarded_job(remote_job_id: str, wait_timeout_ms: int = 0, after: Optional[int] = None) -> Optional[list]:
   with _LOCK:
     job = _JOBS.get(remote_job_id)
     if not job or not job.get("forwarded") or job.get("status") in {"success", "fail", "cancelled"}:
@@ -4519,11 +4544,12 @@ def refresh_forwarded_job(remote_job_id: str, wait_timeout_ms: int = 0) -> None:
   if not peer_url or not peer_job_id:
     return
   try:
-    if wait_timeout_ms > 0:
+    if wait_timeout_ms > 0 or after is not None:
       try:
+        cursor = f"&after={after}" if after is not None else ""
         remote = peer_request_json(
           peer_url,
-          f"/job/{peer_job_id}/wait?timeoutMs={int(wait_timeout_ms)}",
+          f"/job/{peer_job_id}/wait?timeoutMs={int(wait_timeout_ms)}{cursor}",
           timeout_ms=min(30000, int(wait_timeout_ms) + 1000)
         )
       except PeerRequestError as err:
@@ -4546,6 +4572,12 @@ def refresh_forwarded_job(remote_job_id: str, wait_timeout_ms: int = 0) -> None:
       if not current:
         return
       status = normalize_text(remote.get("status")).lower()
+      if current.get("status") in {"success", "fail", "cancelled"}:
+        return
+      chunks = remote.get("chunks") if after is not None and isinstance(remote.get("chunks"), list) else None
+      if chunks and status == current.get("status") and status == "running":
+        current["peerFailureCount"] = 0
+        return chunks  # Do not fsync the entire job for every token.
       if status in {"queued", "running", "success", "fail", "cancelled"}:
         current["status"] = status
       current["message"] = normalize_text(remote.get("message")) or current.get("message") or "forwarded"
@@ -4566,6 +4598,7 @@ def refresh_forwarded_job(remote_job_id: str, wait_timeout_ms: int = 0) -> None:
         persist_durable_job(current)
       except Exception as persist_error:
         print(f"[gpu-housekeeper] could not persist forwarded job {remote_job_id}: {normalize_text(persist_error)}", flush=True)
+      return chunks
   except Exception as err:
     peer_host_id = normalize_text(job.get("executionHostId"))
     with _LOCK:
@@ -4628,32 +4661,36 @@ def job_status(remote_job_id: str, *, refresh: bool = True) -> Optional[Dict[str
   }
 
 
-def wait_job_status(remote_job_id: str, timeout_ms: int = 20000) -> Optional[Dict[str, Any]]:
+def wait_job_status(remote_job_id: str, timeout_ms: int = 20000, after: Optional[int] = None) -> Optional[Dict[str, Any]]:
   timeout = max(0, min(25000, int(timeout_ms)))
   deadline = time.monotonic() + timeout / 1000.0
+  chunks = None
   while True:
+    # Capture the wakeup and cursor under the same lock as the producer.
     with _LOCK:
       job = _JOBS.get(remote_job_id)
-      forwarded = bool(job and job.get("forwarded"))
-    if forwarded:
-      remaining_ms = max(0, int((deadline - time.monotonic()) * 1000))
-      refresh_forwarded_job(remote_job_id, remaining_ms)
-      return job_status(remote_job_id, refresh=False)
-
-    status = job_status(remote_job_id, refresh=False)
-    if status is None or normalize_text(status.get("status")).lower() in {"success", "fail", "cancelled"}:
-      return status
+      if not job or job.get("status") in {"success", "fail", "cancelled"}:
+        break
+      forwarded = job.get("forwarded")
+      if not forwarded:
+        window = _JOB_CHUNKS.get(remote_job_id)
+        if after is not None and window and after in window:
+          chunks = [window[i] for i in range(after, next(reversed(window)) + 1)]
+          break
+        event = _JOB_STATUS_EVENTS.get(remote_job_id)
+        if event is None or event.is_set():
+          event = _JOB_STATUS_EVENTS[remote_job_id] = threading.Event()
     remaining = deadline - time.monotonic()
+    if forwarded:
+      chunks = refresh_forwarded_job(remote_job_id, max(0, int(remaining * 1000)), after)
+      break
     if remaining <= 0:
-      return status
-    with _LOCK:
-      event = _JOB_STATUS_EVENTS.setdefault(remote_job_id, threading.Event())
-      event.clear()
-    # Recheck after clearing to avoid missing a completion signal between the read and wait.
-    current = job_status(remote_job_id, refresh=False)
-    if current is None or normalize_text(current.get("status")).lower() in {"success", "fail", "cancelled"}:
-      return current
+      break
     event.wait(remaining)
+  status = job_status(remote_job_id, refresh=False)
+  if status and chunks:
+    status["chunks"] = chunks
+  return status
 
 
 def prioritize_job(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -7453,11 +7490,44 @@ def upload_comfyui_audio(audio_input: Dict[str, Any]) -> str:
   raise RuntimeError(f"comfyui audio upload failed: {detail}")
 
 
+def read_ollama_stream(response, on_chunk) -> Dict[str, Any]:
+  parts = {"content": [], "response": [], "thinking": []}
+  message = {}
+  tools = []
+  for line in response:
+    if not line.strip():
+      continue
+    event = json.loads(line)
+    if not isinstance(event, dict) or event.get("error"):
+      raise RuntimeError(event.get("error") if isinstance(event, dict) else "invalid Ollama event")
+    delta = event.get("message", event)
+    if "message" in event:
+      message.update(delta)
+      tools.extend(delta.get("tool_calls") or [])
+    for field, values in parts.items():
+      if isinstance(delta.get(field), str):
+        values.append(delta[field])
+    on_chunk(event)
+    if event.get("done") is True:
+      result = dict(event)
+      target = result
+      if message:
+        target = result["message"] = message
+        if tools:
+          message["tool_calls"] = tools
+      for field, values in parts.items():
+        if values:
+          target[field] = "".join(values)
+      return result
+  raise RuntimeError("incomplete Ollama stream")
+
+
 def request_ollama_json(
   pathname: str,
   payload: Optional[Dict[str, Any]] = None,
   timeout_sec: int = 600,
-  cancel_event=None
+  cancel_event=None,
+  on_chunk=None
 ) -> Dict[str, Any]:
   base = ollama_runtime_url().rstrip("/")
   url = f"{base}/{pathname.lstrip('/')}"
@@ -7503,6 +7573,8 @@ def request_ollama_json(
         headers={"Content-Type": "application/json"}
       )
       response = connection.getresponse()
+      if on_chunk and response.status < 400:
+        return read_ollama_stream(response, on_chunk)
       raw = response.read().decode("utf-8")
       if cancel_event.is_set():
         raise CancelledJobError("Ollama inference cancelled")
@@ -7526,6 +7598,8 @@ def request_ollama_json(
       req.get_method = lambda: "GET"
     try:
       with urlopen(req, timeout=max(1, timeout_sec)) as response:
+        if on_chunk:
+          return read_ollama_stream(response, on_chunk)
         raw = response.read().decode("utf-8")
     except HTTPError as err:
       detail = ""
@@ -8191,12 +8265,14 @@ def guarded_ollama_request(
 ) -> Dict[str, Any]:
   result: Dict[str, Any] = {}
   done = threading.Event()
-  cancel_event = getattr(_JOB_CONTEXT, "cancel_event", None)
+  cancel_event = cancel_event or getattr(_JOB_CONTEXT, "cancel_event", None)
+  on_chunk = getattr(_JOB_CONTEXT, "on_chunk", None) if payload.get("stream") else None
 
   def request() -> None:
     try:
-
       request_options = {"timeout_sec": timeout_sec}
+      if on_chunk:
+        request_options["on_chunk"] = on_chunk
       if cancel_event is not None:
         request_options["cancel_event"] = cancel_event
       result["value"] = request_ollama_json(endpoint, payload, **request_options)
@@ -8371,7 +8447,7 @@ def normalize_ollama_payload(
   payload.pop("resourceRequest", None)
   payload.pop("resource_request", None)
   payload["model"] = normalize_text(payload.get("model")) or profile_name
-  payload["stream"] = False
+  payload["stream"] = payload.get("stream") is True and callable(getattr(_JOB_CONTEXT, "on_chunk", None))
   if default_context_length > 0:
     options = dict(payload.get("options")) if isinstance(payload.get("options"), dict) else {}
     if options.get("num_ctx") is None:
@@ -8633,6 +8709,8 @@ def execute_ollama_job(
     request_options = {"timeout_sec": timeout_sec}
     if cancel_event is not None:
       request_options["cancel_event"] = cancel_event
+    if payload["stream"]:
+      request_options["on_chunk"] = _JOB_CONTEXT.on_chunk
     result = request_ollama_json(endpoint, payload, **request_options)
   with _LOCK:
     loaded = not is_zero_keep_alive(payload.get("keep_alive"))
@@ -9594,6 +9672,7 @@ def execute_registered_job(remote_job_id: str, runtime_registry: Dict[str, Dict[
 
   _JOB_CONTEXT.cancel_event = cancel_event
   _JOB_CONTEXT.strata_status_cache = {}
+  _JOB_CONTEXT.on_chunk = lambda chunk: publish_job_chunk(remote_job_id, chunk)
 
   try:
     while True:
@@ -9920,6 +9999,9 @@ def execute_registered_job(remote_job_id: str, runtime_registry: Dict[str, Dict[
       del _JOB_CONTEXT.cancel_event
     if isinstance(getattr(_JOB_CONTEXT, "strata_status_cache", None), dict):
       del _JOB_CONTEXT.strata_status_cache
+    del _JOB_CONTEXT.on_chunk
+    with _LOCK:
+      _JOB_CHUNKS.pop(remote_job_id, None)
     gate.remove_waiter(remote_job_id)
     if gate_held:
       gate.release(shared, vram_required_mb)
@@ -10103,7 +10185,15 @@ class Handler(BaseHTTPRequestHandler):
         except (TypeError, ValueError):
           json_response(self, 400, {"error": "timeoutMs must be an integer"})
           return
-        status = wait_job_status(remote_job_id, timeout_ms)
+        query = parse_qs(request_url.query, keep_blank_values=True)
+        try:
+          after = int(query["after"][0]) if "after" in query else None
+          if after is not None and after < 0:
+            raise ValueError
+        except ValueError:
+          json_response(self, 400, {"error": "after must be a nonnegative integer"})
+          return
+        status = wait_job_status(remote_job_id, timeout_ms, after)
       else:
         status = job_status(remote_job_id)
       if status is None:

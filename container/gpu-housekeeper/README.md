@@ -348,6 +348,20 @@ Job responses include `timings.routeMs`,
 `timings.queueWaitMs`, and `timings.runtimeMs` when those measurements are
 available.
 
+For incremental `strata-chat`, `ollama-chat` or `ollama-generate` output, set
+`jobSpec.payload.stream` to `true` and call
+`GET /job/<id>/wait?timeoutMs=20000&after=0`. Each response can include
+`chunks`, an array of OpenAI chat-completion events for Strata or native
+Ollama events for Ollama. Advance `after`
+by the number of events consumed (not the number of tokens or characters).
+Repeat until terminal status, including when a wait times out with no events.
+The entry host relays the cursor to the executing peer. Ordinary waits without
+`after` still wait for completion. Only the last 4,096 events of a running job
+are replayable in memory. On completion, reconcile any missing suffix against
+`result`, the authoritative full response. Older hosts and runtimes that return
+only JSON may supply the entire answer this way. Do not infer GPU decode speed
+from the time it takes to deliver a batch or replay a completed answer.
+
 `/snapshot` exposes `routingMetrics` with peer-cache hits, deferred probes,
 active session assignments, and rolling p50/p95 route, queue, and runtime
 latencies. `modelCallEstimates` includes `cachedPromptShare` when the serving
@@ -913,7 +927,11 @@ profile and does not change the Linux defaults.
 Federated Housekeepers route to the fastest immediately available host. Live
 Ollama generation throughput from at least three successful samples for the
 same runtime, exact model tag, and job kind on every candidate takes
-precedence. Until comparable samples exist, configure each host with a
+precedence. For routing, a single-sequence decode sample must be positive,
+finite and at most 10,000 tokens/s. This conservative data-quality limit also
+applies to historical records. Outliers are excluded, not clamped; the call
+still counts toward runtime latency. This is not the session UI's delivery rate.
+Until comparable samples exist, configure each host with a
 benchmark-derived fallback. The current warm `qwen3.5:9b` Housekeeper results
 are:
 
