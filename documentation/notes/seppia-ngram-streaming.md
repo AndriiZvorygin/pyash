@@ -67,12 +67,14 @@ We run the same model family through the GPU Housekeeper:
   which seppia targets.
 - swac: `qwen4-35b-a3b-compact` on a 12 GB RTX 3060.
 
-Strata is a **third-party versioned `.strata` build** (e.g. `strata-q4-lite
-0.1.77`) served over HTTP at `:8081`. The Housekeeper reaches it through
-`request_strata_json` (`GPU_HOUSEKEEPER_STRATA_RUNTIME_URL`); we own only the
-Pyash-side glue (`program/runtime/criterion/strata.mjs`, `module/mind_strata.pya`)
-and the context agent (`strata_context_agent.py` / `_helper` / `_client`). We do
-**not** appear to own the Strata engine source.
+We own the Strata runtime ourselves. It runs on our machines as a versioned
+`.strata` build (e.g. `strata-q4-lite 0.1.77`) served over HTTP at `:8081`. The
+Housekeeper reaches it through `request_strata_json`
+(`GPU_HOUSEKEEPER_STRATA_RUNTIME_URL`), and the `qwen4` alias is just our load
+balancer across hosts. We also own the Pyash-side glue
+(`program/runtime/criterion/strata.mjs`, `module/mind_strata.pya`) and the context
+agent (`strata_context_agent.py` / `_helper` / `_client`). So the Strata engine is
+ours to modify.
 
 We also already have a `qwen4_fast` runtime (OpenAI-compatible, context length
 1048576, `GPU_HOUSEKEEPER_QWEN4_FAST_VRAM_REQUIRED_MB=22500`) — a ready template
@@ -82,12 +84,11 @@ for wiring in another OpenAI-speaking engine.
 
 Three options, roughly in order of effort:
 
-**Option A — fork Strata.** Add a host-RAM/SSD streaming path for the n-gram table
-(mmap the table, warm the page cache, prefetch into the kernel lookup path) so the
-table lives in host memory instead of VRAM. This is the "own it" path, but it is
-blocked on a question we have not answered: **is the Strata engine source available
-to fork?** It looks like a third-party packaged build, so forking may not be
-possible without upstream cooperation. Resolve this before investing here.
+**Option A — modify Strata (we own it).** Add a host-RAM/SSD streaming path for the
+n-gram table (mmap the table, warm the page cache, prefetch into the kernel lookup
+path) so the table lives in host memory instead of VRAM. Since we own the Strata
+runtime and the machines, this is fully in our control with no upstream dependency.
+This is the "own it" path and is now unblocked.
 
 **Option B — integrate seppia as a Housekeeper runtime.** seppia already
 implements n-gram streaming and exposes OpenAI/Anthropic endpoints. Add a `seppia`
@@ -102,18 +103,19 @@ young, unaudited software.
 serves the n-gram table from host RAM. Most complex, least clear payoff. Not
 recommended.
 
-**Recommendation:** Option B. The Housekeeper already has a runtime-integration
-pattern and seppia speaks OpenAI, so this is the shortest path to n-gram streaming
-on mriczo's 3090. Validate before trusting: run seppia sandboxed on mriczo,
-benchmark it against Strata on our own weights, and verify the "n-gram table from
-SSD at RAM speed" claim holds on our disk/RAM before it becomes a placement the
-Housekeeper relies on.
+**Recommendation:** now that we own Strata, Option A (modify Strata, using seppia's
+streaming design as the blueprint) is the cleaner long-term path — one engine, one
+integration, our own code path, no dependence on a young BUSL-1.1 codebase. Option B
+(bolt seppia in beside Strata as a runtime) is faster to prototype but adds a second,
+unaudited runtime we'd have to trust. Lean Option A; prototype seppia sandboxed only
+to validate the n-gram-streaming claim on our hardware first.
 
 ## 5. Open questions / next steps
 
-- Confirm whether the Strata engine source is forkable (decides Option A).
-- If pursuing seppia: sandbox-test on mriczo, benchmark vs Strata, and check the
-  BUSL-1.1 license implications for any future hosted/served use.
+- Prototype seppia sandboxed on mriczo to validate the "n-gram table from SSD at
+  RAM speed" claim on our own disk/RAM before committing to a Strata change.
 - Decide whether n-gram streaming is worth it at all for our current context
   lengths (Strata default is 32768; seppia's headline is 256K–1M). If we never run
-  long contexts, the benefit may not justify the integration.
+  long contexts, the benefit may not justify the work.
+- If we go Option A, locate the Strata engine source on the machines and scope the
+  mmap/prefetch change for the n-gram table.
