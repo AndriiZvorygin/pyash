@@ -37,11 +37,12 @@ lowest price or an SLA until measured.
 
 **Go/no-go issue.** Current marketplace GPU rates and public token API prices make
 margin highly sensitive to sustained throughput and utilization. In a simple
-Qwen4-only example, a $0.17/hour GPU at 500 output tokens/second produces only
-about 6% compute-only gross margin at 70% utilization at a $0.144/M output price;
-that excludes input work and every service cost. The pilot must prove an all-in
-contribution margin customers will support—or the product should target a different
-model/workload, a higher service tier, or stay internal.
+Qwen4-only example, a $0.17/hour GPU at a more conservative 300 output
+tokens/second loses about 56% on GPU rental alone at 70% utilization, and about 9%
+even at 100% utilization, at a $0.144/M output price. This excludes input work and
+every other service cost. The pilot must prove an all-in contribution margin
+customers will support—or the product should target a different model/workload, a
+higher service tier, or stay internal.
 
 ## 2. Company and product
 
@@ -159,22 +160,22 @@ higher-value tier/workload or stop that model route.
 
 ### Illustrative unit economics (not a forecast)
 
-Assume a rented GPU costs $0.17/hour, an output-only workload generates 500 tokens
+Assume a rented GPU costs $0.17/hour, an output-only workload generates 300 tokens
 per second while active, the GPU is rented for 730 hours/month, and customers pay
-the displayed Qwen4 output price of $0.144/M. The 500 tok/s figure is an unverified
-sensitivity assumption—not an observed result. This deliberately simplified
-output-only case excludes prompt/prefill work, input-token revenue, and all
-non-GPU costs; it is not a mixed-request forecast.
+the displayed Qwen4 output price of $0.144/M. The 300 tok/s figure is a more
+conservative sensitivity assumption, but remains unverified—not a benchmark. This
+deliberately simplified output-only case excludes prompt/prefill work, input-token
+revenue, and all non-GPU costs; it is not a mixed-request forecast.
 
 | Active utilization | Output volume/month | Output revenue/month | GPU rental/month | Compute-only contribution | Compute-only margin |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 100% | 1,314M tokens | $189.22 | $124.10 | $65.12 | 34.4% |
-| 70% | 919.8M tokens | $132.45 | $124.10 | $8.35 | 6.3% |
-| 50% | 657M tokens | $94.61 | $124.10 | -$29.49 | -31.2% |
+| 100% | 788.4M tokens | $113.53 | $124.10 | -$10.57 | -9.3% |
+| 70% | 551.88M tokens | $79.47 | $124.10 | -$44.63 | -56.2% |
+| 50% | 394.2M tokens | $56.76 | $124.10 | -$67.34 | -118.6% |
 
-The lesson is not that the model will achieve 500 tok/s; it is that a seemingly
-cheap GPU can still have thin or negative economics once idle hours are included.
-At 70% utilization, this scenario has only ~$8/month left for bandwidth, CPU/RAM,
+At 300 tok/s, GPU rental alone costs about $0.157/M output tokens, above the
+$0.144/M displayed price even at 100% utilization. Idle hours worsen the gap; at
+70% utilization the modeled GPU loss is ~$44.63/month before bandwidth, CPU/RAM,
 serving overhead, failed work, replicas, gateway, payment fees, and support. A real
 business case must replace every illustrative input with pilot measurements.
 
