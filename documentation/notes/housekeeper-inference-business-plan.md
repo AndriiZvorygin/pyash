@@ -179,6 +179,73 @@ $0.144/M displayed price even at 100% utilization. Idle hours worsen the gap; at
 serving overhead, failed work, replicas, gateway, payment fees, and support. A real
 business case must replace every illustrative input with pilot measurements.
 
+### Other language models: price is not enough
+
+Using the same hypothetical **$0.17/hour deployment**, the following output-only
+throughput is required just to cover GPU rent at the public retail output rate:
+
+| Model | Displayed output price / 1M | Break-even output rate at 100% busy | At 70% utilization |
+| --- | ---: | ---: | ---: |
+| Qwen4 35B A3B | $0.144 | 328 tok/s | 469 tok/s |
+| DeepSeek V4.1 Flash | $0.260 | 182 tok/s | 260 tok/s |
+| Llama 3.3 70B Instruct | $0.320 | 148 tok/s | 211 tok/s |
+| GLM 5.4 | $4.00 | 12 tok/s | 17 tok/s |
+
+Throughput thresholds are rounded upward to the next whole token/second.
+
+This is only the revenue-side threshold, not a claim that these models run on one
+$0.17 GPU. They differ greatly in weight size, quantization, context, quality, and
+hardware needs; a multi-GPU deployment raises `C` and must use its aggregate measured
+throughput. The model rows suggest that higher-priced outputs may sustain better
+unit economics, but only if buyers accept those prices and measured deployment costs
+fit beneath them. The rates and provider variations are documented in the
+[market-rate note](<p2p-inference-market-rates.md>).
+
+### ComfyUI workflows: sell completed jobs, not tokens
+
+ComfyUI is a plausible second product line: customers submit a **curated workflow**
+and pay per successful image, batch, or video. This can package value (e.g. a
+repeatable edit/upscale/control pipeline) beyond raw model tokens, but the unit of
+cost is the whole workflow run, including retries and idle worker time.
+
+For one GPU deployment with hourly price `C`, active workflow time `s` seconds, `n`
+accepted outputs, and paid-hour utilization `u`, a simple compute cost per accepted
+output is `C × s / (3,600 × n × u)`. Add storage/model loads, CPU, bandwidth,
+failed jobs, output delivery, gateway, and support. Measure actual runtime and
+successful-output rate for each pinned workflow; node count alone is not a cost
+proxy. Start with a small allowlisted set of workflows rather than executing
+arbitrary user graphs/custom nodes.
+
+**Illustrative raw cost** on a $0.17/hour GPU (RTX 3090 offer), one accepted output
+per run, before overhead:
+
+| Active workflow time | GPU cost at 100% busy | GPU cost at 70% paid-hour utilization |
+| ---: | ---: | ---: |
+| 1 minute | $0.0028 | $0.0040 |
+| 5 minutes | $0.0142 | $0.0202 |
+| 10 minutes | $0.0283 | $0.0405 |
+
+These are arithmetic sensitivities, not measured ComfyUI generation times. As a
+retail reference, [Black Forest Labs lists FLUX.2 Flex](https://openrouter.ai/black-forest-labs/flux.2-flex)
+at **$0.06 per output megapixel** (and $0.06 per input megapixel); this is an API
+benchmark, not a claim of same weights, quality, or workflow. Against a $0.06
+one-megapixel output price, a 10-minute workflow at 70% utilization leaves only
+about **32% GPU-only margin** before every other cost. For a 30% GPU-only margin at
+that price and utilization, the workflow must finish in about 10.4 minutes or less.
+
+[Comfy Cloud pricing](https://comfy.org/pricing/) also lists managed custom-build
+rates of **$3.49/hour for an RTX PRO 6000 (96 GB)** and **$1.75/hour for its 48 GB
+MIG**, billed by the second, plus $0.20/GB-month for model storage. Its Standard
+annual plan is advertised at $192/year and about 4,560 five-second Wan 2.2 videos
+using a specified 640×640, 81-frame, 4-step template—an implied ~$0.042/video if the
+annual subscription were allocated only to those outputs. That is a bundled-plan
+anchor, not a pure per-video price or an apples-to-apples benchmark. Against that
+rough $0.042 clip anchor, a hypothetical five-minute run on the $0.17/hour GPU at
+70% utilization costs ~$0.020 in GPU time (~52% compute-only margin); a ten-minute
+run costs ~$0.040 (~4%). The clip settings and hardware differ, so treat this only
+as a sensitivity check. Workflow inference is worth testing, but we need our own
+wall-clock and completion-rate benchmarks.
+
 ## 5. Go-to-market
 
 ### Beachhead
@@ -187,6 +254,9 @@ Recruit developers and small AI SaaS teams already integrating open-weight model
 particularly teams currently self-hosting or patching together low-cost providers.
 They are easier to reach and can give actionable API, latency, and price feedback.
 Avoid enterprise claims around privacy, uptime, or compliance until substantiated.
+Validate creative-workflow demand as a separate segment: interview a few design or
+content teams about repeatable image/video jobs, spend per accepted output, and
+acceptable turnaround. Do not count those conversations as LLM API demand.
 
 ### Acquisition and pilot offer
 
@@ -247,7 +317,7 @@ redundancy. Separate model failures from provider outages and customer errors.
 | 1. Private alpha (weeks 3–6) | Build separate authenticated gateway; static provider registry; one model; streaming, usage records, health checks, and operator dashboard. | Correct usage billing, safe isolation, repeatable deploy/drain, measured cost and latency across realistic requests. |
 | 2. Design-partner beta (weeks 7–10) | Onboard up to 5 teams with limits; run load/failover tests; tune min-warm vs. cold capacity. | At least 3 partners return weekly and accept tested pricing; no unresolved critical security issue; margin meets target at observed load or pricing is revised. |
 | 3. Commercial decision (weeks 11–12) | Review provider concentration, support burden, model license, unit economics, retention, and customer commitments. | Launch only if contribution margin is positive with the 30% internal target under a defensible utilization scenario and service performance is acceptable. Otherwise extend research or stop. |
-| 4. Expansion (after gate) | Add second marketplace, models, regions, and service tiers one at a time. | Each addition independently passes fit, reliability, security, and cost gates. |
+| 4. Expansion (after gate) | Add second marketplace, models, regions, and service tiers one at a time; then pilot a small set of curated ComfyUI job APIs if discovery supports it. | Each addition passes fit, reliability, security, and cost gates; each workflow has an allowlisted graph and positive per-success economics at measured utilization. |
 
 Timing is a planning estimate and depends on available engineering capacity; it is
 not a delivery commitment.
