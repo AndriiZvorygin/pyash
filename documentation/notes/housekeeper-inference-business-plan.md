@@ -5,8 +5,9 @@
 This plan describes a proposed paid inference service built on Pyash GPU
 Housekeeper. Customers buy model tokens through one authenticated OpenAI-compatible
 API. Housekeeper deploys, health-checks, and load-balances model workers across the
-servers we own and GPU capacity rented from independent marketplaces such as Akash
-and Vast.ai. The company sells turnkey inference—not GPU hours.
+servers we own and third-party GPU markets. Akash is the initial open-source P2P
+backend candidate; Vast.ai is a proprietary marketplace comparator, not an open-source
+network. The company sells turnkey inference—not GPU hours.
 
 This is a validation plan, not an investor forecast. GPU throughput, customer demand,
 provider automation, support cost, and willingness to pay have not yet been measured.
@@ -36,13 +37,14 @@ baseline; add one marketplace adapter and one rented-worker class. Do not promis
 lowest price or an SLA until measured.
 
 **Go/no-go issue.** Current marketplace GPU rates and public token API prices make
-margin highly sensitive to sustained throughput and utilization. In a simple
-Qwen4-only example, a $0.17/hour GPU at a more conservative 300 output
-tokens/second loses about 56% on GPU rental alone at 70% utilization, and about 9%
-even at 100% utilization, at a $0.144/M output price. This excludes input work and
-every other service cost. The pilot must prove an all-in contribution margin
-customers will support—or the product should target a different model/workload, a
-higher service tier, or stay internal.
+margin highly sensitive to sustained throughput and utilization. Using Akash's
+published RTX 3090 average GPU bid ($0.16/GPU-hour), a Qwen4-only sensitivity at the
+unverified 300 output tok/s loses about **47% on GPU rent alone at 70% utilization**
+and about **3% at 100% utilization**, at a $0.144/M output price. Akash's rate is a
+GPU line item, not the full deployment invoice; this excludes CPU/RAM/storage, input
+work, and every other service cost. The pilot must prove an all-in contribution
+margin customers will support—or the product should target a different
+model/workload, a higher service tier, or stay internal.
 
 ## 2. Company and product
 
@@ -89,19 +91,35 @@ OpenAI-compatible adapter is a client path, not a public streaming proxy. See th
 
 The [market-rate research](<p2p-inference-market-rates.md>) found, on 2026-12-12:
 
-- Akash average bid prices around **$0.16/hour for RTX 3090** and **$0.34/hour for
-  RTX 4090** (GPU line item; other deployment resources add cost).
-- A live Vast query returned verified one-GPU offers around **$0.170–$0.183/hour
-  for RTX 3090** and **$0.356–$0.416/hour for RTX 4090**. Offers and reliability
-  vary, with bandwidth potentially extra.
+- **Akash is the verified open-source P2P GPU marketplace** in this comparison:
+  its node repo is Apache-2.0 licensed and identifies the network as peer-to-peer.
+  The official page showed average GPU bid prices around **$0.16/hour for RTX
+  3090**, **$0.34 for RTX 4090**, **$1.67 for A100 80 GB**, and **$2.55 for H100**.
+  These are GPU line items; actual accepted deployments also bill CPU, RAM, and
+  storage, and cluster pricing must be quoted/measured.
+- Nosana is a decentralized GPU marketplace with its own OpenAI-compatible inference
+  API. Its public market API showed RTX 3090 Community/Premium provider rewards of
+  **$0.1309/$0.1745 per GPU-hour**; with its 10% fee, the approximate buyer rates are
+  **$0.144/$0.192 per GPU-hour**, paid in volatile NOS. Its A100 80 GB Community /
+  Premium rates imply about **$0.675/$0.900** buyer cost, and H100 about
+  **$1.125/$1.500**. These are API-listed market settings, not reserved-host quotes;
+  the snapshot did not establish live capacity. Nosana describes its stack as open
+  source, but its current node repo has no recognized license in GitHub metadata, so
+  confirm legal licensing before counting it as verified FOSS.
+- Vast.ai returned verified one-GPU offers around **$0.170–$0.183/hour for RTX
+  3090** and **$0.356–$0.416/hour for RTX 4090**. These were actual API offers, but
+  Vast is a proprietary host marketplace—not an open-source P2P network. Offers and
+  reliability vary, with bandwidth potentially extra.
 - OpenRouter displayed Qwen4 35B A3B at **$0.024/M input / $0.144/M output**,
   DeepSeek V4.1 Flash at **$0.026/$0.260**, Llama 3.3 70B at **$0.10/$0.32**, and
   GLM 5.4 at **$1.20/$4.00**. Provider routes differ; PrimeIntellect, AkashML, and
   io.net already appear as named inference endpoints for some models.
 
-These are snapshots and not guaranteed business prices. OpenRouter is a visible
-price comparison; provider-specific routing, quantization, model quality, context,
-latency, and service terms are not necessarily equivalent.
+These are dated snapshots, not guaranteed business prices or capacity reservations.
+Akash GPU figures exclude other resources; Nosana's job price is token-denominated;
+Vast is included only as a proprietary marketplace comparison. OpenRouter is a
+visible retail comparison; routes, quantization, quality, context, latency, and
+service terms are not necessarily equivalent.
 
 ### Positioning
 
@@ -160,46 +178,48 @@ higher-value tier/workload or stop that model route.
 
 ### Illustrative unit economics (not a forecast)
 
-Assume a rented GPU costs $0.17/hour, an output-only workload generates 300 tokens
-per second while active, the GPU is rented for 730 hours/month, and customers pay
-the displayed Qwen4 output price of $0.144/M. The 300 tok/s figure is a more
-conservative sensitivity assumption, but remains unverified—not a benchmark. This
-deliberately simplified output-only case excludes prompt/prefill work, input-token
-revenue, and all non-GPU costs; it is not a mixed-request forecast.
+Use Akash's published RTX 3090 average GPU bid of $0.16/GPU-hour, an output-only
+workload generating 300 tokens per second while active, 730 rented hours/month, and
+the displayed Qwen4 output price of $0.144/M. The 300 tok/s figure remains
+unverified—not a benchmark. This deliberately simplified output-only case excludes
+prompt/prefill work, input-token revenue, CPU/RAM/storage in the Akash invoice, and
+all other service costs; it is not a mixed-request forecast or an all-in deployment
+price.
 
-| Active utilization | Output volume/month | Output revenue/month | GPU rental/month | Compute-only contribution | Compute-only margin |
+| Active utilization | Output volume/month | Output revenue/month | GPU line item/month | GPU-only contribution | GPU-only margin |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 100% | 788.4M tokens | $113.53 | $124.10 | -$10.57 | -9.3% |
-| 70% | 551.88M tokens | $79.47 | $124.10 | -$44.63 | -56.2% |
-| 50% | 394.2M tokens | $56.76 | $124.10 | -$67.34 | -118.6% |
+| 100% | 788.4M tokens | $113.53 | $116.80 | -$3.27 | -2.9% |
+| 70% | 551.88M tokens | $79.47 | $116.80 | -$37.33 | -47.0% |
+| 50% | 394.2M tokens | $56.76 | $116.80 | -$60.04 | -105.8% |
 
-At 300 tok/s, GPU rental alone costs about $0.157/M output tokens, above the
-$0.144/M displayed price even at 100% utilization. Idle hours worsen the gap; at
-70% utilization the modeled GPU loss is ~$44.63/month before bandwidth, CPU/RAM,
-serving overhead, failed work, replicas, gateway, payment fees, and support. A real
-business case must replace every illustrative input with pilot measurements.
+At 300 tok/s, Akash GPU rental alone costs about $0.148/M output tokens, already
+above the $0.144/M displayed price at 100% utilization. At 70% utilization the GPU-
+only loss is ~$37.33/month, before CPU/RAM/storage, bandwidth, serving overhead,
+failed work, replicas, gateway, payment fees, and support. A real business case must
+replace the average GPU rate with an accepted deployment quote and pilot measurements.
 
 ### Other language models: price is not enough
 
-Using the same hypothetical **$0.17/hour deployment**, the following output-only
-throughput is required just to cover GPU rent at the public retail output rate:
+Using the Akash RTX 3090 average GPU line item of **$0.16/hour**, the following
+output-only throughput is required just to cover that GPU price at the public retail
+output rate:
 
 | Model | Displayed output price / 1M | Break-even output rate at 100% busy | At 70% utilization |
 | --- | ---: | ---: | ---: |
-| Qwen4 35B A3B | $0.144 | 328 tok/s | 469 tok/s |
-| DeepSeek V4.1 Flash | $0.260 | 182 tok/s | 260 tok/s |
-| Llama 3.3 70B Instruct | $0.320 | 148 tok/s | 211 tok/s |
-| GLM 5.4 | $4.00 | 12 tok/s | 17 tok/s |
+| Qwen4 35B A3B | $0.144 | 309 tok/s | 441 tok/s |
+| DeepSeek V4.1 Flash | $0.260 | 171 tok/s | 245 tok/s |
+| Llama 3.3 70B Instruct | $0.320 | 139 tok/s | 199 tok/s |
+| GLM 5.4 | $4.00 | 12 tok/s | 16 tok/s |
 
 Throughput thresholds are rounded upward to the next whole token/second.
 
-This is only the revenue-side threshold, not a claim that these models run on one
-$0.17 GPU. They differ greatly in weight size, quantization, context, quality, and
-hardware needs; a multi-GPU deployment raises `C` and must use its aggregate measured
-throughput. The model rows suggest that higher-priced outputs may sustain better
-unit economics, but only if buyers accept those prices and measured deployment costs
-fit beneath them. The rates and provider variations are documented in the
-[market-rate note](<p2p-inference-market-rates.md>).
+These are only revenue-side thresholds, not claims that these models run on one RTX
+3090. They differ greatly in weight size, quantization, context, quality, and
+hardware needs; a multi-GPU deployment raises total `C` and must use its aggregate
+measured throughput. They cover only Akash's GPU bid, not CPU/RAM/storage or service
+costs. Higher-priced outputs may sustain better unit economics only if buyers accept
+them and actual deployment costs fit. Rates/provider differences are documented in
+the [market-rate note](<p2p-inference-market-rates.md>).
 
 ### ComfyUI workflows: sell completed jobs, not tokens
 
@@ -216,22 +236,22 @@ successful-output rate for each pinned workflow; node count alone is not a cost
 proxy. Start with a small allowlisted set of workflows rather than executing
 arbitrary user graphs/custom nodes.
 
-**Illustrative raw cost** on a $0.17/hour GPU (RTX 3090 offer), one accepted output
-per run, before overhead:
+**Illustrative raw cost** using Akash's $0.16/hour average RTX 3090 GPU bid, one
+accepted output per run, before non-GPU resources and other overhead:
 
 | Active workflow time | GPU cost at 100% busy | GPU cost at 70% paid-hour utilization |
 | ---: | ---: | ---: |
-| 1 minute | $0.0028 | $0.0040 |
-| 5 minutes | $0.0142 | $0.0202 |
-| 10 minutes | $0.0283 | $0.0405 |
+| 1 minute | $0.0027 | $0.0038 |
+| 5 minutes | $0.0133 | $0.0190 |
+| 10 minutes | $0.0267 | $0.0381 |
 
 These are arithmetic sensitivities, not measured ComfyUI generation times. As a
 retail reference, [Black Forest Labs lists FLUX.2 Flex](https://openrouter.ai/black-forest-labs/flux.2-flex)
 at **$0.06 per output megapixel** (and $0.06 per input megapixel); this is an API
 benchmark, not a claim of same weights, quality, or workflow. Against a $0.06
-one-megapixel output price, a 10-minute workflow at 70% utilization leaves only
-about **32% GPU-only margin** before every other cost. For a 30% GPU-only margin at
-that price and utilization, the workflow must finish in about 10.4 minutes or less.
+one-megapixel output price, a 10-minute workflow at 70% utilization leaves about
+**37% GPU-only margin** before every other cost. For a 30% GPU-only margin at that
+price and utilization, the workflow must finish in about 11.0 minutes or less.
 
 [Comfy Cloud pricing](https://comfy.org/pricing/) also lists managed custom-build
 rates of **$3.49/hour for an RTX PRO 6000 (96 GB)** and **$1.75/hour for its 48 GB
@@ -240,9 +260,9 @@ annual plan is advertised at $192/year and about 4,560 five-second Wan 2.2 video
 using a specified 640×640, 81-frame, 4-step template—an implied ~$0.042/video if the
 annual subscription were allocated only to those outputs. That is a bundled-plan
 anchor, not a pure per-video price or an apples-to-apples benchmark. Against that
-rough $0.042 clip anchor, a hypothetical five-minute run on the $0.17/hour GPU at
-70% utilization costs ~$0.020 in GPU time (~52% compute-only margin); a ten-minute
-run costs ~$0.040 (~4%). The clip settings and hardware differ, so treat this only
+rough $0.042 clip anchor, a hypothetical five-minute run at the Akash GPU rate and
+70% utilization costs ~$0.019 in GPU time (~55% compute-only margin); a ten-minute
+run costs ~$0.038 (~10%). The clip settings and hardware differ, so treat this only
 as a sensitivity check. Workflow inference is worth testing, but we need our own
 wall-clock and completion-rate benchmarks.
 
@@ -280,8 +300,10 @@ after initial interviews rather than inventing demand.
 
 ### Marketplace supply
 
-- Begin with **one** marketplace integration, selected after a short API/provisioning
-  spike; compare Vast's offer API against Akash's deployment workflow.
+- Begin with Akash if the open-source P2P requirement stands; verify the accepted
+  bid and full invoice through a short provisioning spike. Vast may be a separate
+  proprietary-marketplace comparator; test Nosana only after confirming license,
+  market availability, token-denominated price, and deployment semantics.
 - Start with verified/reliable hosts, known regions, and explicit caps. Treat a
   marketplace reliability score as one signal, not an SLA.
 - Bootstrap only a pinned container/runtime/model configuration; health-check before
@@ -326,10 +348,12 @@ not a delivery commitment.
 
 ### Known cost floor
 
-A single $0.17/hour marketplace worker costs about **$124/month** at 730 rented
-hours, before extra bandwidth or service costs; a $0.356/hour worker costs about
-**$260/month**. Multi-GPU deployments multiply capacity cost. This is only a
-marketplace rental calculation, not the total company operating budget.
+At Akash's published GPU averages, one RTX 3090 GPU line costs about
+**$116.80/month** ($0.16 × 730 hours) and one RTX 4090 about **$248.20/month**
+($0.34 × 730), before CPU/RAM/storage or service costs. Multi-GPU deployments
+multiply GPU cost, and the accepted provider bid determines the actual deployment
+bill. This is not the total company operating budget. Vast offer prices remain a
+separate proprietary-marketplace comparison.
 
 ### Costs to quote or measure before asking for capital
 
