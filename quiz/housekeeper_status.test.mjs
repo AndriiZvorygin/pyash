@@ -1,0 +1,191 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  collectHousekeeperStatus,
+  HOSTS,
+  main,
+  renderStatus,
+} from "../command/housekeeper_status.mjs";
+
+function queueFor(hostId, jobs = []) {
+  return {
+    localQueuedCount: hostId === "mriczo" ? 2 : 0,
+    localRunningCount: hostId === "mriczo" ? 1 : 0,
+    dispatchPaused: false,
+    jobs,
+  };
+}
+
+function snapshotFor(hostId) {
+  if (hostId !== "mriczo") return { devices: [], executionSlots: [], runtimes: [] };
+  return {
+    devices: [{
+      deviceId: "gpu0",
+      vramTotalMb: 24576,
+      vramUsedMb: 8192,
+      vramFreeMb: 16384,
+      gpuUtilization: 65,
+      unrequestedField: "must not be rendered",
+    }],
+    executionSlots: [{ deviceId: "gpu0", busy: true, jobs: ["local-1"] }],
+    runtimes: [{
+      runtimeName: "ollama",
+      status: "ready",
+      loaded: true,
+      model: "qwen3.5:9b",
+      gpuObserved: true,
+      unrequestedField: "must not be rendered",
+    }],
+  };
+}
+
+function createFetch({ failures = new Map() } = {}) {
+  const calls = [];
+  const fetchImpl = async (url, options) => {
+    calls.push({ url: String(url), options });
+    const failed = failures.get(String(url));
+    if (failed instanceof Error) throw failed;
+    if (typeof failed === "number") {
+      return new Response(JSON.stringify({ error: "not exposed" }), { status: failed });
+    }
+
+    const match = /^http:\/\/([^/]+):18886\/(health|queue|snapshot)$/u.exec(String(url));
+    assert.ok(match, `unexpected Housekeeper URL: ${url}`);
+    const hostId = match[1];
+    if (match[2] === "health") {
+      return new Response(JSON.stringify({ status: "ok" }), { status: 200 });
+    }
+    if (match[2] === "queue") {
+      const jobs = hostId === "mriczo" ? [
+        { remoteJobId: "local-1", executionHostId: "mriczo", status: "running", runtimeName: "ollama", profileName: "qwen-profile" },
+        { remoteJobId: "forwarded-1", executionHostId: "swac", status: "queued", runtimeName: "ollama", profileName: "remote-profile" },
+      ] : [
+        { remoteJobId: `${hostId}-1`, executionHostId: hostId, status: "queued", runtimeName: "ollama", profileName: "test-profile" },
+      ];
+      return new Response(JSON.stringify(queueFor(hostId, jobs)), { status: 200 });
+    }
+    return new Response(JSON.stringify(snapshotFor(hostId)), { status: 200 });
+  };
+  return { calls, fetchImpl };
+}
+
+test("fleet status reads only the fixed hosts and read-only endpoints", async () => {
+  const { calls, fetchImpl } = createFetch();
+  const result = await collectHousekeeperStatus({ fetchImpl, timeoutMs: 1234 });
+
+  assert.deepEqual(result.hosts.map(({ id }) => id), HOSTS.map(({ id }) => id));
+  assert.deepEqual(calls.map(({ url }) => url).sort(), HOSTS.flatMap(({ baseUrl }) => [
+    `${baseUrl}/health`,
+    `${baseUrl}/queue`,
+    `${baseUrl}/snapshot`,
+  ]).sort());
+  assert.ok(calls.every(({ options }) => options.method === "GET"));
+  assert.ok(calls.every(({ options }) => options.redirect === "error"));
+  assert.ok(calls.every(({ options }) => options.signal instanceof AbortSignal));
+});
+
+test("queue counts stay local and forwarded jobs are excluded", async () => {
+  const { fetchImpl } = createFetch();
+  const { hosts } = await collectHousekeeperStatus({ fetchImpl });
+  const mriczo = hosts.find(({ id }) => id === "mriczo");
+
+  assert.equal(mriczo.queue.localQueuedCount, 2);
+  assert.equal(mriczo.queue.localRunningCount, 1);
+  assert.deepEqual(mriczo.queue.jobs.map(({ id }) => id), ["local-1"]);
+  assert.equal(mriczo.queue.jobs[0].executionHostId, "mriczo");
+  assert.equal(mriczo.queue.jobs[0].model, "qwen3.5:9b");
+  assert.equal(hosts.find(({ id }) => id === "swac").queue.jobs[0].id, "swac-1");
+});
+
+test("snapshot output keeps only GPU metrics and runtime status fields", async () => {
+  const { fetchImpl } = createFetch();
+  const { hosts } = await collectHousekeeperStatus({ fetchImpl });
+  const snapshot = hosts.find(({ id }) => id === "mriczo").snapshot;
+
+  assert.deepEqual(snapshot.devices, [{
+    deviceId: "gpu0",
+    vramTotalMb: 24576,
+    vramUsedMb: 8192,
+    vramFreeMb: 16384,
+    gpuUtilization: 65,
+  }]);
+  assert.deepEqual(snapshot.runtimes, [{
+    runtimeName: "ollama",
+    status: "ready",
+    loaded: true,
+    model: "qwen3.5:9b",
+    gpuObserved: true,
+  }]);
+});
+
+test("one endpoint failure is reported without hiding other hosts", async () => {
+  const { fetchImpl } = createFetch({
+    failures: new Map([["http://swac:18886/queue", new Error("connection refused")]]),
+  });
+  const { hosts } = await collectHousekeeperStatus({ fetchImpl });
+
+  assert.equal(hosts.length, 3);
+  assert.match(hosts.find(({ id }) => id === "swac").errors.queue, /connection refused/u);
+  assert.ok(hosts.find(({ id }) => id === "swac").snapshot);
+  assert.ok(hosts.find(({ id }) => id === "macstudio").queue);
+});
+
+test("HTTP and malformed payload failures are isolated per endpoint", async () => {
+  const { fetchImpl } = createFetch({ failures: new Map([
+    ["http://mriczo:18886/queue", 503],
+    ["http://swac:18886/snapshot", 200],
+  ]) });
+  const originalFetch = fetchImpl;
+  const malformedFetch = async (url, options) => {
+    if (String(url) === "http://swac:18886/snapshot") {
+      return new Response("not json", { status: 200 });
+    }
+    return originalFetch(url, options);
+  };
+  const { hosts } = await collectHousekeeperStatus({ fetchImpl: malformedFetch });
+
+  assert.match(hosts.find(({ id }) => id === "mriczo").errors.queue, /503/u);
+  assert.match(hosts.find(({ id }) => id === "swac").errors.snapshot, /JSON/u);
+  assert.ok(hosts.find(({ id }) => id === "swac").queue);
+});
+
+test("endpoint timeouts report the configured bound", async () => {
+  const { fetchImpl } = createFetch({ failures: new Map([
+    ["http://mriczo:18886/queue", new DOMException("request timed out", "TimeoutError")],
+  ]) });
+  const { hosts } = await collectHousekeeperStatus({ fetchImpl, timeoutMs: 1_234 });
+
+  assert.match(hosts.find(({ id }) => id === "mriczo").errors.queue, /1,?234ms/u);
+});
+
+test("human-readable report includes counts, job status, GPU, and runtime", async () => {
+  const { fetchImpl } = createFetch();
+  const result = await collectHousekeeperStatus({ fetchImpl });
+  const output = renderStatus(result, new Date("2026-12-13T20:00:00.000Z"));
+
+  assert.match(output, /Housekeeper fleet status/u);
+  assert.match(output, /mriczo \(mriczo\) · QUEUE BUSY/u);
+  assert.match(output, /SWAC \(swac\) · QUEUE IDLE/u);
+  assert.match(output, /Queued: 2 · running: 1/u);
+  assert.match(output, /local-1 · running · ollama · model qwen3\.5:9b/u);
+  assert.doesNotMatch(output, /forwarded-1/u);
+  assert.match(output, /VRAM 8,192\/24,576 MB · 16,384 MB free · GPU 65%/u);
+  assert.match(output, /ollama · ready · loaded · model qwen3\.5:9b · GPU observed/u);
+  assert.match(output, /SWAC \(swac\)/u);
+  assert.match(output, /Mac Studio \(macstudio\)/u);
+});
+
+test("CLI returns failure after printing all hosts when one host is unavailable", async () => {
+  const { fetchImpl } = createFetch({
+    failures: new Map([["http://swac:18886/health", new Error("host is down")]]),
+  });
+  let output = "";
+  const exitCode = await main({ fetchImpl, write: (text) => { output += text; } });
+
+  assert.equal(exitCode, 1);
+  assert.match(output, /mriczo \(mriczo\)/u);
+  assert.match(output, /SWAC \(swac\)/u);
+  assert.match(output, /Mac Studio \(macstudio\)/u);
+  assert.match(output, /host is down/u);
+});

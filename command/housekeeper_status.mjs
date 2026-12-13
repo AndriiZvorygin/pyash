@@ -1,0 +1,269 @@
+#!/usr/bin/env node
+
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+export const REQUEST_TIMEOUT_MS = 5_000;
+export const HOSTS = Object.freeze([
+  Object.freeze({ id: "mriczo", label: "mriczo", baseUrl: "http://mriczo:18886" }),
+  Object.freeze({ id: "swac", label: "SWAC", baseUrl: "http://swac:18886" }),
+  Object.freeze({ id: "macstudio", label: "Mac Studio", baseUrl: "http://macstudio:18886" }),
+]);
+
+const ENDPOINTS = Object.freeze(["health", "queue", "snapshot"]);
+const numberFormatter = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
+
+function isRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function textOrNull(value) {
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+function numberOrNull(value) {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function booleanOrNull(value) {
+  return typeof value === "boolean" ? value : null;
+}
+
+function errorMessage(error, timeoutMs) {
+  if (error?.name === "TimeoutError" || error?.name === "AbortError") return `timed out after ${timeoutMs}ms`;
+  return error?.message ?? String(error);
+}
+
+async function getJson(url, { fetchImpl, timeoutMs }) {
+  const response = await fetchImpl(url, {
+    method: "GET",
+    redirect: "error",
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!response?.ok) {
+    const status = response?.status ?? "unknown";
+    const statusText = textOrNull(response?.statusText);
+    throw new Error(`HTTP ${status}${statusText ? ` ${statusText}` : ""}`);
+  }
+
+  let payload;
+  try {
+    payload = JSON.parse(await response.text());
+  } catch (error) {
+    throw new Error(`invalid JSON response: ${error?.message ?? String(error)}`);
+  }
+  if (!isRecord(payload)) throw new Error("invalid JSON response: expected an object");
+  return payload;
+}
+
+function normalizeHealth(payload) {
+  return {
+    status: textOrNull(payload.status) ?? "unknown",
+    ready: booleanOrNull(payload.ready),
+    acceptingJobs: booleanOrNull(payload.acceptingJobs),
+    dispatchPaused: booleanOrNull(payload.dispatchPaused),
+  };
+}
+
+function normalizeSnapshot(payload) {
+  const devices = Array.isArray(payload.devices) ? payload.devices : [];
+  const executionSlots = Array.isArray(payload.executionSlots) ? payload.executionSlots : [];
+  const runtimes = Array.isArray(payload.runtimes) ? payload.runtimes : [];
+
+  return {
+    devices: devices.filter(isRecord).map((device) => ({
+      deviceId: textOrNull(device.deviceId) ?? "unknown",
+      vramTotalMb: numberOrNull(device.vramTotalMb),
+      vramUsedMb: numberOrNull(device.vramUsedMb),
+      vramFreeMb: numberOrNull(device.vramFreeMb),
+      gpuUtilization: numberOrNull(device.gpuUtilization),
+    })),
+    executionSlots: executionSlots.filter(isRecord).map((slot) => ({
+      deviceId: textOrNull(slot.deviceId) ?? "unknown",
+      busy: booleanOrNull(slot.busy),
+      jobCount: Array.isArray(slot.jobs) ? slot.jobs.length : null,
+    })),
+    runtimes: runtimes.filter(isRecord).map((runtime) => ({
+      runtimeName: textOrNull(runtime.runtimeName) ?? "unknown",
+      status: textOrNull(runtime.status) ?? "unknown",
+      loaded: booleanOrNull(runtime.loaded),
+      model: textOrNull(runtime.model),
+      gpuObserved: booleanOrNull(runtime.gpuObserved),
+    })),
+  };
+}
+
+function normalizeQueue(payload, hostId, runtimes) {
+  if (!Array.isArray(payload.jobs)) throw new Error("invalid queue response: jobs must be an array");
+  const localJobs = payload.jobs.filter((job) => isRecord(job) && job.executionHostId === hostId);
+
+  return {
+    localQueuedCount: numberOrNull(payload.localQueuedCount),
+    localRunningCount: numberOrNull(payload.localRunningCount),
+    dispatchPaused: booleanOrNull(payload.dispatchPaused),
+    jobs: localJobs.map((job) => {
+      const runtimeName = textOrNull(job.runtimeName) ?? "unknown";
+      const runtimeModel = runtimes.find((runtime) => runtime.runtimeName === runtimeName)?.model;
+      return {
+        id: textOrNull(job.remoteJobId) ?? textOrNull(job.jobId) ?? textOrNull(job.id) ?? "unknown",
+        status: textOrNull(job.status) ?? "unknown",
+        runtimeName,
+        model: textOrNull(job.model) ?? textOrNull(job.modelName) ?? runtimeModel ?? textOrNull(job.profileName),
+        executionHostId: hostId,
+      };
+    }),
+  };
+}
+
+async function readEndpoint(host, endpoint, options) {
+  const payload = await getJson(`${host.baseUrl}/${endpoint}`, options);
+  if (endpoint === "health") return normalizeHealth(payload);
+  if (endpoint === "queue") return payload;
+  return normalizeSnapshot(payload);
+}
+
+export async function collectHousekeeperStatus({
+  fetchImpl = globalThis.fetch,
+  timeoutMs = REQUEST_TIMEOUT_MS,
+} = {}) {
+  if (typeof fetchImpl !== "function") throw new TypeError("fetch implementation is required");
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new TypeError("timeoutMs must be a positive integer");
+
+  const hosts = await Promise.all(HOSTS.map(async (host) => {
+    const errors = {};
+    const values = {};
+    await Promise.all(ENDPOINTS.map(async (endpoint) => {
+      try {
+        values[endpoint] = await readEndpoint(host, endpoint, { fetchImpl, timeoutMs });
+      } catch (error) {
+        errors[endpoint] = errorMessage(error, timeoutMs);
+      }
+    }));
+
+    const snapshot = values.snapshot ?? null;
+    const runtimes = snapshot?.runtimes ?? [];
+    let queue = null;
+    if (values.queue) {
+      try {
+        queue = normalizeQueue(values.queue, host.id, runtimes);
+      } catch (error) {
+        errors.queue = errorMessage(error, timeoutMs);
+      }
+    }
+
+    return {
+      id: host.id,
+      label: host.label,
+      health: values.health ?? null,
+      queue,
+      snapshot,
+      errors,
+    };
+  }));
+
+  return { checkedAt: new Date().toISOString(), hosts };
+}
+
+function formatMb(value) {
+  return value === null ? "?" : numberFormatter.format(value);
+}
+
+function hostState(host) {
+  if (host.health?.ready === false || host.health?.acceptingJobs === false) return "NOT READY";
+  if (Object.keys(host.errors).length > 0) return "PARTIAL";
+  if (!host.queue || host.queue.localQueuedCount === null || host.queue.localRunningCount === null) return "UNKNOWN";
+  if (host.queue.localQueuedCount > 0 || host.queue.localRunningCount > 0) return "QUEUE BUSY";
+  return "QUEUE IDLE";
+}
+
+function formatHealth(host) {
+  if (host.errors.health) return `unavailable (${host.errors.health})`;
+  if (!host.health) return "unavailable";
+  const parts = [host.health.status];
+  if (host.health.ready !== null) parts.push(host.health.ready ? "ready" : "not ready");
+  if (host.health.acceptingJobs !== null) parts.push(host.health.acceptingJobs ? "accepting jobs" : "not accepting jobs");
+  return parts.join(" · ");
+}
+
+function renderQueue(host, lines) {
+  if (host.errors.queue) {
+    lines.push(`  Queue: unavailable (${host.errors.queue})`);
+    return;
+  }
+  if (!host.queue) {
+    lines.push("  Queue: unavailable");
+    return;
+  }
+  lines.push(`  Queued: ${host.queue.localQueuedCount ?? "?"} · running: ${host.queue.localRunningCount ?? "?"}${host.queue.dispatchPaused === null ? "" : ` · dispatch ${host.queue.dispatchPaused ? "paused" : "active"}`}`);
+  if (host.queue.jobs.length === 0) {
+    lines.push("  Jobs: none assigned locally");
+  } else {
+    for (const job of host.queue.jobs) {
+      lines.push(`  ${job.id} · ${job.status} · ${job.runtimeName}${job.model ? ` · model ${job.model}` : ""}`);
+    }
+  }
+}
+
+function renderSnapshot(host, lines) {
+  if (host.errors.snapshot) {
+    lines.push(`  Snapshot: unavailable (${host.errors.snapshot})`);
+    return;
+  }
+  if (!host.snapshot) {
+    lines.push("  Snapshot: unavailable");
+    return;
+  }
+  for (const device of host.snapshot.devices) {
+    const gpu = device.gpuUtilization === null ? "GPU n/a" : `GPU ${formatMb(device.gpuUtilization)}%`;
+    lines.push(`  ${device.deviceId}: VRAM ${formatMb(device.vramUsedMb)}/${formatMb(device.vramTotalMb)} MB · ${formatMb(device.vramFreeMb)} MB free · ${gpu}`);
+  }
+  for (const slot of host.snapshot.executionSlots) {
+    const busy = slot.busy === null ? "state unknown" : slot.busy ? "busy" : "idle";
+    const jobs = slot.jobCount === null ? "" : ` · ${slot.jobCount} slot jobs`;
+    lines.push(`  Slot ${slot.deviceId}: ${busy}${jobs}`);
+  }
+  for (const runtime of host.snapshot.runtimes) {
+    const parts = [runtime.runtimeName, runtime.status];
+    if (runtime.loaded !== null) parts.push(runtime.loaded ? "loaded" : "not loaded");
+    if (runtime.model) parts.push(`model ${runtime.model}`);
+    if (runtime.gpuObserved !== null) parts.push(runtime.gpuObserved ? "GPU observed" : "GPU not observed");
+    lines.push(`  Runtime: ${parts.join(" · ")}`);
+  }
+}
+
+export function renderStatus(result, now = new Date()) {
+  const timestamp = now instanceof Date ? now.toISOString() : new Date(now).toISOString();
+  const lines = [`Housekeeper fleet status · ${timestamp}`];
+  for (const host of result.hosts) {
+    lines.push(`\n${host.label} (${host.id}) · ${hostState(host)}`);
+    lines.push(`  Health: ${formatHealth(host)}`);
+    renderQueue(host, lines);
+    renderSnapshot(host, lines);
+    for (const [endpoint, message] of Object.entries(host.errors)) {
+      if (!["health", "queue", "snapshot"].includes(endpoint)) lines.push(`  ${endpoint}: ${message}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+export async function main({
+  fetchImpl = globalThis.fetch,
+  write = (text) => process.stdout.write(text),
+  timeoutMs = REQUEST_TIMEOUT_MS,
+} = {}) {
+  const result = await collectHousekeeperStatus({ fetchImpl, timeoutMs });
+  write(`${renderStatus(result)}\n`);
+  return result.hosts.some((host) => Object.keys(host.errors).length > 0) ? 1 : 0;
+}
+
+const invokedDirectly = process.argv[1]
+  && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
+
+if (invokedDirectly) {
+  try {
+    process.exitCode = await main();
+  } catch (error) {
+    process.stderr.write(`${error?.stack ?? error?.message ?? String(error)}\n`);
+    process.exitCode = 1;
+  }
+}
