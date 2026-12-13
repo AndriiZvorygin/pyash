@@ -582,6 +582,46 @@ class HousekeeperDurableQueueTests(unittest.TestCase):
     self.assertIn("different job content", mismatched["error"])
     self.assertEqual(len(server._JOBS), 1)
 
+  def test_submit_retries_transient_retryable_route_until_owner_probe_lands(self):
+    payload = {
+      "handleId": "transient-route-handle", "runtimeName": "test-runtime",
+      "profileName": "test-profile", "jobSpec": {"kind": "test-job"}
+    }
+    retryable = {
+      "selected": None, "retryable": True,
+      "reason": "session-affinity owner capacity is still being refreshed"
+    }
+    resolved = {
+      "selected": {"hostId": "mriczo", "deviceId": "gpu0", "score": 1, "reason": "test"},
+      "forwarded": False
+    }
+    with patch.object(server, "select_route", side_effect=[retryable, resolved]) as select_route, \
+         patch.object(server, "_ROUTE_RETRY_BUDGET_SEC", 2.0), \
+         patch.object(server, "_ROUTE_RETRY_INTERVAL_SEC", 0.01):
+      accepted = server.submit_job(payload, {"test-runtime": {}}, "mriczo")
+
+    self.assertTrue(accepted["accepted"])
+    self.assertEqual(server._JOBS[accepted["remoteJobId"]]["status"], "queued")
+    self.assertGreaterEqual(select_route.call_count, 2)
+
+  def test_submit_gives_up_on_persistently_retryable_route(self):
+    payload = {
+      "handleId": "stuck-route-handle", "runtimeName": "test-runtime",
+      "profileName": "test-profile", "jobSpec": {"kind": "test-job"}
+    }
+    retryable = {
+      "selected": None, "retryable": True,
+      "reason": "peer route discovery is still refreshing"
+    }
+    with patch.object(server, "select_route", return_value=retryable), \
+         patch.object(server, "_ROUTE_RETRY_BUDGET_SEC", 0.05), \
+         patch.object(server, "_ROUTE_RETRY_INTERVAL_SEC", 0.01):
+      result = server.submit_job(payload, {"test-runtime": {}}, "mriczo")
+
+    self.assertFalse(result["accepted"])
+    self.assertTrue(result["retryable"])
+    self.assertEqual(server._JOBS, {})
+
   def test_restart_restores_active_jobs_and_keeps_terminal_records_archived(self):
     base = {
       "runtimeName": "test-runtime", "profileName": "test-profile",

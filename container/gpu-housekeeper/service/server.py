@@ -58,6 +58,12 @@ _PEER_ROUTE_WAIT_SEC = 0.075
 _QWEN4_PEER_ROUTE_WAIT_SEC = 0.24
 _QWEN4_BUSY_PEER_ROUTE_WAIT_SEC = 0.75
 _PEER_ROUTE_MAX_INFLIGHT = 128
+# Transient no-route states (peer probes still in flight) resolve as the async
+# probe lands and fills the route cache; submissions wait this long, bounded,
+# before reporting retryable instead of failing the turn outright. Keep the
+# budget below the client's 30s /submit timeout.
+_ROUTE_RETRY_BUDGET_SEC = 10.0
+_ROUTE_RETRY_INTERVAL_SEC = 0.25
 _LATENCY_LOCK = threading.Lock()
 _LATENCY_OBSERVATIONS = deque(maxlen=1024)
 
@@ -4468,6 +4474,15 @@ def submit_job(
         route = select_route(payload, job, runtime_registry, selected_host)
     else:
       route = select_route(payload, job, runtime_registry, selected_host)
+    if not route.get("selected") and route.get("retryable"):
+      # The blocking reason is a peer probe still in flight (for example the
+      # session-affinity owner's capacity being refreshed). The probe completes
+      # asynchronously and fills the route cache, so retry selection within a
+      # bounded budget instead of failing the turn outright.
+      retry_deadline = time.monotonic() + _ROUTE_RETRY_BUDGET_SEC
+      while not route.get("selected") and route.get("retryable") and time.monotonic() < retry_deadline:
+        time.sleep(_ROUTE_RETRY_INTERVAL_SEC)
+        route = select_route(payload, job, runtime_registry, selected_host)
     selected = route.get("selected") or {}
     qwen4_route_reserved = normalize_text(route.get("selectionPolicy")).startswith("qwen4-pool-")
     if route.get("forwarded"):
