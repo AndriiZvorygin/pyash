@@ -227,6 +227,45 @@ test("projects DSH image blocks to OpenAI image_url data URLs with an offloaded 
   ]);
 });
 
+test("keeps the newest eight of fifteen images and tells the model what was omitted", async () => {
+  const ids = Array.from({ length: 15 }, (_, index) => `sha256:image-${index + 1}`);
+  const reads = [];
+  const attachments = {
+    readImageRequest: async (ref) => {
+      reads.push(ref.attachmentId);
+      return { data: Buffer.from(ref.attachmentId), mediaType: "image/jpeg" };
+    }
+  };
+  const payload = await buildOpenAiPayload({
+    model: "qwen4",
+    messages: [{
+      role: "user",
+      content: [
+        { type: "text", text: "Compare all of these images." },
+        ...ids.map((attachmentId, index) => ({
+          type: "image",
+          attachment: { attachmentId, mediaType: "image/jpeg", width: 100, height: 100 },
+          offloaded: false,
+          index
+        }))
+      ]
+    }]
+  }, { attachments });
+
+  assert.deepEqual([...reads].sort(), ids.slice(-8).sort());
+  const userMessage = payload.messages.find((message) => message.role === "user");
+  const images = userMessage.content.filter((part) => part.type === "image_url");
+  const omissions = userMessage.content.filter((part) => part.type === "text" && part.text.includes("omitted"));
+  assert.equal(images.length, 8);
+  assert.equal(omissions.length, 7);
+  assert.match(omissions[0].text, /image 1 of 15.*omitted/i);
+  assert.ok(images.every((part, index) => part.image_url.url.includes(Buffer.from(ids[index + 7]).toString("base64"))));
+  assert.ok(payload.messages.some((message) => message.role === "system"
+    && /15 images/i.test(message.content)
+    && /do not infer/i.test(message.content)
+    && /resend.*at most 8/i.test(message.content)));
+});
+
 test("preserves streamed deltas and cancels the accepted job when DSH aborts", async () => {
   const controller = new AbortController();
   const paths = [];

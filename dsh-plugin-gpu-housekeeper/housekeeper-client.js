@@ -45,25 +45,24 @@ function imageTarget(attachment) {
   };
 }
 
-/** Read each retained image once through the durable attachment service, as one request version per attachment. */
+/** Keep the newest images that fit the route and mark earlier images as omitted. */
 async function prepareRequestImages(messages, attachments, signal) {
   const blocks = imageBlocksOf(messages);
   const retained = blocks.filter((block) => block.offloaded !== true);
-  if (retained.length > IMAGE_MAX_PER_REQUEST) {
-    throw new HousekeeperError(
-      `The Qwen4 route forwards at most ${IMAGE_MAX_PER_REQUEST} images per request; ${retained.length} were submitted`,
-      { code: "UNSUPPORTED_CONTENT" }
-    );
-  }
+  const omittedCount = Math.max(0, retained.length - IMAGE_MAX_PER_REQUEST);
+  const omittedBlocks = new Map(
+    retained.slice(0, omittedCount).map((block, index) => [block, index + 1])
+  );
+  const selected = retained.slice(omittedCount);
   const versions = new Map();
-  await Promise.all(retained.map(async (block) => {
+  await Promise.all(selected.map(async (block) => {
     const attachment = block.attachment;
     if (!attachment || typeof attachment !== "object") {
       throw new HousekeeperError("Image attachment metadata is missing from the DSH request", { code: "INVALID_REQUEST" });
     }
     versions.set(attachment.attachmentId, await attachments.readImageRequest(attachment, imageTarget(attachment), signal));
   }));
-  return versions;
+  return { versions, omittedBlocks, omittedCount, totalImages: retained.length };
 }
 
 function textOf(content) {
@@ -140,7 +139,15 @@ function openAiMessage(message, images) {
       parts.push({ type: "text", text: `[image omitted: ${attachment.mediaType ?? "image"} ${attachment.width ?? "?"}x${attachment.height ?? "?"}]` });
       continue;
     }
-    const version = images.get(block.attachment?.attachmentId);
+    const omittedImageNumber = images.omittedBlocks.get(block);
+    if (omittedImageNumber) {
+      parts.push({
+        type: "text",
+        text: `[image ${omittedImageNumber} of ${images.totalImages} omitted: only the ${IMAGE_MAX_PER_REQUEST} most recent images in this request were attached]`
+      });
+      continue;
+    }
+    const version = images.versions.get(block.attachment?.attachmentId);
     if (!version) {
       throw new HousekeeperError("Image attachment was not prepared for the Housekeeper submission", { code: "INVALID_REQUEST" });
     }
@@ -164,6 +171,14 @@ export async function buildOpenAiPayload(options, { defaultMaxTokens, attachment
   for (const message of options.messages ?? []) {
     const projected = openAiMessage(message, images);
     if (projected) messages.push(projected);
+  }
+  if (images?.omittedCount) {
+    const instructionIndex = messages.findIndex((message) => message.role !== "system");
+    const omittedWord = images.omittedCount === 1 ? "image is" : "images are";
+    messages.splice(instructionIndex < 0 ? messages.length : instructionIndex, 0, {
+      role: "system",
+      content: `Image-input limit: the request contained ${images.totalImages} images, but this route can include at most ${IMAGE_MAX_PER_REQUEST}. Only the ${IMAGE_MAX_PER_REQUEST} most recent images were attached; ${images.omittedCount} earlier ${omittedWord} marked in the conversation. Do not infer or guess the contents of omitted images. If they are needed, tell the user they were not received and ask them to resend them in batches of at most ${IMAGE_MAX_PER_REQUEST}; otherwise answer using the images that were included.`
+    });
   }
 
   const payload = {
