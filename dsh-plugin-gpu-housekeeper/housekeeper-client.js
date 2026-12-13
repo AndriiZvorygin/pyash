@@ -37,7 +37,11 @@ function imageTarget(attachment) {
   return {
     width: Math.max(1, Math.floor((attachment.width || 1) * scale)),
     height: Math.max(1, Math.floor((attachment.height || 1) * scale)),
-    maxBytes: IMAGE_MAX_ENCODED_BYTES
+    // DSH request-image-v7 splits the byte budget: imageTargetBytes is the soft
+    // encoded-byte target the quality ladder aims at, maxImageBytes the hard
+    // ceiling. This route accepts one 2 MiB image per request, so both match.
+    maxImageBytes: IMAGE_MAX_ENCODED_BYTES,
+    imageTargetBytes: IMAGE_MAX_ENCODED_BYTES
   };
 }
 

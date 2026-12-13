@@ -194,7 +194,10 @@ test("projects DSH image blocks to OpenAI image_url data URLs with an offloaded 
   const attachments = {
     readImageRequest: async (ref, target, signal) => {
       assert.equal(ref.attachmentId, "sha256:9f0d");
-      assert.ok(target.width <= 1024 * 1024 && target.maxBytes === 2 * 1024 * 1024);
+      assert.ok(target.width <= 1024 * 1024);
+      assert.equal(target.maxImageBytes, 2 * 1024 * 1024);
+      assert.equal(target.imageTargetBytes, 2 * 1024 * 1024);
+      assert.equal(target.maxBytes, undefined);
       return { data: Buffer.from("fake-bytes"), mediaType: "image/jpeg", bytes: 10, width: 100, height: 100 };
     }
   };
