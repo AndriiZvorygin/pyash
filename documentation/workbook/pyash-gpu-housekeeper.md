@@ -92,6 +92,28 @@ only `inputs.text` is not a complete ComfyUI graph. Use the high-level `draw`
 ceremony when starting from a natural-language description so the selected
 workflow can be loaded and its prompt node patched correctly.
 
+## Service operations
+
+- `/maintenance/drain` and `/maintenance/resume` accept loopback clients only.
+  Docker port publishing rewrites the source address, so a host-side `curl` to
+  the published port gets 403; run the request from inside the container with
+  `docker exec <container> python3 -c ...` against `127.0.0.1:18886`. Remote
+  peers always get 403; each host must drain itself.
+- Deployment patterns per host: mriczo uses
+  `GPU_HOUSEKEEPER_DRAIN_TIMEOUT_SEC=60 bash container/gpu-housekeeper/command/soft-restart.sh`
+  (drain, rebuild image, recreate). SWAC runs the `gpu-housekeeper` container:
+  drain from inside it, `docker cp` the new `server.py` to
+  `/service/server.py`, then `docker restart`. Mac Studio runs a bare process
+  with no supervisor: drain locally, back up `server.py`, replace it, kill the
+  old pid, wait for port 18886 to free, then relaunch with the captured
+  environment (capture with `ps -p <pid> -wwwE -o command=`; tokens after the
+  argv are `KEY=VALUE`) and verify `/health`, one listener, and
+  `/runtime/strata` `visionAvailable` afterwards.
+- Submission route selection retries transient no-route states (peer probes
+  still in flight, session-affinity owner capacity refreshing) for a bounded
+  budget before reporting retryable, so brief probe latency does not fail a
+  turn.
+
 ## Agent checklist
 
 - Use a unique, descriptive `su name` for every durable GPU handle.
