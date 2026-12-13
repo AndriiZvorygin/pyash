@@ -48,6 +48,7 @@ _PEER_ROUTE_STATS = {"cacheHits": 0, "probeDeferrals": 0, "completedProbes": 0}
 _QWEN4_ROUTE_LOCK = threading.RLock()
 _QWEN4_ROUTE_RESERVATIONS: Dict[str, list[float]] = {}
 _QWEN4_ROUTE_RESERVATION_SEC = 5.0
+_QWEN4_AFFINITY_REHOME_MIN_SAVINGS_SEC = 30.0
 _SESSION_AFFINITY: OrderedDict[str, Dict[str, Any]] = OrderedDict()
 _SESSION_AFFINITY_PERSIST_EVENT = threading.Event()
 _SESSION_AFFINITY_PERSIST_LOCK = threading.Lock()
@@ -3159,6 +3160,51 @@ def is_logical_qwen4_pool_job(job: Dict[str, Any]) -> bool:
   return any(normalize_text(name).lower() == "qwen4" for name in names)
 
 
+def qwen4_candidate_wait_seconds(candidate: Dict[str, Any]) -> Optional[float]:
+  """Estimate how long before a Qwen4 job can start on this candidate."""
+  if not candidate.get("available") or candidate.get("deferable"):
+    return None
+  call_seconds = candidate.get("estimatedCallSeconds")
+  if not isinstance(call_seconds, (int, float)) or not math.isfinite(float(call_seconds)) or float(call_seconds) <= 0:
+    return None
+  if candidate.get("warm"):
+    load_seconds = 0.0
+  else:
+    estimate = candidate.get("estimatedLoadSeconds")
+    if not isinstance(estimate, (int, float)) or not math.isfinite(float(estimate)) or float(estimate) < 0:
+      return None
+    load_seconds = float(estimate)
+  try:
+    queued = max(0, int(candidate.get("queueDepth") or 0))
+  except (TypeError, ValueError):
+    return None
+  active = 1 if candidate.get("activeSlotBusy", candidate.get("busy")) else 0
+  return load_seconds + (queued + active) * float(call_seconds)
+
+
+def qwen4_lower_wait_alternate(
+  owner: Optional[Dict[str, Any]],
+  candidates: List[Dict[str, Any]]
+) -> Optional[tuple[Dict[str, Any], float, float]]:
+  """Find a non-owner with a materially shorter estimated wait than the owner."""
+  if not owner or owner.get("immediate"):
+    return None
+  owner_wait = qwen4_candidate_wait_seconds(owner)
+  if owner_wait is None:
+    return None
+  alternatives = []
+  for candidate in candidates:
+    if candidate.get("sessionAffinity") or not candidate.get("available"):
+      continue
+    wait_seconds = qwen4_candidate_wait_seconds(candidate)
+    if wait_seconds is None:
+      continue
+    savings = owner_wait - wait_seconds
+    if savings >= _QWEN4_AFFINITY_REHOME_MIN_SAVINGS_SEC:
+      alternatives.append((candidate, owner_wait, wait_seconds))
+  return min(alternatives, key=lambda item: (item[2], int(item[0].get("queueDepth") or 0))) if alternatives else None
+
+
 def qwen4_route_reservation_count(host_id: str, now: Optional[float] = None) -> int:
   host = normalize_text(host_id).lower()
   if not host:
@@ -3669,7 +3715,8 @@ def select_route(payload: Dict[str, Any], job: Dict[str, Any], runtime_registry:
     and item.get("immediate")
     and not item.get("sessionAffinity")
   ]
-  can_rehome_affinity = qwen4_pool_job and bool(alternate_immediate)
+  queue_rehome = qwen4_lower_wait_alternate(owner, candidates) if qwen4_pool_job else None
+  can_rehome_affinity = qwen4_pool_job and bool(alternate_immediate or queue_rehome)
   owner_probe_pending = bool(affinity_host and affinity_host in pending_peer_hosts)
   active_affinity_job = session_affinity_has_active_job(affinity_id)
 
@@ -3717,6 +3764,7 @@ def select_route(payload: Dict[str, Any], job: Dict[str, Any], runtime_registry:
         if host_reservations:
           item = {
             **item,
+            "activeSlotBusy": bool(item.get("busy")),
             "busy": True,
             "immediate": False,
             "queueDepth": int(item.get("queueDepth") or 0) + host_reservations,
@@ -3732,7 +3780,8 @@ def select_route(payload: Dict[str, Any], job: Dict[str, Any], runtime_registry:
         item for item in balanced_candidates
         if item.get("available") and item.get("immediate") and not item.get("sessionAffinity")
       ]
-      if balanced_owner and not balanced_alternates:
+      balanced_queue_rehome = qwen4_lower_wait_alternate(balanced_owner, balanced_candidates)
+      if balanced_owner and not balanced_alternates and not balanced_queue_rehome:
         return {
           "selected": balanced_owner,
           "candidates": balanced_candidates,
@@ -3787,17 +3836,26 @@ def select_route(payload: Dict[str, Any], job: Dict[str, Any], runtime_registry:
             reason = "new Qwen4 sessions use an immediately executable host"
             selection_policy = "qwen4-pool-immediate"
         else:
-          available = [item for item in balanced_candidates if item.get("available")]
-          selected = min(available, key=lambda item: (
-            int(item.get("queueDepth") or 0),
-            int(item.get("reservationCount") or 0),
-            -int(item.get("score") or 0),
-            -float(item.get("measuredTokensPerSecond") or item.get("benchmarkTokensPerSecond") or 0),
-            -int(item.get("routePriority") or 0),
-            normalize_text(item.get("hostId")).lower()
-          ))
-          reason = "all eligible Qwen4 hosts are occupied; queueing on the least-loaded host"
-          selection_policy = "qwen4-pool-queue"
+          if balanced_queue_rehome:
+            selected, owner_wait, alternate_wait = balanced_queue_rehome
+            reason = (
+              f"session cache owner estimated wait is {owner_wait:.0f}s; "
+              f"replay the submitted transcript on {normalize_text(selected.get('hostId'))} "
+              f"with a lower estimated wait of {alternate_wait:.0f}s"
+            )
+            selection_policy = "qwen4-pool-session-rehome"
+          else:
+            available = [item for item in balanced_candidates if item.get("available")]
+            selected = min(available, key=lambda item: (
+              int(item.get("queueDepth") or 0),
+              int(item.get("reservationCount") or 0),
+              -int(item.get("score") or 0),
+              -float(item.get("measuredTokensPerSecond") or item.get("benchmarkTokensPerSecond") or 0),
+              -int(item.get("routePriority") or 0),
+              normalize_text(item.get("hostId")).lower()
+            ))
+            reason = "all eligible Qwen4 hosts are occupied; queueing on the least-loaded host"
+            selection_policy = "qwen4-pool-queue"
         reserve_qwen4_route(selected.get("hostId"))
         return {
           "selected": selected,

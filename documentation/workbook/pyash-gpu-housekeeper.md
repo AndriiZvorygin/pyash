@@ -113,6 +113,11 @@ workflow can be loaded and its prompt node patched correctly.
   still in flight, session-affinity owner capacity refreshing) for a bounded
   budget before reporting retryable, so brief probe latency does not fail a
   turn.
+- Qwen4 session affinity is soft under congestion: an available, idle owner is
+  preferred to reuse its conversation cache. If the owner is busy and another
+  eligible host's estimated start delay is at least 30 seconds lower, the full
+  submitted transcript is rehomed there. Turns with an earlier active turn for
+  the same session remain on the owner so they cannot execute out of order.
 
 ## Agent checklist
 
