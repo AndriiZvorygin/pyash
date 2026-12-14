@@ -56,13 +56,23 @@ class HousekeeperServerConfigTests(unittest.TestCase):
 
   def test_request_threads_are_bounded_per_server(self):
     class StubServer:
-      def __init__(self, *_args):
+      def __init__(self, *_args, **_kwargs):
         self.request_slots = None
+        self.request_queue_size = None
+
+      def server_bind(self):
+        self.bound = True
+
+      def server_activate(self):
+        self.activated = True
 
     with patch.object(server, "housekeeper_server_class", return_value=StubServer):
       bounded = server.create_housekeeper_server("127.0.0.1", 18886)
     self.assertIsNotNone(bounded.request_slots)
     self.assertEqual(bounded.request_slots._value, server.MAX_REQUEST_THREADS)
+    # A backlog of the default 5 drops connections under any burst of probes.
+    self.assertEqual(bounded.request_queue_size, server.REQUEST_BACKLOG)
+    self.assertTrue(bounded.bound and bounded.activated)
 
   def test_handler_releases_its_slot_after_each_request(self):
     slots = threading.BoundedSemaphore(2)

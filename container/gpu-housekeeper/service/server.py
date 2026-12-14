@@ -11256,8 +11256,12 @@ def housekeeper_server_class(host: str):
 
 
 def create_housekeeper_server(host: str, port: int) -> ThreadingHTTPServer:
-  server = housekeeper_server_class(host)((host, port), Handler)
+  """Bind the listener with a short queue, so stalled clients fail fast instead of piling up."""
+  server = housekeeper_server_class(host)((host, port), Handler, bind_and_activate=False)
+  server.request_queue_size = REQUEST_BACKLOG
   server.request_slots = threading.BoundedSemaphore(MAX_REQUEST_THREADS)
+  server.server_bind()
+  server.server_activate()
   return server
 
 
@@ -11277,6 +11281,9 @@ DEFAULT_OPEN_FILE_LIMIT = 65536
 # Each request costs a thread and a socket. Peers answer slowly under load, so an
 # unbounded pool turns a slow peer into thousands of threads and exhausts memory.
 MAX_REQUEST_THREADS = 128
+# The default listen backlog of 5 drops connections under any burst and turns a
+# filtered SYN into a silent retry stall; a modest queue absorbs probe traffic.
+REQUEST_BACKLOG = 128
 
 
 def raise_open_file_limit() -> None:
