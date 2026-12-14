@@ -38,11 +38,17 @@ _JOB_REHOME_EVENTS: Dict[str, threading.Event] = {}
 _JOB_REHOME_TARGETS: Dict[str, Dict[str, Any]] = {}
 _LATENCY_GUIDELINE_STATS: Dict[str, int] = {"requested": 0, "rehomed": 0, "failed": 0}
 _JOB_STATUS_EVENTS: Dict[str, threading.Event] = {}
+# Forwarded proxies still awaiting a terminal peer status. Polling iterates this
+# set instead of every job, so completed records cannot stay "running" unobserved.
+_ACTIVE_FORWARDED_JOB_IDS: set = set()
 _PROFILES: Dict[str, Dict[str, Any]] = {}
 _LOCK = threading.Lock()
 _PEER_ROUTE_LOCK = threading.RLock()
 _PEER_ROUTE_EXECUTOR = ThreadPoolExecutor(max_workers=16, thread_name_prefix="gpu-peer-route")
 _PEER_ROUTE_CACHE: Dict[tuple, Dict[str, Any]] = {}
+# Exact Qwen4 model each peer advertised on its last successful probe, keyed by host.
+_PEER_QWEN4_MODELS: Dict[str, str] = {}
+_PEER_QWEN4_MODELS_LOCK = threading.Lock()
 _PEER_ROUTE_INFLIGHT: Dict[tuple, Any] = {}
 _PEER_ROUTE_STATS = {"cacheHits": 0, "probeDeferrals": 0, "completedProbes": 0}
 _QWEN4_ROUTE_LOCK = threading.RLock()
@@ -320,6 +326,14 @@ DEFAULT_PEER_SUBMIT_RETRY_SECONDS = 300
 DEFAULT_PEER_FAILURE_LIMIT = 3
 DEFAULT_PEER_COOLDOWN_SECONDS = 60
 DEFAULT_PEER_HEALTH_INTERVAL_SECONDS = 15
+# Forwarded proxies are reconciled by one watchdog instead of by client polling,
+# so a job whose client walked away still reaches a terminal state. A proxy's peer
+# keeps terminal records, so a "job not found" only means the peer restarted and
+# lost it after this grace window; the lifetime bound stops a proxy from living forever.
+DEFAULT_FORWARDED_JOB_WATCHDOG_INTERVAL_SECONDS = 5
+DEFAULT_FORWARDED_JOB_WATCHDOG_CONCURRENCY = 8
+DEFAULT_FORWARDED_JOB_MISSING_GRACE_SECONDS = 120
+DEFAULT_FORWARDED_JOB_MAX_LIFETIME_SECONDS = 6 * 60 * 60
 DEFAULT_OLLAMA_MODEL_STORE_PATH = "/root/.ollama"
 DEFAULT_OLLAMA_GPU_STARTUP_GRACE_SECONDS = 60
 DEFAULT_OLLAMA_MIN_GPU_MODEL_FRACTION = 0.99
@@ -786,6 +800,8 @@ def restore_persisted_jobs() -> List[str]:
         _JOBS[remote_job_id] = job
         _JOB_CANCEL_EVENTS[remote_job_id] = threading.Event()
         _JOB_STATUS_EVENTS[remote_job_id] = threading.Event()
+        if forwarded:
+          _ACTIVE_FORWARDED_JOB_IDS.add(remote_job_id)
       restored += 1
   except OSError as err:
     raise RuntimeError(f"active durable queue scan failed: {normalize_text(err)}") from err
@@ -946,6 +962,47 @@ def normalize_model_aliases(value: Any) -> Dict[str, str]:
   return aliases
 
 
+def local_qwen4_model() -> str:
+  """This host's exact Qwen4 model, from the configured alias or the live runtime status."""
+  entry = {}
+  if "Handler" in globals() and isinstance(getattr(Handler, "runtime_registry", None), dict):
+    entry = Handler.runtime_registry.get("strata") or {}
+  aliases = normalize_model_aliases(entry.get("modelAliases"))
+  aliases.update(normalize_model_aliases(os.environ.get("GPU_HOUSEKEEPER_STRATA_MODEL_ALIASES", "{}")))
+  model = normalize_text(aliases.get("qwen4"))
+  if not model:
+    try:
+      model = normalize_text((request_strata_status() or {}).get("model"))
+    except Exception:
+      model = ""
+  return model
+
+
+def qwen4_host_alias_report() -> Dict[str, str]:
+  """Enrolled `qwen4-<host>` names, so callers can pick a host instead of the pool."""
+  local_host_id = normalize_text(getattr(Handler, "host_id", "")).lower() if "Handler" in globals() else ""
+  local_host_id = local_host_id or normalize_text(os.environ.get("COMPUTERNAME") or os.uname().nodename).lower()
+  host_models = [{"hostId": local_host_id, "model": local_qwen4_model()}]
+  for peer_host_id in configured_peers():
+    host_models.append({"hostId": peer_host_id, "model": peer_qwen4_models().get(normalize_text(peer_host_id).lower(), "")})
+  return host_strata_model_aliases("qwen4", host_models)
+
+
+def host_strata_model_aliases(pool_name: str, host_models: List[Dict[str, Any]]) -> Dict[str, str]:
+  """Name each enrolled host's Qwen4 variant `<pool>-<host>` for explicit placement."""
+  pool = normalize_text(pool_name).lower()
+  aliases: Dict[str, str] = {}
+  for item in host_models:
+    if not isinstance(item, dict):
+      continue
+    host_id = normalize_text(item.get("hostId")).lower()
+    model = normalize_text(item.get("model"))
+    if not host_id or not model or not model.lower().startswith(f"{pool}-"):
+      continue
+    aliases[f"{pool}-{host_id}"] = model
+  return aliases
+
+
 def strata_model_aliases(
   runtime_entry: Dict[str, Any], runtime_status: Optional[Dict[str, Any]] = None
 ) -> Dict[str, str]:
@@ -954,6 +1011,32 @@ def strata_model_aliases(
   if configured.lower() == "qwen4" or configured.lower().startswith("qwen4-"):
     aliases.setdefault("qwen4", configured)
   return aliases
+
+
+def host_pinned_pool_alias(name: str) -> str:
+  """`<host>` from a `qwen4-<host>` pin, or "" for the pool name and exact model IDs."""
+  text = normalize_text(name).lower()
+  if not text.startswith("qwen4-") or re.search(r"\d", text[6:]):
+    # Provider IDs such as `qwen4-35b-a3b-compact` carry a quantization suffix.
+    return ""
+  return text[6:].replace("-", ".")
+
+
+def host_strata_model_target(job: Dict[str, Any]) -> Optional[str]:
+  """Return the host named by a `qwen4-<host>` request, or None for pool/exact requests."""
+  if normalize_text(job.get("runtimeName")).lower() != "strata":
+    return None
+  if any(normalize_text(name).lower() == "qwen4" for name in (
+    job.get("modelAlias"), job.get("modelRoutingName")
+  )):
+    return None
+  job_spec = job.get("jobSpec") if isinstance(job.get("jobSpec"), dict) else {}
+  payload = job_spec.get("payload") if isinstance(job_spec.get("payload"), dict) else {}
+  hosts = [host_pinned_pool_alias(job.get("profileName")), host_pinned_pool_alias(payload.get("model"))]
+  pinned = {host for host in hosts if host}
+  # Ambiguous pins (a profile naming one host and a payload model naming another)
+  # keep the normal pool path instead of guessing.
+  return pinned.pop() if len(pinned) == 1 else None
 
 
 def resolve_strata_model(
@@ -971,6 +1054,11 @@ def resolve_strata_model(
     alias = profile.lower()
   elif requested.lower() in aliases:
     alias = requested.lower()
+  elif host_pinned_pool_alias(profile) or host_pinned_pool_alias(requested):
+    # `qwen4-<host>` names a host; the router forwards there. Whichever host
+    # executes resolves the pin to its own variant, because `aliases["qwen4"]`
+    # is this host's Qwen4 model.
+    alias = "qwen4"
   if alias:
     resolved = aliases[alias]
     configured = normalize_text((runtime_status or {}).get("model"))
@@ -1847,6 +1935,52 @@ def peer_health_interval_seconds() -> int:
   except ValueError:
     value = DEFAULT_PEER_HEALTH_INTERVAL_SECONDS
   return max(5, min(300, value))
+
+
+def forwarded_job_watchdog_interval_seconds() -> int:
+  return _env_seconds(
+    "GPU_HOUSEKEEPER_FORWARD_WATCHDOG_INTERVAL_SEC",
+    DEFAULT_FORWARDED_JOB_WATCHDOG_INTERVAL_SECONDS,
+    minimum=1,
+    maximum=300
+  )
+
+
+def forwarded_job_missing_grace_seconds() -> int:
+  return _env_seconds(
+    "GPU_HOUSEKEEPER_FORWARD_MISSING_GRACE_SEC",
+    DEFAULT_FORWARDED_JOB_MISSING_GRACE_SECONDS,
+    minimum=0,
+    maximum=24 * 60 * 60
+  )
+
+
+def forwarded_job_max_lifetime_seconds() -> int:
+  return _env_seconds(
+    "GPU_HOUSEKEEPER_FORWARD_MAX_LIFETIME_SEC",
+    DEFAULT_FORWARDED_JOB_MAX_LIFETIME_SECONDS,
+    minimum=60,
+    maximum=7 * 24 * 60 * 60
+  )
+
+
+def _env_seconds(name: str, default: int, *, minimum: int, maximum: int) -> int:
+  raw = normalize_text(os.environ.get(name))
+  try:
+    value = int(raw) if raw else default
+  except ValueError:
+    value = default
+  return max(minimum, min(maximum, value))
+
+
+def job_age_seconds(job: Dict[str, Any]) -> float:
+  """Age of the accepted job, from the durable intake timestamp the proxy was written with."""
+  submitted_epoch = float(job.get("submittedEpoch") or 0)
+  if submitted_epoch <= 0:
+    submitted_epoch = parse_iso_epoch(job.get("submittedAt"))
+  if submitted_epoch <= 0:
+    return 0.0
+  return max(0.0, time.time() - submitted_epoch)
 
 
 def peer_submit_retry_seconds() -> int:
@@ -2808,6 +2942,20 @@ def peer_snapshot_queue_depth(snapshot: Dict[str, Any]) -> int:
   return max(reported_depth, queued + running)
 
 
+def record_peer_qwen4_model(peer_host_id: str, model: Any) -> None:
+  host = normalize_text(peer_host_id).lower()
+  name = normalize_text(model)
+  if not host or not name:
+    return
+  with _PEER_QWEN4_MODELS_LOCK:
+    _PEER_QWEN4_MODELS[host] = name
+
+
+def peer_qwen4_models() -> Dict[str, str]:
+  with _PEER_QWEN4_MODELS_LOCK:
+    return dict(_PEER_QWEN4_MODELS)
+
+
 def peer_route_candidate(
   peer_host_id: str,
   peer_url: str,
@@ -2839,6 +2987,9 @@ def peer_route_candidate(
         )
       }
   runtimes = snapshot.get("runtimes") if isinstance(snapshot.get("runtimes"), list) else []
+  observed = next((item for item in runtimes if normalize_text(item.get("runtimeName")).lower() == "strata"), None)
+  if isinstance(observed, dict):
+    record_peer_qwen4_model(peer_host_id, observed.get("model"))
   runtime = next((item for item in runtimes if normalize_text(item.get("runtimeName")).lower() == runtime_name), None)
   if not isinstance(runtime, dict):
     return {"hostId": peer_host_id, "url": peer_url, "available": False, "reason": f"runtime not advertised: {runtime_name}"}
@@ -3607,9 +3758,22 @@ def select_route(payload: Dict[str, Any], job: Dict[str, Any], runtime_registry:
     **local,
     "sessionAffinity": not qwen4_pool_job and affinity_host == normalize_text(host_id).lower()
   }
-  target_host_id = normalize_text(payload.get("targetHostId")).lower()
+  # The envelope records the serving host as `executionHostId` before routing, so a
+  # pin can be judged even when the caller passed no explicit host.
+  pinned_host_id = normalize_text(host_strata_model_target(job))
+  local_host_id = normalize_text(host_id).lower() or normalize_text(job.get("executionHostId")).lower()
+  if pinned_host_id and pinned_host_id != local_host_id and pinned_host_id not in configured_peers():
+    return {
+      "selected": None,
+      "candidates": [local],
+      "forwarded": False,
+      "reason": f"{pinned_host_id} is not an enrolled host; cannot place its pinned Qwen4 variant",
+      "selectionPolicy": "explicit-target"
+    }
+  # A `qwen4-<host>` request names its execution host, exactly like an explicit target.
+  target_host_id = normalize_text(payload.get("targetHostId")).lower() or pinned_host_id
   if target_host_id:
-    if target_host_id == normalize_text(host_id).lower():
+    if target_host_id == local_host_id:
       if local.get("available"):
         return {
           "selected": local,
@@ -4006,7 +4170,8 @@ def make_snapshot(host_id: str) -> Dict[str, Any]:
       "peers": [
         {"hostId": peer_host_id, "url": peer_url}
         for peer_host_id, peer_url in configured_peers().items()
-      ]
+      ],
+      "qwen4HostAliases": qwen4_host_alias_report()
     },
     "routingMetrics": routing_metrics()
   }
@@ -4099,6 +4264,7 @@ def forward_job_to_peer(payload: Dict[str, Any], job: Dict[str, Any], route: Dic
     persist_durable_job(job)
     _JOBS[job["remoteJobId"]] = job
     _JOB_STATUS_EVENTS[job["remoteJobId"]] = threading.Event()
+    _ACTIVE_FORWARDED_JOB_IDS.add(job["remoteJobId"])
   return {
     "accepted": True,
     "remoteJobId": job["remoteJobId"],
@@ -4673,6 +4839,51 @@ def publish_job_chunk(remote_job_id: str, chunk: Dict[str, Any]) -> None:
       event.set()
 
 
+def finalize_forwarded_job(remote_job_id: str, message: str, error: Optional[Dict[str, Any]] = None) -> None:
+  """Move an unrecoverable proxy to a terminal state so clients stop waiting on it."""
+  with _LOCK:
+    current = _JOBS.get(remote_job_id)
+    if not current or current.get("status") in {"success", "fail", "cancelled"}:
+      return
+    current["status"] = "fail"
+    current["message"] = message
+    current["error"] = error or {"message": message}
+    current["finishedAt"] = utc_now_iso()
+    _ACTIVE_FORWARDED_JOB_IDS.discard(remote_job_id)
+    event = _JOB_STATUS_EVENTS.get(remote_job_id)
+  if event is not None:
+    event.set()
+  print(f"[gpu-housekeeper] forwarded job {remote_job_id} failed: {message}", flush=True)
+  try:
+    persist_durable_job(current)
+  except Exception as persist_error:
+    print(f"[gpu-housekeeper] could not persist forwarded job {remote_job_id}: {normalize_text(persist_error)}", flush=True)
+
+
+def expire_forwarded_job_if_stale(remote_job_id: str) -> bool:
+  """Fail a proxy that outlived its lifetime bound; returns True when the peer need not be polled."""
+  with _LOCK:
+    job = _JOBS.get(remote_job_id)
+    if not job:
+      return True
+    if job.get("status") in {"success", "fail", "cancelled"}:
+      _ACTIVE_FORWARDED_JOB_IDS.discard(remote_job_id)
+      return True
+    if not job.get("forwarded"):
+      return False
+    age = job_age_seconds(job)
+    limit = forwarded_job_max_lifetime_seconds()
+    peer_host_id = normalize_text(job.get("executionHostId"))
+  if not peer_host_id or age <= limit:
+    return False
+  finalize_forwarded_job(
+    remote_job_id,
+    f"forwarded job expired after {int(age)}s without a terminal status from {peer_host_id}",
+    {"message": "forwarded job expired", "executionHostId": peer_host_id, "ageSeconds": int(age)}
+  )
+  return True
+
+
 def refresh_forwarded_job(remote_job_id: str, wait_timeout_ms: int = 0, after: Optional[int] = None) -> Optional[list]:
   with _LOCK:
     job = _JOBS.get(remote_job_id)
@@ -4680,7 +4891,11 @@ def refresh_forwarded_job(remote_job_id: str, wait_timeout_ms: int = 0, after: O
       return
     peer_url = normalize_text(job.get("peerUrl"))
     peer_job_id = normalize_text(job.get("peerJobId"))
+    peer_host_id = normalize_text(job.get("executionHostId"))
   if not peer_url or not peer_job_id:
+    # A proxy that never reached a peer is retried by the submit path, not by status reads.
+    return
+  if expire_forwarded_job_if_stale(remote_job_id):
     return
   try:
     if wait_timeout_ms > 0 or after is not None:
@@ -4711,7 +4926,10 @@ def refresh_forwarded_job(remote_job_id: str, wait_timeout_ms: int = 0, after: O
         return
       status = normalize_text(remote.get("status")).lower()
       if current.get("status") in {"success", "fail", "cancelled"}:
+        _ACTIVE_FORWARDED_JOB_IDS.discard(remote_job_id)
         return
+      if status in {"success", "fail", "cancelled"}:
+        _ACTIVE_FORWARDED_JOB_IDS.discard(remote_job_id)
       chunks = remote.get("chunks") if after is not None and isinstance(remote.get("chunks"), list) else None
       if chunks and status == current.get("status") and status == "running":
         current["peerFailureCount"] = 0
@@ -4739,6 +4957,7 @@ def refresh_forwarded_job(remote_job_id: str, wait_timeout_ms: int = 0, after: O
       return chunks
   except Exception as err:
     peer_host_id = normalize_text(job.get("executionHostId"))
+    missing = isinstance(err, PeerRequestError) and err.status_code == 404
     with _LOCK:
       current = _JOBS.get(remote_job_id)
       if not current:
@@ -4746,14 +4965,64 @@ def refresh_forwarded_job(remote_job_id: str, wait_timeout_ms: int = 0, after: O
       failures = int(current.get("peerFailureCount") or 0) + 1
       current["peerFailureCount"] = failures
       current["message"] = f"forwarded job status unavailable: {normalize_text(err) or 'peer request failed'}"
-      if not peer_host_id and failures >= peer_failure_limit():
-        current["status"] = "fail"
-        current["error"] = {"message": current["message"]}
-        current["finishedAt"] = utc_now_iso()
-      try:
-        persist_durable_job(current)
-      except Exception as persist_error:
-        print(f"[gpu-housekeeper] could not persist forwarded job {remote_job_id}: {normalize_text(persist_error)}", flush=True)
+      age = job_age_seconds(current)
+      lost = missing and age > forwarded_job_missing_grace_seconds()
+      terminal = lost or (not peer_host_id and failures >= peer_failure_limit())
+      if not terminal:
+        try:
+          persist_durable_job(current)
+        except Exception as persist_error:
+          print(f"[gpu-housekeeper] could not persist forwarded job {remote_job_id}: {normalize_text(persist_error)}", flush=True)
+        return
+      lost_message = (
+        f"peer {peer_host_id} no longer has job {normalize_text(job.get('peerJobId')) or remote_job_id}; "
+        "the execution host lost it, most likely because its Housekeeper restarted"
+      )
+      unavailable_message = current["message"]
+    finalize_forwarded_job(
+      remote_job_id,
+      lost_message if lost else unavailable_message,
+      {"message": "forwarded job lost on execution host", "executionHostId": peer_host_id, "ageSeconds": int(age)}
+      if lost else {"message": unavailable_message}
+    )
+
+
+def run_forwarded_job_watchdog_once() -> List[str]:
+  """Reconcile active proxies with their peers so no forwarded job waits forever.
+
+  Proxies are polled through a bounded pool: peers already serialise their own work,
+  so an unbounded burst would only add load to the slowest host.
+  """
+  with _LOCK:
+    active = sorted(_ACTIVE_FORWARDED_JOB_IDS)
+  if not active:
+    return []
+  polled: List[str] = []
+  polled_lock = threading.Lock()
+
+  def poll(remote_job_id: str) -> None:
+    try:
+      refresh_forwarded_job(remote_job_id)
+      with polled_lock:
+        polled.append(remote_job_id)
+    except Exception as err:
+      print(f"[gpu-housekeeper] forwarded job watchdog failed for {remote_job_id}: {normalize_text(err)}", flush=True)
+
+  with ThreadPoolExecutor(
+    max_workers=min(DEFAULT_FORWARDED_JOB_WATCHDOG_CONCURRENCY, len(active)),
+    thread_name_prefix="gpu-forwarded-watchdog"
+  ) as pool:
+    list(pool.map(poll, active))
+  return polled
+
+
+def forwarded_job_watchdog_loop() -> None:
+  while True:
+    try:
+      run_forwarded_job_watchdog_once()
+    except Exception as err:
+      print(f"[gpu-housekeeper] forwarded job watchdog error: {normalize_text(err)}", flush=True)
+    time.sleep(forwarded_job_watchdog_interval_seconds())
 
 
 def job_status(remote_job_id: str, *, refresh: bool = True) -> Optional[Dict[str, Any]]:
@@ -4979,6 +5248,7 @@ def cancel_job(payload: Dict[str, Any]) -> Dict[str, Any]:
       if peer_status == "cancelled":
         current["status"] = "cancelled"
         current["finishedAt"] = utc_now_iso()
+        _ACTIVE_FORWARDED_JOB_IDS.discard(resolved_id)
       try:
         persist_durable_job(current)
       except OSError as err:
@@ -11038,6 +11308,11 @@ def main() -> None:
         threading.Thread(
           target=peer_health_monitor_loop,
           name="gpu-peer-health-monitor",
+          daemon=True
+        ).start()
+        threading.Thread(
+          target=forwarded_job_watchdog_loop,
+          name="gpu-forwarded-job-watchdog",
           daemon=True
         ).start()
         threading.Thread(

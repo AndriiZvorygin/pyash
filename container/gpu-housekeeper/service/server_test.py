@@ -663,11 +663,12 @@ class HousekeeperDurableQueueTests(unittest.TestCase):
       "finishedAt": "", "source": {"hostId": "debtcollecting"},
       "forwarded": False, "deviceId": "gpu0"
     }
+    now_iso = server.utc_now_iso()
     records = [
       {**base, "remoteJobId": "job-queued", "status": "queued", "message": "queued"},
       {**base, "remoteJobId": "job-interrupted", "status": "running", "message": "running", "startedAt": "2026-11-08T10:01:00Z"},
       {**base, "remoteJobId": "job-complete", "status": "success", "message": "completed", "result": {"text": "done"}, "finishedAt": "2026-11-08T10:02:00Z"},
-      {**base, "remoteJobId": "job-forwarded", "status": "running", "message": "forwarded", "forwarded": True, "peerUrl": "http://swac:18886", "peerJobId": "job-peer-1"}
+      {**base, "remoteJobId": "job-forwarded", "status": "running", "message": "forwarded", "forwarded": True, "peerUrl": "http://swac:18886", "peerJobId": "job-peer-1", "submittedAt": now_iso}
     ]
     for record in records:
       server.persist_durable_job(record)
@@ -675,6 +676,8 @@ class HousekeeperDurableQueueTests(unittest.TestCase):
     resumed = server.restore_persisted_jobs()
 
     self.assertEqual(set(resumed), {"job-queued", "job-interrupted"})
+    self.assertIn("job-forwarded", server._ACTIVE_FORWARDED_JOB_IDS)
+    self.assertNotIn("job-complete", server._ACTIVE_FORWARDED_JOB_IDS)
     self.assertEqual(server._JOBS["job-queued"]["status"], "queued")
     self.assertEqual(server._JOBS["job-interrupted"]["status"], "queued")
     self.assertEqual(server._JOBS["job-interrupted"]["startedAt"], "")
@@ -4333,6 +4336,63 @@ class HousekeeperFederationTests(unittest.TestCase):
     else:
       os.environ["GPU_HOUSEKEEPER_PEER_COOLDOWN_SEC"] = self.orig_peer_cooldown
     server._JOBS.clear()
+    server._ACTIVE_FORWARDED_JOB_IDS.clear()
+
+  def test_watchdog_reconciles_proxy_whose_client_walked_away(self):
+    # The forwarding origin keeps the only record of this job; nothing polls it.
+    for job_id, peer_status in (("job-orphan-done", "success"), ("job-orphan-running", "running")):
+      server._JOBS[job_id] = {
+        "remoteJobId": job_id,
+        "forwarded": True,
+        "peerUrl": "http://swac:18886",
+        "peerJobId": f"peer-{job_id}",
+        "executionHostId": "swac",
+        "status": "queued",
+        "message": "forwarded to swac",
+        "submittedAt": server.utc_now_iso(),
+        "submittedEpoch": time.time()
+      }
+      server._ACTIVE_FORWARDED_JOB_IDS.add(job_id)
+
+    def fake_peer(_url, pathname, *_args, **_kwargs):
+      if "job-orphan-done" in pathname:
+        return {"status": "success", "result": {"text": "answer"}}
+      return {"status": "running", "message": "generating"}
+
+    with patch.object(server, "peer_request_json", side_effect=fake_peer), \
+         patch.object(server, "persist_durable_job"):
+      polled = server.run_forwarded_job_watchdog_once()
+
+    self.assertCountEqual(polled, ["job-orphan-done", "job-orphan-running"])
+    self.assertEqual(server._JOBS["job-orphan-done"]["status"], "success")
+    self.assertEqual(server._JOBS["job-orphan-done"]["result"], {"text": "answer"})
+    self.assertNotIn("job-orphan-done", server._ACTIVE_FORWARDED_JOB_IDS)
+    # A still-running peer job stays watched instead of being failed or forgotten.
+    self.assertEqual(server._JOBS["job-orphan-running"]["status"], "running")
+    self.assertIn("job-orphan-running", server._ACTIVE_FORWARDED_JOB_IDS)
+
+  def test_watchdog_records_a_peer_loss_after_the_grace_window(self):
+    server._JOBS["job-orphan-lost"] = {
+      "remoteJobId": "job-orphan-lost",
+      "forwarded": True,
+      "peerUrl": "http://swac:18886",
+      "peerJobId": "peer-gone",
+      "executionHostId": "swac",
+      "status": "running",
+      "submittedAt": server.utc_now_iso(),
+      "submittedEpoch": time.time() - 3600
+    }
+    server._ACTIVE_FORWARDED_JOB_IDS.add("job-orphan-lost")
+    error = server.PeerRequestError("peer returned HTTP 404", status_code=404)
+    with patch.object(server, "peer_request_json", side_effect=error), \
+         patch.object(server, "persist_durable_job"):
+      server.run_forwarded_job_watchdog_once()
+
+    job = server._JOBS["job-orphan-lost"]
+    self.assertEqual(job["status"], "fail")
+    self.assertIn("no longer has job peer-gone", job["message"])
+    self.assertEqual(job["error"]["executionHostId"], "swac")
+    self.assertNotIn("job-orphan-lost", server._ACTIVE_FORWARDED_JOB_IDS)
 
   def test_peer_is_quarantined_after_repeated_probe_failures(self):
     server.configured_peers = lambda: {"macstudio": "http://macstudio:18886"}
@@ -4372,6 +4432,7 @@ class HousekeeperFederationTests(unittest.TestCase):
       "peerJobId": "remote-missing",
       "executionHostId": "swac",
       "peerFailureCount": 0,
+      "submittedAt": server.utc_now_iso(),
     }
     server._PEER_HEALTH["swac"] = {
       "consecutiveFailures": 3,
@@ -4394,6 +4455,109 @@ class HousekeeperFederationTests(unittest.TestCase):
     self.assertEqual(health["status"], "unavailable")
     self.assertEqual(health["consecutiveFailures"], 3)
     self.assertEqual(health["lastError"], "previous route timeout")
+
+  def test_missing_forwarded_job_fails_once_the_peer_lost_it(self):
+    job_id = "forwarded-lost"
+    server._JOBS[job_id] = {
+      "remoteJobId": job_id,
+      "forwarded": True,
+      "status": "running",
+      "peerUrl": "http://swac:18886",
+      "peerJobId": "remote-restarted",
+      "executionHostId": "swac",
+      "peerFailureCount": 0,
+      "submittedAt": server.utc_now_iso(),
+    }
+
+    def missing_forward(*_args, **_kwargs):
+      raise server.PeerRequestError("peer request failed 404: job not found", status_code=404)
+
+    server.peer_request_json = missing_forward
+    server.persist_durable_job = lambda _job: None
+
+    # A peer keeps its own terminal records, so one bounded grace window separates a
+    # "job not found yet" race from a peer that restarted and lost the job.
+    with patch.dict(os.environ, {"GPU_HOUSEKEEPER_FORWARD_MISSING_GRACE_SEC": "0"}, clear=False):
+      server.refresh_forwarded_job(job_id)
+
+    job = server._JOBS[job_id]
+    self.assertEqual(job["status"], "fail")
+    self.assertIn("lost", job["error"]["message"])
+    self.assertTrue(job["finishedAt"])
+    self.assertNotIn(job_id, server._ACTIVE_FORWARDED_JOB_IDS)
+    health = server.peer_health_snapshot().get("swac") or {"consecutiveFailures": 0}
+    self.assertEqual(health["consecutiveFailures"], 0)
+
+  def test_missing_forwarded_job_waits_out_its_grace_window(self):
+    job_id = "forwarded-grace"
+    server._JOBS[job_id] = {
+      "remoteJobId": job_id,
+      "forwarded": True,
+      "status": "queued",
+      "peerUrl": "http://swac:18886",
+      "peerJobId": "remote-racing",
+      "executionHostId": "swac",
+      "peerFailureCount": 0,
+      "submittedAt": server.utc_now_iso(),
+    }
+
+    def missing_forward(*_args, **_kwargs):
+      raise server.PeerRequestError("peer request failed 404: job not found", status_code=404)
+
+    server.peer_request_json = missing_forward
+    server.persist_durable_job = lambda _job: None
+
+    with patch.dict(os.environ, {"GPU_HOUSEKEEPER_FORWARD_MISSING_GRACE_SEC": "3600"}, clear=False):
+      server.refresh_forwarded_job(job_id)
+
+    job = server._JOBS[job_id]
+    self.assertEqual(job["status"], "queued")
+    self.assertEqual(job["peerFailureCount"], 1)
+    self.assertIn("404", job["message"])
+
+  def test_forwarded_job_without_peer_job_id_is_not_polled(self):
+    job_id = "forwarded-unsubmitted"
+    server._JOBS[job_id] = {
+      "remoteJobId": job_id,
+      "forwarded": True,
+      "status": "queued",
+      "peerUrl": "http://swac:18886",
+      "peerJobId": "",
+      "executionHostId": "swac",
+      "peerFailureCount": 0,
+      "submittedAt": server.utc_now_iso(),
+    }
+    calls = []
+    server.peer_request_json = lambda *_args, **_kwargs: calls.append(1) or {}
+    server.persist_durable_job = lambda _job: None
+
+    server.refresh_forwarded_job(job_id)
+
+    self.assertEqual(calls, [])
+    self.assertEqual(server._JOBS[job_id]["peerFailureCount"], 0)
+
+  def test_expired_forwarded_job_is_failed_without_polling_the_peer(self):
+    job_id = "forwarded-expired"
+    server._JOBS[job_id] = {
+      "remoteJobId": job_id,
+      "forwarded": True,
+      "status": "running",
+      "peerUrl": "http://swac:18886",
+      "peerJobId": "remote-old",
+      "executionHostId": "swac",
+      "peerFailureCount": 0,
+      "submittedAt": "2026-12-14T01:00:00Z",
+    }
+    calls = []
+    server.peer_request_json = lambda *_args, **_kwargs: calls.append(1) or {}
+    server.persist_durable_job = lambda _job: None
+
+    with patch.dict(os.environ, {"GPU_HOUSEKEEPER_FORWARD_MAX_LIFETIME_SEC": "60"}, clear=False):
+      server.refresh_forwarded_job(job_id)
+
+    self.assertEqual(calls, [])
+    self.assertEqual(server._JOBS[job_id]["status"], "fail")
+    self.assertIn("expired", server._JOBS[job_id]["error"]["message"])
 
   def test_forwarded_job_status_timeout_does_not_quarantine_peer(self):
     job_id = "forwarded-timeout"
@@ -7376,6 +7540,109 @@ class HousekeeperResidenceAndLatencyGuidelineTests(unittest.TestCase):
     self.assertFalse(event.is_set())
     self.assertEqual(server._JOBS["rehome-fail"]["status"], "queued")
     self.assertEqual(server._LATENCY_GUIDELINE_STATS["failed"], 1)
+
+
+class HousekeeperQwen4HostAliasTests(unittest.TestCase):
+  """`qwen4-<host>` names let a caller pin Qwen4 to one enrolled host."""
+
+  def setUp(self):
+    self.orig_host_id = server.Handler.host_id
+    server.Handler.host_id = "mriczo"
+
+  def tearDown(self):
+    server.Handler.host_id = self.orig_host_id
+
+  def test_enrolled_host_names_are_exact_strata_models(self):
+    self.assertEqual(
+      server.host_strata_model_aliases("qwen4", [
+        {"hostId": "mriczo", "model": "qwen4-35b-a3b-ud-iq4-xs"},
+        {"hostId": "swac", "model": "qwen4-35b-a3b-compact"},
+        {"hostId": "macstudio", "model": "qwen4-35b-a3b-ud-iq4_xs"}
+      ]),
+      {
+        "qwen4-mriczo": "qwen4-35b-a3b-ud-iq4-xs",
+        "qwen4-swac": "qwen4-35b-a3b-compact",
+        "qwen4-macstudio": "qwen4-35b-a3b-ud-iq4_xs"
+      }
+    )
+
+  def test_only_qwen4_hosts_contribute_names(self):
+    self.assertEqual(
+      server.host_strata_model_aliases("qwen4", [
+        {"hostId": "mriczo", "model": "llama3:8b"},
+        {"hostId": "", "model": "qwen4-35b-a3b-compact"}
+      ]),
+      {}
+    )
+
+  def test_pinned_alias_resolves_to_the_executing_hosts_exact_model(self):
+    entry = {"runtimeName": "strata", "modelAliases": {"qwen4": "qwen4-35b-a3b-compact"}}
+    status = {"model": "qwen4-35b-a3b-compact"}
+    # A pin forwarded to this host resolves to this host's own variant.
+    for profile in ("qwen4-swac", "qwen4-mriczo", "qwen4-macstudio"):
+      self.assertEqual(
+        server.resolve_strata_model(profile, profile, entry, status),
+        ("qwen4-35b-a3b-compact", "")
+      )
+    self.assertEqual(
+      server.resolve_strata_model("qwen4-35b-a3b-compact", "qwen4-35b-a3b-compact", entry, status),
+      ("qwen4-35b-a3b-compact", "")
+    )
+
+  def test_snapshot_reports_pins_from_observed_peer_models(self):
+    self.orig_peers = server.configured_peers
+    self.orig_registry = getattr(server.Handler, "runtime_registry", None)
+    server.configured_peers = lambda: {"swac": "http://swac:18886", "macstudio": "http://mac:18886"}
+    server.Handler.runtime_registry = {
+      "strata": {"modelAliases": {"qwen4": "qwen4-35b-a3b-ud-iq4-xs"}}
+    }
+    server._PEER_QWEN4_MODELS.clear()
+    server.record_peer_qwen4_model("swac", "qwen4-35b-a3b-compact")
+    try:
+      self.assertEqual(server.qwen4_host_alias_report(), {
+        "qwen4-mriczo": "qwen4-35b-a3b-ud-iq4-xs",
+        "qwen4-swac": "qwen4-35b-a3b-compact"
+      })
+    finally:
+      server.configured_peers = self.orig_peers
+      server.Handler.runtime_registry = self.orig_registry
+      server._PEER_QWEN4_MODELS.clear()
+
+  def test_pin_to_unenrolled_host_is_refused_not_rerouted(self):
+    self.orig_peers = server.configured_peers
+    server.configured_peers = lambda: {"swac": "http://swac:18886"}
+    job = {
+      "runtimeName": "strata", "profileName": "qwen4-macstudio",
+      "jobSpec": {"kind": "strata-chat", "payload": {"model": "qwen4-macstudio"}}
+    }
+    try:
+      with patch.object(server, "local_route_state", return_value={"hostId": "mriczo", "available": True}):
+        route = server.select_route({}, job, {}, "mriczo")
+    finally:
+      server.configured_peers = self.orig_peers
+    self.assertIsNone(route["selected"])
+    self.assertIn("not an enrolled host", route["reason"])
+
+  def test_other_host_alias_sends_job_to_that_host(self):
+    job = {
+      "runtimeName": "strata",
+      "profileName": "qwen4-swac",
+      "jobSpec": {"kind": "strata-chat", "payload": {"model": "qwen4-swac"}}
+    }
+    self.assertEqual(server.host_strata_model_target(job), "swac")
+    self.assertIsNone(server.host_strata_model_target({
+      "runtimeName": "strata", "profileName": "qwen4",
+      "jobSpec": {"kind": "strata-chat", "payload": {"model": "qwen4"}}
+    }))
+    # An exact provider ID keeps byte-exact matching instead of host pinning.
+    self.assertIsNone(server.host_strata_model_target({
+      "runtimeName": "strata", "profileName": "mriczo",
+      "jobSpec": {"kind": "strata-chat", "payload": {"model": "qwen4-35b-a3b-compact"}}
+    }))
+    self.assertIsNone(server.host_strata_model_target({
+      "runtimeName": "ollama", "profileName": "qwen4-swac",
+      "jobSpec": {"kind": "ollama-chat", "payload": {"model": "qwen4-swac"}}
+    }))
 
 
 class HousekeeperVisionRoutingTests(unittest.TestCase):
