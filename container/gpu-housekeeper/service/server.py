@@ -1913,31 +1913,6 @@ def record_peer_success(peer_host_id: str) -> None:
     })
 
 
-def fail_forwarded_jobs_for_peer(peer_host_id: str, reason: str) -> None:
-  host_id = normalize_text(peer_host_id).lower()
-  message = f"forwarded job failed because peer {host_id} became unavailable: {normalize_text(reason)}"
-  with _LOCK:
-    for job in _JOBS.values():
-      if (
-        not job.get("forwarded")
-        or normalize_text(job.get("executionHostId")).lower() != host_id
-        or normalize_text(job.get("status")).lower() in {"success", "fail"}
-      ):
-        continue
-      job["status"] = "fail"
-      job["message"] = message
-      job["error"] = {"message": message}
-      job["finishedAt"] = utc_now_iso()
-      try:
-        persist_durable_job(job)
-      except Exception as persist_error:
-        print(
-          f"[gpu-housekeeper] could not persist failed peer job {job.get('remoteJobId')}: "
-          f"{normalize_text(persist_error)}",
-          flush=True
-        )
-
-
 def record_peer_failure(peer_host_id: str, reason: str) -> bool:
   host_id = normalize_text(peer_host_id).lower()
   if not host_id:
@@ -1959,7 +1934,8 @@ def record_peer_failure(peer_host_id: str, reason: str) -> bool:
       f"{peer_failure_limit()} consecutive failures: {normalize_text(reason)}",
       flush=True
     )
-    fail_forwarded_jobs_for_peer(host_id, reason)
+    # Health failures only pause new placements. An accepted forwarded job may
+    # still be running remotely; status polling will reconcile it after recovery.
   return tripped
 
 
@@ -6114,6 +6090,99 @@ def run_idle_runtime_reaper_once(runtime_registry: Dict[str, Dict[str, Any]]) ->
   return outcomes
 
 
+def run_strata_keep_warm_once(runtime_registry: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+  """Load the configured Strata model only when its device is otherwise idle."""
+  entry = runtime_registry.get("strata")
+  if not entry or entry.get("keepWarm") is not True:
+    return {"runtimeName": "strata", "state": "disabled"}
+
+  status = parse_runtime_status(entry)
+  if status.get("status") != "running":
+    return {"runtimeName": "strata", "state": "unavailable", "reason": status.get("message", "")}
+  model_name = normalize_text(status.get("model"))
+  if not model_name:
+    return {"runtimeName": "strata", "state": "unknown", "reason": "Strata did not report its configured model"}
+  if status.get("loaded") is True:
+    with _LOCK:
+      _PROFILES[model_name] = {"profileName": model_name, "runtimeName": "strata", "loaded": True}
+    return {"runtimeName": "strata", "state": "already-warm", "model": model_name}
+  if status.get("loaded") is not False:
+    return {"runtimeName": "strata", "state": "unknown", "reason": "Strata model residency is not verified"}
+
+  try:
+    required_vram_mb = max(0, int(entry.get("minimumVramRequiredMb") or 0))
+  except (TypeError, ValueError):
+    required_vram_mb = 0
+  device_id = execution_device_id({"deviceId": entry.get("deviceId")})
+  warm_job = {
+    "runtimeName": "strata",
+    "profileName": model_name,
+    "resolvedModel": model_name,
+    "deviceId": device_id,
+    "dischargeAllowed": False,
+    "jobSpec": {
+      "kind": "strata-chat",
+      "resourceRequest": {"vramRequiredMb": required_vram_mb, "deviceId": device_id},
+      "payload": {"model": model_name}
+    }
+  }
+  if local_execution_slot_busy(warm_job, runtime_registry):
+    return {"runtimeName": "strata", "state": "busy", "reason": "local GPU work is queued or running"}
+
+  gate = execution_gate_for(device_id)
+  if not gate.try_acquire_exclusive():
+    return {"runtimeName": "strata", "state": "busy", "reason": "managed GPU work holds the device gate"}
+  try:
+    if local_execution_slot_busy(warm_job, runtime_registry):
+      return {"runtimeName": "strata", "state": "busy", "reason": "local GPU work is queued or running"}
+    status = parse_runtime_status(entry)
+    if status.get("loaded") is True:
+      with _LOCK:
+        _PROFILES[model_name] = {"profileName": model_name, "runtimeName": "strata", "loaded": True}
+      return {"runtimeName": "strata", "state": "already-warm", "model": model_name}
+    if status.get("status") != "running" or status.get("loaded") is not False:
+      return {"runtimeName": "strata", "state": "unavailable", "reason": status.get("message", "")}
+
+    capacity = capacity_plan_for_job(warm_job, runtime_registry)
+    if capacity.get("decision") != "fits":
+      return {
+        "runtimeName": "strata",
+        "state": "waiting-for-capacity",
+        "model": model_name,
+        "requiredVramMb": capacity.get("requiredVramMb", required_vram_mb),
+        "freeVramMb": capacity.get("freeBeforeMb"),
+        "reason": capacity.get("reason") or "free VRAM is below the warm model requirement"
+      }
+
+    started = time.monotonic()
+    try:
+      timeout_sec = max(1, int(os.environ.get("STRATA_LOAD_TIMEOUT_SEC", "600")))
+    except (TypeError, ValueError):
+      timeout_sec = 600
+    loaded = request_strata_json("/v1/load", {}, timeout_sec=timeout_sec)
+    if loaded.get("loaded") is not True:
+      status = parse_runtime_status(entry)
+      if status.get("loaded") is not True:
+        return {
+          "runtimeName": "strata",
+          "state": "load-failed",
+          "model": model_name,
+          "reason": status.get("message") or loaded.get("message") or "Strata did not confirm the model load"
+        }
+    with _LOCK:
+      _PROFILES[model_name] = {"profileName": model_name, "runtimeName": "strata", "loaded": True}
+    return {
+      "runtimeName": "strata",
+      "state": "warmed",
+      "model": model_name,
+      "loadingSeconds": max(0, time.monotonic() - started)
+    }
+  except Exception as err:
+    return {"runtimeName": "strata", "state": "load-failed", "model": model_name, "reason": normalize_text(err)}
+  finally:
+    gate.release(shared=False)
+
+
 def idle_runtime_reaper_interval_seconds() -> float:
   raw = normalize_text(os.environ.get("GPU_HOUSEKEEPER_IDLE_REAPER_INTERVAL_SEC"))
   try:
@@ -6127,6 +6196,12 @@ def idle_runtime_reaper_loop(runtime_registry: Dict[str, Dict[str, Any]]) -> Non
   while True:
     try:
       run_idle_runtime_reaper_once(runtime_registry)
+      warmup = run_strata_keep_warm_once(runtime_registry)
+      if warmup.get("state") == "warmed":
+        print(
+          f"[gpu-housekeeper] kept Strata model warm: {normalize_text(warmup.get('model'))}",
+          flush=True
+        )
     except Exception as err:
       print(f"[gpu-housekeeper] idle reaper check failed: {normalize_text(err)}", flush=True)
     time.sleep(idle_runtime_reaper_interval_seconds())

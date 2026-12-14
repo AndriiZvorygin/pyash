@@ -4362,7 +4362,7 @@ class HousekeeperFederationTests(unittest.TestCase):
     self.assertEqual(health["status"], "unavailable")
     self.assertGreater(health["retryInSeconds"], 0)
 
-  def test_peer_health_probe_fails_all_forwarded_jobs_assigned_to_down_host(self):
+  def test_peer_health_probe_preserves_forwarded_jobs_assigned_to_down_host(self):
     server._JOBS.update({
       job_id: {
         "remoteJobId": job_id,
@@ -4386,8 +4386,10 @@ class HousekeeperFederationTests(unittest.TestCase):
 
     self.assertEqual(result["status"], "unavailable")
     for job_id in ("job-proxy-a", "job-proxy-b"):
-      self.assertEqual(server._JOBS[job_id]["status"], "fail")
-      self.assertIn("peer macstudio became unavailable", server._JOBS[job_id]["message"])
+      self.assertEqual(server._JOBS[job_id]["status"], "running")
+      self.assertEqual(server._JOBS[job_id]["message"], "forwarded")
+      self.assertIsNone(server._JOBS[job_id].get("error"))
+      self.assertNotIn("finishedAt", server._JOBS[job_id])
     self.assertEqual(server.peer_health_snapshot()["macstudio"]["status"], "unavailable")
 
   def test_parse_peer_registry_uses_host_url_pairs(self):
@@ -5666,6 +5668,93 @@ class HousekeeperIdleReaperTests(unittest.TestCase):
     self.assertEqual(outcomes[0]["state"], "unknown")
     gate_for.assert_not_called()
     discharge.assert_not_called()
+
+
+class HousekeeperStrataKeepWarmTests(unittest.TestCase):
+  def setUp(self):
+    self.original_profiles = dict(server._PROFILES)
+
+  def tearDown(self):
+    server._PROFILES.clear()
+    server._PROFILES.update(self.original_profiles)
+
+  def registry(self, *, keep_warm=True):
+    return {"strata": {
+      "runtimeName": "strata",
+      "deviceId": "gpu0",
+      "minimumVramRequiredMb": 11736,
+      "keepWarm": keep_warm
+    }}
+
+  def unloaded_status(self):
+    return {
+      "runtimeName": "strata",
+      "status": "running",
+      "loaded": False,
+      "model": "qwen4-35b-a3b-compact"
+    }
+
+  def test_warms_exact_configured_model_when_idle_and_capacity_fits(self):
+    gate = server.DeviceExecutionGate()
+    observed_jobs = []
+
+    def capacity_plan(job, _registry):
+      observed_jobs.append(job)
+      return {"decision": "fits", "requiredVramMb": 11736, "freeBeforeMb": 11797}
+
+    with patch.object(server, "parse_runtime_status", return_value=self.unloaded_status()), \
+         patch.object(server, "local_execution_slot_busy", return_value=False), \
+         patch.object(server, "execution_gate_for", return_value=gate), \
+         patch.object(server, "capacity_plan_for_job", side_effect=capacity_plan), \
+         patch.object(server, "request_strata_json", return_value={"loaded": True}) as load:
+      result = server.run_strata_keep_warm_once(self.registry())
+
+    self.assertEqual(result["state"], "warmed")
+    self.assertEqual(result["model"], "qwen4-35b-a3b-compact")
+    self.assertEqual(len(observed_jobs), 1)
+    self.assertFalse(observed_jobs[0]["dischargeAllowed"])
+    load.assert_called_once()
+    self.assertTrue(server._PROFILES["qwen4-35b-a3b-compact"]["loaded"])
+    self.assertFalse(gate.exclusive)
+
+  def test_does_not_warm_while_local_gpu_work_is_queued_or_running(self):
+    with patch.object(server, "parse_runtime_status", return_value=self.unloaded_status()), \
+         patch.object(server, "local_execution_slot_busy", return_value=True), \
+         patch.object(server, "execution_gate_for") as gate_for, \
+         patch.object(server, "request_strata_json") as load:
+      result = server.run_strata_keep_warm_once(self.registry())
+
+    self.assertEqual(result["state"], "busy")
+    gate_for.assert_not_called()
+    load.assert_not_called()
+
+  def test_waits_without_displacing_another_runtime_when_vram_is_insufficient(self):
+    gate = server.DeviceExecutionGate()
+    with patch.object(server, "parse_runtime_status", return_value=self.unloaded_status()), \
+         patch.object(server, "local_execution_slot_busy", return_value=False), \
+         patch.object(server, "execution_gate_for", return_value=gate), \
+         patch.object(server, "capacity_plan_for_job", return_value={
+           "decision": "insufficient",
+           "requiredVramMb": 11736,
+           "freeBeforeMb": 10000,
+           "reason": "another runtime still owns GPU memory"
+         }), \
+         patch.object(server, "request_strata_json") as load:
+      result = server.run_strata_keep_warm_once(self.registry())
+
+    self.assertEqual(result["state"], "waiting-for-capacity")
+    self.assertEqual(result["freeVramMb"], 10000)
+    load.assert_not_called()
+    self.assertFalse(gate.exclusive)
+
+  def test_disabled_keep_warm_does_not_probe_or_load_strata(self):
+    with patch.object(server, "parse_runtime_status") as status, \
+         patch.object(server, "request_strata_json") as load:
+      result = server.run_strata_keep_warm_once(self.registry(keep_warm=False))
+
+    self.assertEqual(result["state"], "disabled")
+    status.assert_not_called()
+    load.assert_not_called()
 
 
 class HousekeeperVliwPackTests(unittest.TestCase):
