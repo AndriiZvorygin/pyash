@@ -59,6 +59,67 @@ setup and host-specific URLs.
 For another complete text-duty source example, see
 [`teaching-video-gpu-queue-mind-duty.pya`](../../examples/pyash/teaching-video-gpu-queue-mind-duty.pya).
 
+## Multi-host Qwen4 Strata pool
+
+The Qwen4 pool is a Strata runtime selected by the logical alias `qwen4`. A
+plain-text `gpu mind` duty defaults to the Ollama runtime; it does not select
+this pool. For an explicit pool duty, provide a Strata chat job spec with both
+`profileName` and `payload.model` set to `qwen4`:
+
+```pyash
+su name "teaching video message duty" ob text "{\"runtimeName\":\"strata\",\"profileName\":\"qwen4\",\"kind\":\"strata-chat\",\"payload\":{\"model\":\"qwen4\",\"messages\":[{\"role\":\"user\",\"content\":\"In one sentence, explain what the Qwen4 pool does.\"}],\"stream\":false}}" vyah start future be gpu mind do
+
+accordingto text "teaching video message duty" during num 1800000 vyah await be gpu do
+```
+
+`runtimeName` and `kind` select the managed Strata chat path; Housekeeper
+resolves the logical `qwen4` request to each eligible host's exact model ID.
+
+This submits one real managed inference. The GPU worker must already be running
+for the same `world`, with a reachable entry Housekeeper configured as shown
+above. Then run from the repository root:
+
+```sh
+./run examples/pyash/qwen4-pool-gpu-mind-duty.pya
+```
+
+Alternatively, configure `gpu housekeeper url` in Pyash config. The worker
+submits to that single entry Housekeeper; Housekeeper federation selects the
+execution host. Do not configure a second worker against the same `world`.
+Each submission needs a unique handle name; change `teaching video message duty`
+before running the example again. An `await` timeout does not cancel or replay
+the accepted job; check or await the same handle again.
+
+Every participating host must have the model configured in Strata and advertise
+a Strata `qwen4` alias. It is inferred when that host's configured model ID
+starts with `qwen4`; otherwise set an explicit alias on that Housekeeper:
+
+```dotenv
+GPU_HOUSEKEEPER_STRATA_MODEL_ALIASES='{"qwen4":"<exact-strata-model-id>"}'
+```
+
+The alias resolves to that host's exact model ID, so variants/quantizations may
+differ. Keep the request name exactly `qwen4`; do not pin `qwen4-<host>`, set a
+preferred residence, or include `housekeeperTargetHostId` when you want pool
+balancing. This example uses Strata, not the separate `qwen4_fast` runtime or
+Ollama.
+Only peers advertising the alias are candidates; check that `/snapshot` reports
+the expected hosts before relying on the full pool.
+
+With an immediately executable candidate, the pool selects the highest-ranked
+eligible host; when all eligible hosts are busy, it queues on the least-loaded
+host. Current route priorities are Mriczo 300, SWAC 100, and Mac Studio 50, but
+priority is a ranking input rather than a host pin. Active work is never moved;
+eligible queued Strata work may be rehomed after 60 seconds when a peer is
+available. Inspect aliases/peer health and queue counts without exposing job
+prompts:
+
+```sh
+: "${PYA_GPU_HOUSEKEEPER_URL:?set the entry Housekeeper URL for inspection}"
+curl -fsS "$PYA_GPU_HOUSEKEEPER_URL/snapshot" | jq '{aliases: .federation.qwen4HostAliases, peerHealth: .federation.peerHealth}'
+curl -fsS "$PYA_GPU_HOUSEKEEPER_URL/queue" | jq '{localQueuedCount, localRunningCount, queuedCount, runningCount}'
+```
+
 ## Image generation: workflow-aware draw
 
 The high-level `draw` ceremony uses the configured workflow and saves the
@@ -113,17 +174,18 @@ workflow can be loaded and its prompt node patched correctly.
   still in flight, session-affinity owner capacity refreshing) for a bounded
   budget before reporting retryable, so brief probe latency does not fail a
   turn.
-- Qwen4 session affinity is soft under congestion: an available, idle owner is
-  preferred to reuse its conversation cache. If the owner is busy and another
-  eligible host's estimated start delay is at least 30 seconds lower, the full
-  submitted transcript is rehomed there. Turns with an earlier active turn for
-  the same session remain on the owner so they cannot execute out of order.
+- The logical Qwen4 pool ignores session affinity and preferred residence.
+  Immediate eligible hosts are ranked by measured throughput or configured
+  priors/priority; if all eligible hosts are busy, the job queues on the
+  least-loaded host without affinity pinning. Only queued eligible Strata work
+  may be rehomed after 60 seconds when a peer is available; active work stays put.
 
 ## Agent checklist
 
 - Use a unique, descriptive `su name` for every durable GPU handle.
 - For text generation, pass the plain prompt as `ob text`; use a JSON job spec
-  only when model/runtime fields need to be explicit.
+  when runtime/model selection must be explicit. Use the Qwen4 Strata job spec
+  shown above for the multi-host pool; a plain prompt does not select it.
 - Include `vyah start future` to enqueue a durable GPU duty. Await or check
   status using exactly the same handle name.
 - For normal image generation, use `be draw do` with a description, output

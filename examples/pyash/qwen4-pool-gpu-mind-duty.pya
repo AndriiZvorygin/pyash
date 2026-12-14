@@ -1,0 +1,3 @@
+su name "teaching video message duty" ob text "{\"runtimeName\":\"strata\",\"profileName\":\"qwen4\",\"kind\":\"strata-chat\",\"payload\":{\"model\":\"qwen4\",\"messages\":[{\"role\":\"user\",\"content\":\"In one sentence, explain what the Qwen4 pool does.\"}],\"stream\":false}}" vyah start future be gpu mind do
+
+accordingto text "teaching video message duty" during num 1800000 vyah await be gpu do
