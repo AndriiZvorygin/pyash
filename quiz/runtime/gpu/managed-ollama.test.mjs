@@ -312,8 +312,8 @@ test("text and vision models are loaded from declarative pya configuration", asy
   // The legacy environment-object call shape remains supported for callers
   // that have not migrated to the explicit options object.
   assert.equal(resolveTextModel("", { PYA_TEXT_MODEL: "env-text-model" }), "env-text-model");
-  assert.equal(DEFAULT_TEXT_MODEL, "qwen3.5:9b");
-  assert.equal(resolveVisionModel(), "qwen3.5:9b");
+  assert.equal(DEFAULT_TEXT_MODEL, "qwen4");
+  assert.equal(resolveVisionModel(), "qwen4");
 
   const calls = [];
   const fetchImpl = async (url, options = {}) => {
