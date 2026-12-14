@@ -1533,6 +1533,8 @@ def capacity_waitable_error(error: BaseException) -> bool:
     "gpu capacity temporarily unavailable",
     "gpu capacity remains insufficient",
     "free vram is insufficient",
+    "free vram plus safely reclaimable idle vram is insufficient",
+    "safely reclaimable idle vram is insufficient",
     "telemetry unavailable",
     "runtime is active",
     "provider became active",
@@ -9655,7 +9657,6 @@ def execute_job(
     if callable(on_capacity_ready):
       on_capacity_ready()
     return execute_ollama_ensure_model(job, runtime_registry)
-  deadline = time.time() + capacity_wait_seconds(job)
   strata_status_cache = getattr(_JOB_CONTEXT, "strata_status_cache", None)
   while True:
     check_runtime_pause()
@@ -9667,7 +9668,7 @@ def execute_job(
       ensure_capacity_for_job(job, runtime_registry)
       break
     except RuntimeError as err:
-      if not capacity_waitable_error(err) or time.time() >= deadline:
+      if not capacity_waitable_error(err):
         raise
       if callable(on_capacity_wait):
         on_capacity_wait(err)
@@ -9676,7 +9677,7 @@ def execute_job(
           current = _JOBS.get(normalize_text(job.get("remoteJobId")))
           if current:
             current["message"] = "waiting for GPU capacity"
-        wait_seconds = min(capacity_poll_seconds(), max(0.1, deadline - time.time()))
+        wait_seconds = min(capacity_poll_seconds(), max(0.1, capacity_wait_seconds(job)))
         if cancel_event is not None:
           if cancel_event.wait(wait_seconds):
             raise CancelledJobError("job cancelled while waiting for GPU capacity")

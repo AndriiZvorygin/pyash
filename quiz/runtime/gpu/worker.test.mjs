@@ -192,6 +192,32 @@ test("gpu worker writes fail handle status when remote job fails", async () => {
   assert.equal(depth.total, 0);
 });
 
+test("gpu worker requeues a Housekeeper fetch failure instead of failing the handle", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "pyash-gpu-worker-fetch-retry-"));
+  const worldRoot = path.join(root, "world");
+  await enqueueMind(worldRoot, { handleId: "mind-job-fetch-retry" });
+  const error = new Error("gpu housekeeper transport failed: fetch failed");
+  error.retryableTransport = true;
+
+  const result = await runGpuWorkerOnce({
+    worldRoot,
+    adapter: {
+      async submitJob() { throw error; },
+      async getJobStatus() { throw new Error("status must not be polled after submit fails"); }
+    }
+  });
+
+  assert.equal(result.requeued, 1);
+  const status = await readGpuHandleStatus(worldRoot, "mind-job-fetch-retry");
+  assert.equal(status?.status, "queued");
+  assert.match(status?.message || "", /queued for retry/u);
+  const depth = await queueDepth(worldRoot);
+  assert.equal(depth.input, 1);
+  assert.equal(depth.runtime, 0);
+  const paths = await gpuQueuePaths(worldRoot);
+  assert.equal((await fs.readdir(paths.produceFailDir)).length, 0);
+});
+
 test("gpu worker tolerates a transient remote status fetch failure", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "pyash-gpu-worker-status-retry-"));
   const worldRoot = path.join(root, "world");
@@ -216,6 +242,44 @@ test("gpu worker tolerates a transient remote status fetch failure", async () =>
   assert.equal(statusCalls, 2);
   const status = await readGpuHandleStatus(worldRoot, "mind-job-status-retry");
   assert.equal(status?.status, "success");
+});
+
+test("gpu worker requeues a remote status outage and resumes the same durable handle", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "pyash-gpu-worker-status-requeue-"));
+  const worldRoot = path.join(root, "world");
+  await enqueueMind(worldRoot, { handleId: "mind-job-status-requeue" });
+  let submitCalls = 0;
+  let statusCalls = 0;
+  const adapter = {
+    async submitJob({ handleId }) {
+      submitCalls += 1;
+      assert.equal(handleId, "mind-job-status-requeue");
+      return { remoteJobId: "remote-stable" };
+    },
+    async getJobStatus() {
+      statusCalls += 1;
+      if (statusCalls === 1) {
+        const error = new Error("fetch failed");
+        error.retryableTransport = true;
+        throw error;
+      }
+      return { status: "success", result: { response: "recovered" } };
+    }
+  };
+
+  const first = await runGpuWorkerOnce({ worldRoot, pollIntervalMs: 1, maxPolls: 1, adapter });
+  assert.equal(first.requeued, 1);
+  const queued = await readGpuHandleStatus(worldRoot, "mind-job-status-requeue");
+  assert.equal(queued?.status, "queued");
+  assert.equal(queued?.remoteJobId, "remote-stable");
+  assert.equal((await queueDepth(worldRoot)).input, 1);
+
+  const second = await runGpuWorkerOnce({ worldRoot, pollIntervalMs: 1, maxPolls: 1, adapter });
+  assert.equal(second.handled, 1);
+  assert.equal(submitCalls, 2);
+  assert.equal(statusCalls, 2);
+  assert.equal((await readGpuHandleStatus(worldRoot, "mind-job-status-requeue"))?.status, "success");
+  assert.equal((await queueDepth(worldRoot)).total, 0);
 });
 
 test("gpu worker resubmits its durable runtime envelope when a housekeeper restart loses the remote job", async () => {
@@ -368,7 +432,7 @@ test("GPU runtime GC protects a stale claim with a live lease", async () => {
   });
 });
 
-test("GPU runtime GC fails abandoned claims and releases stale leases", async () => {
+test("GPU runtime GC requeues abandoned claims and releases stale leases", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "pyash-gpu-worker-gc-stale-"));
   const worldRoot = path.join(root, "world");
   await enqueueMind(worldRoot, { handleId: "gc-stale" });
@@ -391,10 +455,10 @@ test("GPU runtime GC fails abandoned claims and releases stale leases", async ()
   });
 
   assert.equal(result.reclaimed, 1);
-  assert.equal((await queueDepth(worldRoot)).total, 0);
-  assert.equal((await fs.readdir(paths.produceFailDir)).length, 1);
-  assert.equal(await readGpuHandleStatus(worldRoot, "gc-stale").then((status) => status?.status), "fail");
-  assert.equal(await readGpuHandleStatus(worldRoot, "gc-stale").then((status) => status?.message.includes("stale GPU runtime claim")), true);
+  assert.equal((await queueDepth(worldRoot)).input, 1);
+  assert.equal((await fs.readdir(paths.produceFailDir)).length, 0);
+  assert.equal(await readGpuHandleStatus(worldRoot, "gc-stale").then((status) => status?.status), "queued");
+  assert.equal(await readGpuHandleStatus(worldRoot, "gc-stale").then((status) => status?.message.includes("stale GPU runtime claim requeued")), true);
   assert.equal(await releaseGpuLease(worldRoot, {
     gpuId: "dispatch:gpu-0:gc-stale",
     owner: "gpu-worker-slot-0",

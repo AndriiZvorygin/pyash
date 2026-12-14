@@ -5757,6 +5757,47 @@ class HousekeeperStrataKeepWarmTests(unittest.TestCase):
     load.assert_not_called()
 
 
+class HousekeeperPersistentCapacityWaitTests(unittest.TestCase):
+  def test_strata_capacity_shortage_stays_queued_past_configured_wait_until_fit(self):
+    job = {
+      "remoteJobId": "strata-capacity-kept-queued",
+      "runtimeName": "strata",
+      "profileName": "qwen4-test",
+      "jobSpec": {
+        "kind": "strata-chat",
+        "capacityWaitSec": 0.01,
+        "payload": {"model": "qwen4-test", "messages": []}
+      }
+    }
+    calls = 0
+
+    def check_capacity(_job, _registry):
+      nonlocal calls
+      calls += 1
+      if calls < 4:
+        raise RuntimeError("free VRAM plus safely reclaimable idle VRAM is insufficient")
+      return {"decision": "fits"}
+
+    clock = [0]
+
+    def advance_clock():
+      clock[0] += 1000
+      return clock[0]
+
+    expected = {"status": "success"}
+    with patch.object(server, "ensure_capacity_for_job", side_effect=check_capacity), \
+         patch.object(server, "execute_strata_job", return_value=expected), \
+         patch.object(server.time, "time", side_effect=advance_clock), \
+         patch.object(server.time, "sleep", return_value=None):
+      actual = server.execute_job(job, {"strata": {"runtimeName": "strata"}})
+
+    self.assertEqual(actual, expected)
+    self.assertEqual(calls, 4)
+    self.assertTrue(server.capacity_waitable_error(
+      RuntimeError("free VRAM plus safely reclaimable idle VRAM is insufficient")
+    ))
+
+
 class HousekeeperVliwPackTests(unittest.TestCase):
   def valid_job_spec(self):
     pack = b"PYACVLIW" + struct.pack("<HHHHIIII", 1, 16, 16, 32, 1, 32, 64, 0) + bytes(32)

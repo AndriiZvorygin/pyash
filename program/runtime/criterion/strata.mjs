@@ -1,7 +1,12 @@
-import { resolveProfile } from "./ollama.mjs";
+import crypto from "node:crypto";
+import path from "node:path";
+
+import { resolveConfiguredGpuHousekeeperUrl, resolveProfile } from "./ollama.mjs";
 import { stripThinking } from "./metrics.mjs";
+import { enqueueInputEnvelope } from "../gpu/queue.mjs";
+import { runGpuWorkerOnce } from "../gpu/worker.mjs";
+import { isTerminalHandleStatus, readGpuHandleStatus, writeGpuHandleStatus } from "../gpu/handle_status.mjs";
 import { createGpuHousekeeperAdapter } from "../gpu/housekeeper_adapter.mjs";
-import { submitManagedGpuJob } from "../gpu/managed-ollama.mjs";
 
 export const DEFAULT_STRATA_BASE_URL = "http://127.0.0.1:8081";
 
@@ -127,30 +132,92 @@ export async function runStrataChat({
   }
 }
 
-async function postHousekeeper({ housekeeperUrl, pathname, payload, fetchImpl }) {
-  const base = String(housekeeperUrl ?? "").trim().replace(/\/$/u, "");
-  if (!base) throw new Error("Strata Criterion execution requires PYA_GPU_HOUSEKEEPER_URL");
-  const endpoint = `${base}${pathname}`;
-  const response = await fetchImpl(endpoint, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload ?? {})
-  });
-  return readJsonResponse(response, endpoint);
+function queuedStrataHandleId({ runId, model, identity, prompt }) {
+  const digest = crypto.createHash("sha256")
+    .update(`${runId}\u0000${model}\u0000${identity || prompt || Date.now()}`)
+    .digest("hex")
+    .slice(0, 24);
+  return `criterion-strata-${digest}`;
+}
+
+function parseQueuedStrataResult(status) {
+  if (status?.result && typeof status.result === "object") return status.result;
+  try {
+    const value = JSON.parse(String(status?.result ?? ""));
+    return value && typeof value === "object" ? value : {};
+  } catch {
+    throw new Error(`queued Strata result was not JSON: ${String(status?.result ?? "").slice(0, 300)}`);
+  }
+}
+
+async function waitForQueuedStrata({
+  worldRoot,
+  handleId,
+  housekeeperUrl,
+  gpuId,
+  hostId,
+  workerRunner,
+  readStatus,
+  remoteJobTimeoutMs,
+  pollMs,
+  workerTag
+}) {
+  const workerMaxPolls = Math.max(1200, Math.ceil(remoteJobTimeoutMs / 250) + 1);
+  while (true) {
+    const status = await readStatus(worldRoot, handleId);
+    if (status && isTerminalHandleStatus(status.status)) {
+      if (status.status === "success") return parseQueuedStrataResult(status);
+      throw new Error(status.error || status.message || "queued Strata job failed");
+    }
+    await workerRunner({
+      worldRoot,
+      housekeeperUrl,
+      hostId,
+      workerTag,
+      owner: workerTag,
+      gpuId,
+      lane: "durable",
+      pollIntervalMs: 250,
+      maxPolls: workerMaxPolls,
+      remoteJobTimeoutMs,
+      leaseTtlMs: remoteJobTimeoutMs + 60000
+    });
+    await new Promise(resolve => setTimeout(resolve, Math.max(1, Number(pollMs) || 100)));
+  }
 }
 
 export function createStrataExecutor({
+  root = process.cwd(),
+  runId = "criterion",
   baseUrl = process.env.STRATA_HOST ?? DEFAULT_STRATA_BASE_URL,
   housekeeperUrl = process.env.PYA_GPU_HOUSEKEEPER_URL ?? "",
   vramRequiredMb = process.env.PYA_CRITERION_STRATA_VRAM_REQUIRED_MB ?? process.env.PYASH_STRATA_VRAM_REQUIRED_MIB ?? null,
-  fetchImpl = globalThis.fetch,
+  gpuId = process.env.PYA_CRITERION_GPU_ID ?? process.env.PYA_GPU_ID ?? "gpu-0",
+  hostId = process.env.PYA_GPU_HOST_ID ?? "",
   requestTimeoutMs,
-  pollIntervalMs = Number(process.env.PYA_GPU_MANAGER_POLL_MS || 500)
+  pollIntervalMs = Number(process.env.PYA_GPU_MANAGER_POLL_MS || 500),
+  workerRunner = runGpuWorkerOnce,
+  readStatus = readGpuHandleStatus,
+  writeStatus = writeGpuHandleStatus,
+  enqueue = enqueueInputEnvelope,
+  housekeeperAdapter = null,
+  now = () => new Date()
 } = {}) {
-  const normalizedHousekeeperUrl = String(housekeeperUrl ?? "").trim().replace(/\/+$/u, "");
-  const normalizedVram = Number(vramRequiredMb) > 0 ? Math.trunc(Number(vramRequiredMb)) : 20000;
+  const worldRoot = path.resolve(root, "world");
+  const normalizedHousekeeperUrl = resolveConfiguredGpuHousekeeperUrl({ housekeeperUrl });
+  if (!normalizedHousekeeperUrl) throw new Error("queued Strata execution requires PYA_GPU_HOUSEKEEPER_URL");
+  const normalizedGpuId = String(gpuId || "gpu-0").trim() || "gpu-0";
+  const normalizedHostId = String(hostId || "").trim();
+  const timeoutCandidate = Number(requestTimeoutMs ?? process.env.PYA_GPU_MANAGER_TIMEOUT_MS ?? 1800000);
+  const normalizedTimeout = Number.isFinite(timeoutCandidate) && timeoutCandidate > 0
+    ? Math.trunc(timeoutCandidate)
+    : 1800000;
+  const normalizedPollMs = Number.isFinite(Number(pollIntervalMs)) && Number(pollIntervalMs) > 0
+    ? Math.trunc(Number(pollIntervalMs))
+    : 500;
+  const normalizedVram = Number(vramRequiredMb) > 0 ? Math.trunc(Number(vramRequiredMb)) : null;
   const metadataHousekeeper = normalizedHousekeeperUrl
-    ? createGpuHousekeeperAdapter({ baseUrl: normalizedHousekeeperUrl })
+    ? (housekeeperAdapter ?? createGpuHousekeeperAdapter({ baseUrl: normalizedHousekeeperUrl }))
     : null;
   let used = false;
   let closed = false;
@@ -160,9 +227,11 @@ export function createStrataExecutor({
     prompt,
     profile = "summary_direct",
     contextLength,
-    sampling = {}
+    sampling = {},
+    identity = ""
   } = {}) => {
     used = true;
+    if (!model) throw new Error("Strata Criterion execution requires a model");
     const settings = resolveProfile(profile, { ...sampling, contextLength });
     const startedAtMs = Date.now();
     const payload = {
@@ -176,19 +245,63 @@ export function createStrataExecutor({
         ? { max_tokens: Number(sampling.max_tokens ?? sampling.num_predict) }
         : {})
     };
-    const response = await submitManagedGpuJob({
-      runtimeName: "strata",
-      profileName: model,
-      managerUrl: normalizedHousekeeperUrl,
-      providerUrl: baseUrl,
-      fetchImpl,
-      timeoutMs: Number(requestTimeoutMs || process.env.PYA_GPU_MANAGER_TIMEOUT_MS || 1800000),
-      pollIntervalMs,
-      vramRequiredMb: normalizedVram,
+    const handleId = queuedStrataHandleId({ runId, model, identity, prompt });
+    const queuedAt = new Date(now()).toISOString();
+    const requestVram = Number(sampling.vramRequiredMb ?? normalizedVram);
+    const resourceRequest = Number.isFinite(requestVram) && requestVram > 0
+      ? { vramRequiredMb: Math.trunc(requestVram) }
+      : null;
+    await writeStatus(worldRoot, handleId, {
+      status: "queued",
+      agentName: "criterion-strata",
+      gpuId: normalizedGpuId,
+      intent: "criterion",
+      lane: "durable",
+      queuedAt,
+      startedAt: "",
+      finishedAt: "",
+      retryCount: 0,
+      outcome: "queued",
+      message: "queued",
+      result: "",
+      error: ""
+    });
+    await enqueue(worldRoot, {
+      queuedAt,
+      handleId,
+      agentName: "criterion-strata",
+      gpuId: normalizedGpuId,
+      hostId: normalizedHostId,
+      intent: "criterion",
+      lane: "durable",
+      payloadSentence: {
+        mood: "do",
+        be: "gpu criterion",
+        ob: { text: `${model}: inference` },
+        as: { name: "strata" }
+      },
+      serviceName: "strata",
+      residencyName: model,
+      residencyRequired: true,
+      beginRequired: true,
+      dischargeAllowed: false,
       jobSpec: {
         kind: "strata-chat",
+        ...(resourceRequest ? { resourceRequest } : {}),
         payload
       }
+    });
+    const response = await waitForQueuedStrata({
+      worldRoot,
+      handleId,
+      housekeeperUrl: normalizedHousekeeperUrl,
+      gpuId: normalizedGpuId,
+      hostId: normalizedHostId,
+      workerRunner,
+      readStatus,
+      remoteJobTimeoutMs: normalizedTimeout,
+      pollMs: normalizedPollMs,
+      workerTag: `criterion-strata-${process.pid}`
     });
     const finishedAtMs = Date.now();
     const message = response?.choices?.[0]?.message ?? {};
@@ -200,7 +313,7 @@ export function createStrataExecutor({
       thinking: message.reasoning_content ?? response?.thinking ?? "",
       payload: response,
       timing: timingFromResponse(response, Math.max(0, finishedAtMs - startedAtMs)),
-      request: { endpoint: `${normalizedHousekeeperUrl}/submit`, model, runtime: "strata" },
+      request: { endpoint: `${normalizedHousekeeperUrl}/submit`, model, runtime: "strata", handleId },
       effectiveThink: false,
       reasoningMode: settings.reasoningMode,
       startedAt: new Date(startedAtMs).toISOString(),
@@ -210,7 +323,7 @@ export function createStrataExecutor({
         runtime: "strata",
         managedBy: "gpu-housekeeper",
         housekeeperUrl: normalizedHousekeeperUrl,
-        resourceRequest: { vramRequiredMb: normalizedVram }
+        resourceRequest
       }
     };
   };
@@ -251,19 +364,8 @@ export function createStrataExecutor({
     if (closed) return { status: "already-closed" };
     closed = true;
     if (!used) return { status: "not-used" };
-    try {
-      const result = await postHousekeeper({
-        housekeeperUrl: normalizedHousekeeperUrl,
-        pathname: "/discharge",
-        payload: { runtimeName: "strata" },
-        fetchImpl
-      });
-      return { status: result?.success === false ? "failed" : "ok", ...result };
-    } catch (error) {
-      return { status: "failed", error: String(error?.message ?? error) };
-    }
+    return { status: "kept-warm", reason: "Strata residency is managed by Housekeeper keep-warm; close does not discharge it" };
   }
 
   return { executor, metadataProvider, close };
 }
-

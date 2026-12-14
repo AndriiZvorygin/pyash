@@ -17,6 +17,8 @@ import { runNightmare, runReverie } from "../../program/runtime/criterion/suites
 import { runCriterionRefinery } from "../../program/runtime/criterion/refinery.mjs";
 import { createQueuedOllamaExecutor, resolveConfiguredGpuHousekeeperUrl, runOllamaChat } from "../../program/runtime/criterion/ollama.mjs";
 import { createStrataExecutor } from "../../program/runtime/criterion/strata.mjs";
+import { gpuQueuePaths, queueDepth } from "../../program/runtime/gpu/queue.mjs";
+import { runGpuWorkerOnce } from "../../program/runtime/gpu/worker.mjs";
 import { discoverDeepSWETasks, parseDeepSWEResult, resolvePierModelName, runDeepSWE, selectDeepSWETasks } from "../../program/runtime/criterion/deepswe.mjs";
 import { loadRun, renderRunCsv, renderRunMarkdown } from "../../program/runtime/criterion/report.mjs";
 
@@ -199,48 +201,49 @@ test("criterion native DeepSWE cases select the external Pier runner", () => {
   assert.ok(criterionSignatures.some(({ signatureWords }) => JSON.stringify(signatureWords) === JSON.stringify(deriveSignatureFromCall(sentence))));
 });
 
-test("Strata Criterion adapter submits work and discharge through the Housekeeper", async () => {
-  const calls = [];
-  const response = (value, status = 200) => ({
-    ok: status >= 200 && status < 300,
-    status,
-    statusText: status === 200 ? "OK" : "error",
-    async text() { return JSON.stringify(value); },
-    async json() { return value; }
-  });
+test("Strata Criterion adapter queues readable work and keeps Strata warm on close", async () => {
+  const root = await tempRoot();
+  const submissions = [];
   const jobSuccess = {
-    status: "success",
     result: { choices: [{ message: { content: "strata summary" } }], usage: { prompt_tokens: 12, completion_tokens: 4 } }
   };
   const adapter = createStrataExecutor({
+    root,
+    runId: "queued-strata-test",
     baseUrl: "http://strata:8081",
     housekeeperUrl: "http://housekeeper:8090",
-    vramRequiredMb: 20000,
-    fetchImpl: async (url, options) => {
-      calls.push({ url, options, body: options?.body ? JSON.parse(options.body) : null });
-      if (url.endsWith("/submit")) return response({ remoteJobId: "strata-job-1" });
-      // The GPU manager long-polls /job/<id>/wait first; answer like a modern Housekeeper.
-      if (url.includes("/job/strata-job-1/wait?")) return response(jobSuccess);
-      if (url.endsWith("/job/strata-job-1")) return response(jobSuccess);
-      if (url.endsWith("/discharge")) return response({ success: true, status: "discharged" });
-      return response({ error: "unexpected endpoint" }, 404);
-    }
+    vramRequiredMb: null,
+    workerRunner: args => runGpuWorkerOnce({
+      ...args,
+      maxPolls: 1,
+      adapter: {
+        async submitJob(submission) {
+          submissions.push(submission);
+          return { remoteJobId: "strata-job-1" };
+        },
+        async getJobStatus() { return { status: "success", result: jobSuccess.result }; }
+      }
+    }),
+    pollIntervalMs: 1
   });
   const result = await adapter.executor({ model: "qwen3.5:9b", prompt: "Summarize.", profile: "summary_direct" });
   assert.equal(result.text, "strata summary");
   assert.equal(result.metadata.engine, "strata");
   assert.equal(result.timing.promptTokens, 12);
   assert.equal(result.timing.outputTokens, 4);
-  await adapter.close();
-  assert.equal(calls.length, 3);
-  assert.equal(calls[0].url, "http://housekeeper:8090/submit");
-  assert.match(calls[1].url, /\/job\/strata-job-1\/wait\?timeoutMs=/u);
-  assert.equal(calls[2].url, "http://housekeeper:8090/discharge");
-  assert.equal(calls[0].body.runtimeName, "strata");
-  assert.equal(calls[0].body.jobSpec.kind, "strata-chat");
-  assert.equal(calls[0].body.jobSpec.resourceRequest.vramRequiredMb, 20000);
-  assert.equal(calls[0].body.jobSpec.payload.model, "qwen3.5:9b");
-  assert.equal(calls[0].body.jobSpec.payload.temperature, 0.2);
+  assert.equal(submissions.length, 1);
+  assert.equal(submissions[0].runtimeName, "strata");
+  assert.equal(submissions[0].profileName, "qwen3.5:9b");
+  assert.equal(submissions[0].jobSpec.kind, "strata-chat");
+  assert.equal(submissions[0].jobSpec.resourceRequest, undefined, "host-specific Housekeeper floors supply the VRAM requirement");
+  assert.equal(submissions[0].dischargeAllowed, false);
+  assert.equal(submissions[0].jobSpec.payload.model, "qwen3.5:9b");
+  assert.equal(submissions[0].jobSpec.payload.temperature, 0.2);
+  const worldRoot = path.join(root, "world");
+  const paths = await gpuQueuePaths(worldRoot);
+  assert.equal((await fs.readdir(paths.produceSuccessDir)).length, 1);
+  assert.equal((await queueDepth(worldRoot)).total, 0);
+  assert.equal((await adapter.close()).status, "kept-warm");
 });
 
 test("DeepSWE task selection and verifier parsing are deterministic", () => {
