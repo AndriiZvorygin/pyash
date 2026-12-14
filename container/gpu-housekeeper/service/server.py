@@ -2808,12 +2808,34 @@ def peer_submit_pyac_request(
     delay_seconds = min(5.0, delay_seconds * 2)
 
 
+def peer_snapshot_queue_depth(snapshot: Dict[str, Any]) -> int:
+  """Use peer job counts when an older snapshot underreports queue depth."""
+  try:
+    reported_depth = max(0, int(snapshot.get("queueDepth") or 0))
+  except (TypeError, ValueError):
+    reported_depth = 0
+
+  def count(primary: str, fallback: str) -> int:
+    value = snapshot.get(primary)
+    if value is None:
+      value = snapshot.get(fallback)
+    try:
+      return max(0, int(value or 0))
+    except (TypeError, ValueError):
+      return 0
+
+  queued = count("localQueuedCount", "queuedCount")
+  running = count("localRunningCount", "runningCount")
+  return max(reported_depth, queued + running)
+
+
 def peer_route_candidate(
   peer_host_id: str,
   peer_url: str,
   job: Dict[str, Any]
 ) -> Dict[str, Any]:
   snapshot = peer_request_json(peer_url, "/snapshot", timeout_ms=peer_timeout_ms())
+  peer_queue_depth = peer_snapshot_queue_depth(snapshot)
   runtime_name = normalize_text(job.get("runtimeName")).lower()
   candidate_job = job
   reservations = snapshot.get("gpuReservations") if isinstance(snapshot.get("gpuReservations"), list) else []
@@ -3050,7 +3072,7 @@ def peer_route_candidate(
       busy = bool(
         snapshot.get(
           "executionSlotBusy",
-          int(snapshot.get("queueDepth") or 0) > 0
+          peer_queue_depth > 0
         )
       )
     score = 0
@@ -3071,7 +3093,7 @@ def peer_route_candidate(
       "immediate": not busy and not capacity_wait,
       "deferable": capacity_wait,
       "busy": busy,
-      "queueDepth": int(snapshot.get("queueDepth") or 0),
+      "queueDepth": peer_queue_depth,
       "warm": warm,
       "modelName": model_name,
       **({"resolvedModel": resolved_model} if resolved_model else {}),
@@ -4232,6 +4254,41 @@ def execute_vliw_pack_gpu(job: Dict[str, Any]) -> Dict[str, Any]:
   return result
 
 
+def qwen4_normalized_idempotency_spec(job_spec: Any) -> Any:
+  normalized = copy.deepcopy(job_spec)
+  if isinstance(normalized, dict) and isinstance(normalized.get("payload"), dict):
+    normalized["payload"]["model"] = "qwen4"
+  return normalized
+
+
+def same_submission_envelope(existing: Dict[str, Any], candidate: Dict[str, Any]) -> bool:
+  runtime_matches = (
+    normalize_text(existing.get("runtimeName")).lower()
+    == normalize_text(candidate.get("runtimeName")).lower()
+  )
+  target_matches = (
+    normalize_text(existing.get("targetHostId")).lower()
+    == normalize_text(candidate.get("targetHostId")).lower()
+  )
+  if is_logical_qwen4_pool_job(existing) and is_logical_qwen4_pool_job(candidate):
+    # Host-specific model tags and affinity hashes do not change a logical Qwen4 turn.
+    return (
+      runtime_matches
+      and normalize_text(existing.get("runtimeName")).lower() == "strata"
+      and qwen4_normalized_idempotency_spec(existing.get("jobSpec"))
+      == qwen4_normalized_idempotency_spec(candidate.get("jobSpec"))
+      and target_matches
+    )
+  return (
+    runtime_matches
+    and normalize_text(existing.get("profileName")) == normalize_text(candidate.get("profileName"))
+    and existing.get("jobSpec") == candidate.get("jobSpec")
+    and normalize_text(existing.get("sessionAffinityId")) == normalize_text(candidate.get("sessionAffinityId"))
+    and normalize_text(existing.get("modelRoutingName")) == normalize_text(candidate.get("modelRoutingName"))
+    and target_matches
+  )
+
+
 def submit_job(
   payload: Dict[str, Any],
   runtime_registry: Optional[Dict[str, Dict[str, Any]]] = None,
@@ -4484,14 +4541,7 @@ def submit_job(
         None
       )
       if existing:
-        same_envelope = (
-          normalize_text(existing.get("runtimeName")).lower() == runtime_lower
-          and normalize_text(existing.get("profileName")) == profile_name
-          and existing.get("jobSpec") == job_spec
-          and normalize_text(existing.get("sessionAffinityId")) == affinity_id
-          and normalize_text(existing.get("modelRoutingName")) == model_routing_name
-          and normalize_text(existing.get("targetHostId")).lower() == target_host_id
-        )
+        same_envelope = same_submission_envelope(existing, job)
         if not same_envelope:
           return {
             "accepted": False,

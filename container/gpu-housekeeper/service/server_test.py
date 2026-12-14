@@ -582,6 +582,39 @@ class HousekeeperDurableQueueTests(unittest.TestCase):
     self.assertIn("different job content", mismatched["error"])
     self.assertEqual(len(server._JOBS), 1)
 
+  def test_qwen4_handle_replay_accepts_host_model_variant_only(self):
+    handle_id = "qwen4-variant-replay"
+    messages = [{"role": "user", "content": "same logical turn"}]
+    server._JOBS["qwen4-existing"] = {
+      "remoteJobId": "qwen4-existing", "handleId": handle_id, "runtimeName": "strata",
+      "profileName": "qwen4", "modelAlias": "qwen4", "sessionAffinityId": "a" * 64,
+      "targetHostId": "", "status": "running", "forwarded": False,
+      "jobSpec": {"kind": "strata-chat", "resourceRequest": {"vramRequiredMb": 10000},
+                  "payload": {"model": "qwen4", "messages": messages}}
+    }
+    runtime_registry = {"strata": {"modelAliases": {"qwen4": "qwen4-mriczo-variant"}}}
+    forwarded_payload = {
+      "handleId": handle_id, "runtimeName": "strata", "profileName": "qwen4-mriczo-variant",
+      "modelRoutingName": "qwen4", "sessionAffinityId": "b" * 64,
+      "jobSpec": {"kind": "strata-chat", "resourceRequest": {"vramRequiredMb": 10000},
+                  "payload": {"model": "qwen4-mriczo-variant", "messages": messages}}
+    }
+
+    replayed = server.submit_job(forwarded_payload, runtime_registry, "mriczo")
+    different_turn = server.submit_job({
+      **forwarded_payload,
+      "jobSpec": {**forwarded_payload["jobSpec"], "payload": {
+        "model": "qwen4-mriczo-variant", "messages": [{"role": "user", "content": "different turn"}]
+      }}
+    }, runtime_registry, "mriczo")
+
+    self.assertTrue(replayed["accepted"])
+    self.assertTrue(replayed["replayed"])
+    self.assertEqual(replayed["remoteJobId"], "qwen4-existing")
+    self.assertFalse(different_turn["accepted"])
+    self.assertIn("different job content", different_turn["error"])
+    self.assertEqual(len(server._JOBS), 1)
+
   def test_submit_retries_transient_retryable_route_until_owner_probe_lands(self):
     payload = {
       "handleId": "transient-route-handle", "runtimeName": "test-runtime",
@@ -4523,6 +4556,27 @@ class HousekeeperFederationTests(unittest.TestCase):
     self.assertTrue(candidate["available"])
     self.assertTrue(candidate["busy"])
     self.assertFalse(candidate["immediate"])
+
+  def test_peer_route_queue_depth_reconciles_underreported_peer_total(self):
+    responses = iter([
+      {
+        "runtimes": [{"runtimeName": "ollama", "status": "running"}],
+        "profiles": [],
+        "executionSlotBusy": True,
+        "queueDepth": 1,
+        "queuedCount": 1,
+        "runningCount": 1,
+      },
+      {"feasible": True, "decision": "fits"},
+    ])
+    server.peer_request_json = lambda *_args, **_kwargs: next(responses)
+
+    candidate = server.peer_route_candidate(
+      "macstudio", "http://macstudio:18886",
+      {"runtimeName": "ollama", "profileName": "qwen", "jobSpec": {}}
+    )
+
+    self.assertEqual(candidate["queueDepth"], 2)
 
   def test_peer_reclaim_available_capacity_is_deferred_not_immediate(self):
     responses = iter([
