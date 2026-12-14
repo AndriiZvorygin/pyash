@@ -190,7 +190,7 @@ test("interpret preserves typed wo selectors when dispatching a sentence", () =>
 
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
   assert.match(result.stdout, /su name result be map def/u);
-  assert.match(result.stdout, /su name model ob text "qwen3\.5:9b" ya/u);
+  assert.match(result.stdout, /su name model ob text "qwen4" ya/u);
 });
 
 test("interpret loads project defaults into the visible runtime scope", async () => {

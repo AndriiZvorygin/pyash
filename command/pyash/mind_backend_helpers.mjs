@@ -320,7 +320,7 @@ export function defaultMindHostForSource(source = "") {
 
 export function defaultMindModelForSource(source = "") {
   const key = String(source || "").trim().toLowerCase();
-  if (key === "strata") return "strata";
+  if (key === "strata") return "qwen4";
   if (key === "zai") return "glm-5.3-flash";
   if (key === "minimax") return "MiniMax-M3.1-Flash";
   if (key === "openai-api" || key === "openai-codex") return "gpt-5-codex";

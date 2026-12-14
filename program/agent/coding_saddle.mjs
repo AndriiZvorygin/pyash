@@ -7,6 +7,7 @@ import {
 } from "../runtime/zai_coding_plan.mjs";
 import { fetchMiniMaxModels } from "../runtime/minimax.mjs";
 import { OLLAMA_CONTEXT_PRESETS } from "../runtime/ollama_context.mjs";
+import { resolveTextModel } from "../runtime/gpu/text-model.mjs";
 import { formatRatifyToolResult } from "../verbs/mind/tool_result.mjs";
 
 export const SADDLE_OLLAMA_CONTEXT_PRESETS = OLLAMA_CONTEXT_PRESETS;
@@ -602,8 +603,8 @@ export function layoutSaddleInput({ value = "", cursor, label = "pyash> ", colum
   };
 }
 
-export function normalizeSaddleModel(value, fallback = "qwen3.5:9b") {
-  return normalizeText(value) || fallback;
+export function normalizeSaddleModel(value, fallback = "") {
+  return normalizeText(value) || normalizeText(fallback) || resolveTextModel();
 }
 
 export function normalizeSaddleBackend(value, fallback = "ollama") {
@@ -677,7 +678,7 @@ export function resolveSaddleMindProfile({
   mindName,
   profile,
   defaultBackend = "ollama",
-  defaultModel = "qwen3.5:9b",
+  defaultModel = "",
   defaultHost = "http://localhost:11434",
   hostForBackend = () => defaultHost
 } = {}) {
@@ -723,7 +724,7 @@ const SADDLE_BACKEND_ORDER = ["ollama", "strata", "zai", "openai", "minimax", "o
 export function listSaddleBackendOptions({
   minds = [],
   defaultBackend = "ollama",
-  defaultModel = "qwen3.5:9b",
+  defaultModel = "",
   hostForBackend = () => "http://localhost:11434",
   currentBackend = "",
   currentMindName = "",

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { readPyaTextValues } from "../../../command/pya_lookup.mjs";
+import { readPyaNumberValues, readPyaTextValues } from "../../../command/pya_lookup.mjs";
 
 const MODULE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 
@@ -63,6 +63,16 @@ export function resolveConfiguredText(name, options = {}) {
 
 export function resolveConfiguredGpuHousekeeperUrl(options = {}) {
   return resolveConfiguredText("gpu housekeeper url", options).replace(/\/+$/u, "");
+}
+
+export function resolveConfiguredNumber(name, options = {}) {
+  const wanted = text(name);
+  if (!wanted) return undefined;
+  for (const filePath of configuredPyaPaths(options)) {
+    const value = readPyaNumberValues(filePath, [wanted])[wanted];
+    if (Number.isFinite(value)) return value;
+  }
+  return undefined;
 }
 
 export function resolveDefaultGpuHousekeeperUrl(options = {}) {

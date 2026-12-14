@@ -1,1 +1,1 @@
-export { readPyaTextValues } from "../program/library/pya_config.mjs";
+export { readPyaNumberValues, readPyaTextValues } from "../program/library/pya_config.mjs";
