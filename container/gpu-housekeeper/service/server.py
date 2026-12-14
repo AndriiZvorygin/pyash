@@ -55,7 +55,8 @@ _SESSION_AFFINITY_TTL_SEC = 24 * 60 * 60
 _SESSION_AFFINITY_MAX_ENTRIES = 1024
 _PEER_ROUTE_CACHE_TTL_SEC = 1.0
 _PEER_ROUTE_WAIT_SEC = 0.075
-_QWEN4_PEER_ROUTE_WAIT_SEC = 0.24
+# Give a cold Qwen4 peer probe time to finish its snapshot and capacity preview.
+_QWEN4_PEER_ROUTE_WAIT_SEC = 0.75
 _QWEN4_BUSY_PEER_ROUTE_WAIT_SEC = 0.75
 _PEER_ROUTE_MAX_INFLIGHT = 128
 # Transient no-route states (peer probes still in flight) resolve as the async
@@ -4755,7 +4756,11 @@ def refresh_forwarded_job(remote_job_id: str, wait_timeout_ms: int = 0, after: O
       except Exception as persist_error:
         print(f"[gpu-housekeeper] could not persist forwarded job {remote_job_id}: {normalize_text(persist_error)}", flush=True)
     if peer_host_id:
-      record_peer_failure(peer_host_id, normalize_text(err) or "peer request failed")
+      if isinstance(err, PeerRequestError) and err.status_code == 404:
+        # A missing forwarded job proves the peer answered; it is not peer-wide unavailability.
+        record_peer_success(peer_host_id)
+      else:
+        record_peer_failure(peer_host_id, normalize_text(err) or "peer request failed")
 
 
 def job_status(remote_job_id: str, *, refresh: bool = True) -> Optional[Dict[str, Any]]:

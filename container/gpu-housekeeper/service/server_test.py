@@ -4362,6 +4362,36 @@ class HousekeeperFederationTests(unittest.TestCase):
     self.assertEqual(health["status"], "unavailable")
     self.assertGreater(health["retryInSeconds"], 0)
 
+  def test_missing_forwarded_job_does_not_quarantine_reachable_peer(self):
+    job_id = "forwarded-stale"
+    server._JOBS[job_id] = {
+      "remoteJobId": job_id,
+      "forwarded": True,
+      "status": "running",
+      "peerUrl": "http://swac:18886",
+      "peerJobId": "remote-missing",
+      "executionHostId": "swac",
+      "peerFailureCount": 0,
+    }
+    server._PEER_HEALTH["swac"] = {
+      "consecutiveFailures": 3,
+      "unavailableUntilEpoch": time.time() + 60,
+    }
+    def missing_forward(*_args, **_kwargs):
+      raise server.PeerRequestError("peer request failed 404: job not found", status_code=404)
+
+    server.peer_request_json = missing_forward
+    server.persist_durable_job = lambda _job: None
+
+    server.refresh_forwarded_job(job_id)
+
+    self.assertEqual(server._JOBS[job_id]["status"], "running")
+    self.assertEqual(server._JOBS[job_id]["peerFailureCount"], 1)
+    self.assertIn("404", server._JOBS[job_id]["message"])
+    health = server.peer_health_snapshot()["swac"]
+    self.assertEqual(health["status"], "available")
+    self.assertEqual(health["consecutiveFailures"], 0)
+
   def test_peer_health_probe_preserves_forwarded_jobs_assigned_to_down_host(self):
     server._JOBS.update({
       job_id: {
@@ -6624,9 +6654,8 @@ class HousekeeperLatencyAndAffinityTests(unittest.TestCase):
       release.wait(timeout=1)
       return candidate
 
-    release_timer = threading.Timer(0.1, release.set)
-    with patch.object(server, "_QWEN4_PEER_ROUTE_WAIT_SEC", 0.5), \
-         patch.object(server, "peer_route_candidate_with_fallback", side_effect=slow_probe):
+    release_timer = threading.Timer(0.45, release.set)
+    with patch.object(server, "peer_route_candidate_with_fallback", side_effect=slow_probe):
       release_timer.start()
       result = server.peer_route_candidate_quick("swac", "http://swac:18886", job)
       self.assertTrue(started.is_set())
