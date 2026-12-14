@@ -37,6 +37,44 @@ class HousekeeperServerConfigTests(unittest.TestCase):
     self.assertEqual(server.parse_server_args([]).port, 18886)
     self.assertEqual(server.parse_server_args(["--port", "8090"]).port, 8090)
 
+  def test_housekeeper_serves_many_clients_beyond_the_fd_ceiling(self):
+    # A stock container allows 1024 open files. Every stalled client or slow peer
+    # holds a socket and a thread, so the ceiling must not be inherited from it.
+    source = (pathlib.Path(__file__).parent / "server.py").read_text()
+    self.assertIn("def raise_open_file_limit()", source)
+    with patch.object(server.resource, "getrlimit", return_value=(1024, 524288)), \
+         patch.object(server.resource, "setrlimit") as setrlimit:
+      server.raise_open_file_limit()
+    soft, _hard = setrlimit.call_args.args[1]
+    self.assertGreaterEqual(soft, server.DEFAULT_OPEN_FILE_LIMIT)
+
+  def test_open_file_limit_stays_within_the_hard_ceiling(self):
+    with patch.object(server.resource, "getrlimit", return_value=(512, 2048)), \
+         patch.object(server.resource, "setrlimit") as setrlimit:
+      server.raise_open_file_limit()
+    self.assertEqual(setrlimit.call_args.args[1], (2048, 2048))
+
+  def test_request_threads_are_bounded_per_server(self):
+    class StubServer:
+      def __init__(self, *_args):
+        self.request_slots = None
+
+    with patch.object(server, "housekeeper_server_class", return_value=StubServer):
+      bounded = server.create_housekeeper_server("127.0.0.1", 18886)
+    self.assertIsNotNone(bounded.request_slots)
+    self.assertEqual(bounded.request_slots._value, server.MAX_REQUEST_THREADS)
+
+  def test_handler_releases_its_slot_after_each_request(self):
+    slots = threading.BoundedSemaphore(2)
+    handler = server.Handler.__new__(server.Handler)
+    handler.server = type("Srv", (), {"request_slots": slots})()
+    with patch.object(server.BaseHTTPRequestHandler, "handle_one_request") as inner:
+      handler.handle_one_request()
+    inner.assert_called_once()
+    # Both slots are free again, so a later request cannot deadlock behind a leak.
+    self.assertTrue(slots.acquire(blocking=False))
+    self.assertTrue(slots.acquire(blocking=False))
+
   def test_peer_timeout_default_allows_snapshot_telemetry_to_finish(self):
     with patch.dict(os.environ, {"GPU_HOUSEKEEPER_PEER_TIMEOUT_MS": ""}, clear=False):
       self.assertEqual(server.peer_timeout_ms(), 5000)
@@ -4338,6 +4376,28 @@ class HousekeeperFederationTests(unittest.TestCase):
     server._JOBS.clear()
     server._ACTIVE_FORWARDED_JOB_IDS.clear()
 
+  def test_status_reads_do_not_poll_a_quarantined_peer(self):
+    server._JOBS["job-quarantined"] = {
+      "remoteJobId": "job-quarantined",
+      "forwarded": True,
+      "peerUrl": "http://swac:18886",
+      "peerJobId": "peer-quarantined",
+      "executionHostId": "swac",
+      "status": "running",
+      "submittedAt": server.utc_now_iso(),
+      "submittedEpoch": time.time()
+    }
+    server._ACTIVE_FORWARDED_JOB_IDS.add("job-quarantined")
+    with patch.object(server, "peer_is_quarantined", side_effect=lambda host: host == "swac"), \
+         patch.object(server, "peer_request_json") as peer_request, \
+         patch.object(server, "peer_health_snapshot", return_value={"swac": {"retryInSeconds": 42}}):
+      server.refresh_forwarded_job("job-quarantined")
+
+    peer_request.assert_not_called()
+    self.assertEqual(server._JOBS["job-quarantined"]["status"], "running")
+    self.assertIn("retry in 42s", server._JOBS["job-quarantined"]["message"])
+    self.assertIn("job-quarantined", server._ACTIVE_FORWARDED_JOB_IDS)
+
   def test_watchdog_reconciles_proxy_whose_client_walked_away(self):
     # The forwarding origin keeps the only record of this job; nothing polls it.
     for job_id, peer_status in (("job-orphan-done", "success"), ("job-orphan-running", "running")):
@@ -4448,9 +4508,11 @@ class HousekeeperFederationTests(unittest.TestCase):
 
     server.refresh_forwarded_job(job_id)
 
+    # The peer is already quarantined here, so the poll is deferred rather than
+    # repeated per client, and the job-scoped failure count stays untouched.
     self.assertEqual(server._JOBS[job_id]["status"], "running")
-    self.assertEqual(server._JOBS[job_id]["peerFailureCount"], 1)
-    self.assertIn("404", server._JOBS[job_id]["message"])
+    self.assertEqual(server._JOBS[job_id]["peerFailureCount"], 0)
+    self.assertIn("peer swac unavailable", server._JOBS[job_id]["message"])
     health = server.peer_health_snapshot()["swac"]
     self.assertEqual(health["status"], "unavailable")
     self.assertEqual(health["consecutiveFailures"], 3)

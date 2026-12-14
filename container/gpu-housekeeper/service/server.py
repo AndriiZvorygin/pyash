@@ -13,6 +13,10 @@ import json
 import math
 import os
 import re
+try:
+  import resource
+except ImportError:  # Windows has no rlimit
+  resource = None
 import shlex
 import signal
 import socket
@@ -4896,6 +4900,19 @@ def refresh_forwarded_job(remote_job_id: str, wait_timeout_ms: int = 0, after: O
     # A proxy that never reached a peer is retried by the submit path, not by status reads.
     return
   if expire_forwarded_job_if_stale(remote_job_id):
+    return
+  if peer_is_quarantined(peer_host_id):
+    # The health monitor already established the peer is unavailable; a second
+    # failing poll per client would only add load to a host that is struggling.
+    state = peer_health_snapshot().get(normalize_text(peer_host_id).lower(), {})
+    with _LOCK:
+      current = _JOBS.get(remote_job_id)
+      if not current or current.get("status") in {"success", "fail", "cancelled"}:
+        return
+      current["message"] = (
+        f"forwarded job status deferred: peer {peer_host_id} unavailable "
+        f"(retry in {state.get('retryInSeconds', 0)}s)"
+      )
     return
   try:
     if wait_timeout_ms > 0 or after is not None:
@@ -10851,6 +10868,18 @@ class Handler(BaseHTTPRequestHandler):
   host_id = "gpu-housekeeper"
   runtime_registry = DEFAULT_RUNTIME_REGISTRY
 
+  def handle_one_request(self) -> None:
+    """Serve one request while holding a slot, so slow peers cannot spawn threads without bound."""
+    slots = getattr(self.server, "request_slots", None)
+    if slots is None:
+      super().handle_one_request()
+      return
+    slots.acquire()
+    try:
+      super().handle_one_request()
+    finally:
+      slots.release()
+
   def do_GET(self) -> None:
     if self.path == "/health":
       startup = startup_status()
@@ -11227,7 +11256,9 @@ def housekeeper_server_class(host: str):
 
 
 def create_housekeeper_server(host: str, port: int) -> ThreadingHTTPServer:
-  return housekeeper_server_class(host)((host, port), Handler)
+  server = housekeeper_server_class(host)((host, port), Handler)
+  server.request_slots = threading.BoundedSemaphore(MAX_REQUEST_THREADS)
+  return server
 
 
 DEFAULT_PORT = 18886
@@ -11242,9 +11273,39 @@ def parse_server_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
   return parser.parse_args(argv)
 
 
+DEFAULT_OPEN_FILE_LIMIT = 65536
+# Each request costs a thread and a socket. Peers answer slowly under load, so an
+# unbounded pool turns a slow peer into thousands of threads and exhausts memory.
+MAX_REQUEST_THREADS = 128
+
+
+def raise_open_file_limit() -> None:
+  """Every client and peer request holds a socket, so the fd ceiling must not be the stock 1024."""
+  if resource is None:
+    return
+  try:
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+  except (OSError, ValueError) as err:
+    print(f"[gpu-housekeeper] could not read open file limit: {normalize_text(err)}", flush=True)
+    return
+  if hard == resource.RLIM_INFINITY:
+    # An unlimited hard ceiling lets us pick a bound high enough for many peers.
+    target, new_hard = DEFAULT_OPEN_FILE_LIMIT, hard
+  else:
+    target, new_hard = int(hard), hard
+  if soft != resource.RLIM_INFINITY and soft >= target:
+    return
+  try:
+    resource.setrlimit(resource.RLIMIT_NOFILE, (target, new_hard))
+    print(f"[gpu-housekeeper] open file limit raised from {soft} to {target}", flush=True)
+  except (OSError, ValueError) as err:
+    print(f"[gpu-housekeeper] could not raise open file limit from {soft}: {normalize_text(err)}", flush=True)
+
+
 def main() -> None:
   args = parse_server_args()
 
+  raise_open_file_limit()
   Handler.host_id = normalize_text(args.host_id) or "gpu-housekeeper"
   set_startup_status("starting", restored_jobs=0)
 
