@@ -2820,6 +2820,8 @@ def peer_request_json(base_url: str, pathname: str, payload: Optional[Dict[str, 
   url = f"{normalize_text(base_url).rstrip('/')}/{pathname.lstrip('/')}"
   data = None if payload is None else json.dumps(payload).encode("utf-8")
   request = Request(url, data=data, headers={"Content-Type": "application/json"})
+  if pathname.startswith("/job/") or pathname in {"/cancel", "/prioritize"}:
+    request.add_header("X-Pyash-Job-Hops", str(getattr(_JOB_CONTEXT, "peer_hops", 0) + 1))
   if payload is None:
     request.get_method = lambda: "GET"
   try:
@@ -3544,6 +3546,14 @@ def latency_guideline_eligible_jobs(now: Optional[float] = None) -> List[Dict[st
   return eligible
 
 
+def rehome_allowed(job: Dict[str, Any], host: str) -> bool:
+  return (
+    not job.get("targetHostId") and not host_strata_model_target(job)
+    and route_forward_depth(job) < MAX_ROUTE_FORWARD_DEPTH
+    and normalize_text(host).lower() not in route_visited_hosts(job)
+  )
+
+
 def latency_guideline_peer_target(
   job: Dict[str, Any], *, wait_for_probe: bool = False
 ) -> Dict[str, Any]:
@@ -3556,6 +3566,8 @@ def latency_guideline_peer_target(
   best_rank: Optional[tuple] = None
   eligible_candidates: List[Dict[str, Any]] = []
   for peer_host_id, peer_urls in configured_peers().items():
+    if not rehome_allowed(job, peer_host_id):
+      continue
     try:
       candidate = (
         peer_route_candidate_with_fallback(peer_host_id, peer_urls, job)
@@ -3662,13 +3674,10 @@ def try_rehome_job(remote_job_id: str, initial: Dict[str, Any]) -> bool:
     "candidates": [target],
     "selectionPolicy": "latency-guideline-rehome"
   }
-  payload = {
-    "routing": {
-      "originHostId": normalize_text(Handler.host_id),
-      "forwardDepth": 0,
-      "visitedHosts": []
-    }
-  }
+  if not rehome_allowed(job, target.get("hostId")):
+    event.clear()
+    return False
+  payload = {"routing": job.get("routing") or {}}
   try:
     result = forward_job_to_peer(payload, job, route)
   except Exception as err:
@@ -4642,6 +4651,8 @@ def submit_job(
     if runtime_lower != "strata" or aliases.get(model_routing_name.lower()) != profile_name:
       return {"accepted": False, "error": "modelRoutingName must name a configured alias for this exact Strata model"}
   source = normalize_job_source(payload, source_address)
+  if selected_host.lower() in route_visited_hosts(payload) or route_forward_depth(payload) > MAX_ROUTE_FORWARD_DEPTH:
+    return {"accepted": False, "error": "forwarding cycle or route depth exceeded"}
   if route_forward_depth(payload) > 0 and not parse_bool_env("GPU_HOUSEKEEPER_ACCEPT_FORWARDED", True):
     return {
       "accepted": False,
@@ -4682,6 +4693,17 @@ def submit_job(
       "reason": "local candidate"
     }
   }
+
+  # Preserve the inbound path separately from the mutable placement report.
+  if isinstance(payload.get("routing"), dict):
+    job["routing"] = {
+      "originHostId": normalize_text(payload["routing"].get("originHostId")),
+      "forwardDepth": route_forward_depth(payload), "visitedHosts": route_visited_hosts(payload)
+    }
+  pin = host_strata_model_target(job)
+  if pin and not target_host_id:
+    job["targetHostId"] = target_host_id = pin
+    payload = {**payload, "targetHostId": pin}
 
   with _SUBMISSION_LOCK:
     with _LOCK:
@@ -10868,6 +10890,16 @@ class Handler(BaseHTTPRequestHandler):
   host_id = "gpu-housekeeper"
   runtime_registry = DEFAULT_RUNTIME_REGISTRY
 
+  def parse_request(self) -> bool:
+    if not super().parse_request():
+      return False
+    try:
+      _JOB_CONTEXT.peer_hops = max(0, int(self.headers.get("X-Pyash-Job-Hops", "0")))
+    except ValueError:
+      self.send_error(400, "Invalid job hop count")
+      return False
+    return True
+
   def handle_one_request(self) -> None:
     """Serve one request while holding a slot, so slow peers cannot spawn threads without bound."""
     slots = getattr(self.server, "request_slots", None)
@@ -10964,7 +10996,12 @@ class Handler(BaseHTTPRequestHandler):
       if not remote_job_id:
         json_response(self, 400, {"error": "job id required"})
         return
-      if wait_requested:
+      with _LOCK:
+        at_limit = (getattr(_JOB_CONTEXT, "peer_hops", 0) >= MAX_ROUTE_FORWARD_DEPTH
+                    and (_JOBS.get(remote_job_id) or {}).get("forwarded"))
+      if at_limit:
+        status = job_status(remote_job_id, refresh=False)
+      elif wait_requested:
         raw_timeout = (parse_qs(request_url.query).get("timeoutMs") or ["20000"])[0]
         try:
           timeout_ms = max(0, min(25000, int(raw_timeout)))
@@ -10991,6 +11028,10 @@ class Handler(BaseHTTPRequestHandler):
     json_response(self, 404, {"error": "not found"})
 
   def do_POST(self) -> None:
+    if self.path in {"/cancel", "/prioritize"} and getattr(_JOB_CONTEXT, "peer_hops", 0) > MAX_ROUTE_FORWARD_DEPTH:
+      self.close_connection = True
+      json_response(self, 200, {"accepted": False, "error": "job forwarding depth exceeded"})
+      return
     if self.path in {"/maintenance/drain", "/maintenance/resume"}:
       if not maintenance_request_is_local(self.client_address):
         json_response(self, 403, {"error": "maintenance controls are available from loopback only"})

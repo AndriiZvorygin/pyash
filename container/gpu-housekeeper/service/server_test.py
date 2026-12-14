@@ -7587,6 +7587,53 @@ class HousekeeperResidenceAndLatencyGuidelineTests(unittest.TestCase):
     preflight.assert_called_once_with(remote_job_id, job)
     gate_for.return_value.acquire.assert_not_called()
 
+  def test_submit_preserves_pin_and_rejects_return_before_handle_replay(self):
+    payload = {"handleId": "pinned", "runtimeName": "strata", "profileName": "qwen4-swac",
+               "jobSpec": {"kind": "strata-chat", "payload": {"model": "qwen4-swac",
+                           "messages": [{"role": "user", "content": "test"}]}}}
+    with patch.object(server, "select_route", return_value={"selected": {"hostId": "swac"}, "forwarded": True}), \
+         patch.object(server, "forward_job_to_peer", return_value={"accepted": False}) as forward:
+      server.submit_job(payload, {"strata": {}}, "mriczo")
+      outgoing, job, _ = forward.call_args.args
+      self.assertEqual(outgoing["targetHostId"], "swac")
+      self.assertEqual(job["targetHostId"], "swac")
+      server._JOBS["existing"] = job
+      returned = server.submit_job({**payload, "routing": {"visitedHosts": ["mriczo"]}}, {"strata": {}}, "mriczo")
+      self.assertFalse(returned["accepted"])
+      self.assertIn("cycle", returned["error"])
+
+  def test_rehome_skips_ancestors_and_pinned_hosts(self):
+    server.configured_peers = lambda: {"swac": "http://swac"}
+    with patch.object(server, "peer_route_candidate_quick", return_value={"available": True, "immediate": True, "hostId": "swac"}) as probe:
+      for job in ({"routing": {"visitedHosts": ["SWAC"]}}, {"targetHostId": "mriczo"},
+                  {"routing": {"forwardDepth": server.MAX_ROUTE_FORWARD_DEPTH}}):
+        self.assertEqual(server.latency_guideline_peer_target(job), {})
+      probe.assert_not_called()
+
+  def test_peer_status_and_wait_stop_at_forward_limit(self):
+    key = "job-loop"
+    server._JOBS[key] = {"remoteJobId": key, "status": "running", "forwarded": True}
+    listener = server.create_housekeeper_server("127.0.0.1", 0)
+    thread = threading.Thread(target=listener.serve_forever, daemon=True)
+    thread.start()
+    try:
+      with patch.object(server, "refresh_forwarded_job", return_value=None) as refresh:
+        for suffix in ("", "/wait?timeoutMs=1&after=0"):
+          request = server.Request(f"http://127.0.0.1:{listener.server_address[1]}/job/{key}{suffix}",
+                                   headers={"X-Pyash-Job-Hops": str(server.MAX_ROUTE_FORWARD_DEPTH)})
+          with urlopen(request, timeout=2) as response:
+            self.assertEqual(json.load(response)["status"], "running")
+        refresh.assert_not_called()
+      with patch.object(server, "_JOB_CONTEXT", threading.local()):
+        server._JOB_CONTEXT.peer_hops = server.MAX_ROUTE_FORWARD_DEPTH
+        for path in ("/cancel", "/prioritize"):
+          result = server.peer_request_json(f"http://127.0.0.1:{listener.server_address[1]}", path, {"remoteJobId": key})
+          self.assertIn("depth exceeded", result["error"])
+    finally:
+      listener.shutdown()
+      listener.server_close()
+      thread.join(timeout=2)
+
   def test_try_rehome_job_forwards_queued_job(self):
     server._JOBS["rehome-me"] = {
       "remoteJobId": "rehome-me", "status": "queued", "runtimeName": "strata",

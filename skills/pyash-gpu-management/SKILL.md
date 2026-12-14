@@ -15,6 +15,10 @@ For Pyash job authoring, use the [GPU Housekeeper workbook](../../documentation/
 - Verify mind path behavior with a minimal probe before full refinery runs.
 - Ensure automatic discharges happen only for explicitly registered runtimes with a safe provider hook and verified idle state.
 
+## Diagnose a forwarding loop
+
+When a queue is idle locally, compare `/queue` on both hosts by handle, forwarded flag, execution host and start time. Use `read_durable_job` on the mounted active records to compare `peerJobId` with the opposite `remoteJobId` without printing prompts. Reciprocal links prove a cycle; a shared handle alone does not. Check `/snapshot` → `federation.peerHealth` separately. Do not cancel or resubmit to test a suspected cycle.
+
 ## Verify streaming
 
 Submit a bounded managed chat request with `payload.stream: true`. Start `/job/<id>/wait?timeoutMs=20000&after=0` immediately and advance `after` by each returned `chunks` array length. Verify that a running response contains output before terminal success, including on a forwarded route. Compare the assembled answer with the terminal result. A session's first-delta-to-completion speed measures delivery, not Ollama's `eval_count` divided by `eval_duration` in seconds. A single terminal batch cannot establish decode speed.
