@@ -71,34 +71,6 @@ export const CHINESE_CHARACTER_TRANSLATION_RESPONSE_FORMAT = Object.freeze({
   }
 });
 
-const PHONETIC_LANGUAGE_CODES = Object.freeze([
-  "zh", "es", "en", "hi", "ar", "pt", "bn", "ru", "pa", "de", "id", "te", "ta", "vi",
-  "ko", "fr", "mr", "ur", "tr", "it", "zhy", "gu", "fa", "pl", "kn", "ml", "my", "sw",
-  "am", "ro", "az", "nl", "ku", "ne", "si", "hu", "el", "cs", "sv", "ka"
-]);
-
-export const CHINESE_CHARACTER_PHONETIC_RESPONSE_FORMAT = Object.freeze({
-  type: "object",
-  additionalProperties: false,
-  required: ["entries"],
-  properties: {
-    entries: {
-      type: "array",
-      maxItems: 40,
-      items: {
-        type: "object",
-        additionalProperties: false,
-        required: ["language", "transcription", "source"],
-        properties: {
-          language: { type: "string", enum: [...PHONETIC_LANGUAGE_CODES] },
-          transcription: { type: "string", maxLength: 100 },
-          source: { type: "string", maxLength: 300 }
-        }
-      }
-    }
-  }
-});
-
 export const CHINESE_CHARACTER_ATOM_SOURCE_PATHS = Object.freeze({
   subtlex: path.join(REPOSITORY_ROOT, "sino-pyash", "sources", "subtlex-ch-2010", "SUBTLEX-CH-CHR.utf8.tsv"),
   junda: path.join(REPOSITORY_ROOT, "sino-pyash", "sources", "junda-local", "CharFreq-Modern.txt"),
@@ -1324,28 +1296,6 @@ export function parseChineseCharacterTranslationResponse(value, record) {
   return { verdict: response.verdict, translations };
 }
 
-export function parseChineseCharacterPhoneticResponse(value, record) {
-  let response;
-  try {
-    response = parseProviderJsonResponse(value);
-  } catch (error) {
-    throw invalid("Chinese character phonetic response is malformed JSON", { id: record?.id, cause: error.message });
-  }
-  if (!response || !Array.isArray(response.entries)) {
-    throw invalid("Chinese character phonetic response does not match the expected contract", { id: record?.id });
-  }
-  const entries = response.entries.slice(0, PHONETIC_LANGUAGE_CODES.length).map((row) => {
-    const language = text(row?.language);
-    const transcription = text(row?.transcription);
-    const source = text(row?.source);
-    if (!PHONETIC_LANGUAGE_CODES.includes(language) || !transcription || !source) {
-      throw invalid("phonetic evidence requires a supported language, transcription, and source", { id: record?.id, language });
-    }
-    return { language, transcription: transcription.slice(0, 100), source: source.slice(0, 300) };
-  });
-  return { entries };
-}
-
 export function buildChineseCharacterTranslationPrompt(record) {
   if (!record?.character) throw invalid("translation prompt requires a Chinese character record");
   const cedict = (record.evidence?.cedict ?? []).slice(0, 12).map((row) => ({
@@ -1363,24 +1313,19 @@ export function buildChineseCharacterTranslationPrompt(record) {
   ].join("\n");
 }
 
-export function buildChineseCharacterPhoneticEvidencePrompt(concept, record) {
+export function chineseCharacterAtomPhoneticInputs(concept, record) {
   const english = text(concept);
-  if (!english || !record?.character) throw invalid("phonetic evidence prompt requires an exact concept and character");
-  const evidence = {
-    cedict: (record.evidence?.cedict ?? []).slice(0, 4).map((row) => ({
-      pinyin: row.pinyin,
-      definitions: row.definitions.slice(0, 4).map((definition) => definition.slice(0, 180))
-    })),
-    unihanDefinition: (record.evidence?.unihanDefinition ?? "").slice(0, 300),
-    shuowen: (record.evidence?.shuowen ?? "").slice(0, 300)
-  };
-  return [
-    "Gather pronunciation evidence for this exact English concept so the deterministic Pyash atom allocator can use its multilingual phonetic profile.",
-    "Do not substitute a synonym. Return JSON with entries: [{language, transcription, source}], using IPA only when you can identify a reliable source; omit unknown languages. These are evidence candidates and require review before use.",
-    `Exact English concept: ${english}`,
-    `Chinese character and evidence: ${record.character} ${JSON.stringify(evidence)}`,
-    "Expected language codes: zh, es, en, hi, ar, pt, bn, ru, pa, de, id, te, ta, vi, ko, fr, mr, ur, tr, it, zhy, gu, fa, pl, kn, ml, my, sw, am, ro, az, nl, ku, ne, si, hu, el, cs, sv, ka"
-  ].join("\n");
+  if (!english || !record?.character) throw invalid("phonetic evidence requires an exact concept and character");
+  const rows = [{ language: "en", surface: english }];
+  const mandarin = unique(record.readings?.Mandarin ?? []);
+  if (mandarin.length === 1) {
+    rows.push({ language: "zh", surface: record.character, pronunciation: mandarin[0] });
+  }
+  const cantonese = unique(record.readings?.Cantonese ?? []);
+  if (cantonese.length === 1) {
+    rows.push({ language: "zhy", surface: record.character, pronunciation: cantonese[0] });
+  }
+  return rows;
 }
 
 function mergeAtomTargets(...targetGroups) {
@@ -1397,12 +1342,15 @@ function candidatePhonetics(generation, concept, evidenceRows) {
   if (!Array.isArray(evidenceRows) || evidenceRows.length === 0) return generation;
   const normalized = normalizeEnglish(concept).replace(/\s+/gu, " ");
   const entries = { ...(generation.phonetics?.entries ?? {}) };
-  const entry = Object.fromEntries(evidenceRows.map((row) => [row.language, row.transcription]));
+  const keyEntry = (key) => ({
+    ...(entries[key] && typeof entries[key] === "object" ? entries[key] : {}),
+    ...Object.fromEntries(evidenceRows.map((row) => [row.language, row.transcription]))
+  });
   for (const key of new Set([
     `X${normalized.replace(/\s+/gu, "-")}`,
     `X${normalized.replace(/\s+/gu, "_")}`,
     `X${normalized}`
-  ])) entries[key] = entry;
+  ])) entries[key] = keyEntry(key);
   return {
     ...generation,
     phonetics: {
@@ -1416,7 +1364,7 @@ function candidatePhonetics(generation, concept, evidenceRows) {
 export async function buildChineseCharacterAtomProposals(records, inputs, {
   generationLimit = 128,
   translationsByCharacter = new Map(),
-  phoneticsByConcept = new Map(),
+  phoneticsByRecordConcept = new Map(),
   noFitCharacters = new Set(),
   specificityReassignments = new Set()
 } = {}) {
@@ -1473,7 +1421,7 @@ export async function buildChineseCharacterAtomProposals(records, inputs, {
     }
     const atomWordProposals = [];
     for (const concept of concepts.slice(0, 4)) {
-      const phoneticEvidence = phoneticsByConcept.get(normalizeEnglish(concept)) ?? [];
+      const phoneticEvidence = phoneticsByRecordConcept.get(`${record.id}\u0000${normalizeEnglish(concept)}`) ?? [];
       const generation = candidatePhonetics(inputs.generation, concept, phoneticEvidence);
       const proposal = buildAtomWordProposal({
         concept,
@@ -1483,14 +1431,13 @@ export async function buildChineseCharacterAtomProposals(records, inputs, {
       });
       atomWordProposals.push({ concept, proposal });
     }
-    const missingPhonetics = atomWordProposals.filter((row) => row.proposal.status === "missing-phonetic-evidence");
+    const missingPhonetics = atomWordProposals.filter(({ concept }) => (
+      !phoneticsByRecordConcept.has(`${record.id}\u0000${normalizeEnglish(concept)}`)
+    ));
     proposals.push({
       ...enriched,
       atomWordProposals,
-      phoneticEvidenceRequests: missingPhonetics.map(({ concept }) => ({
-        concept,
-        prompt: buildChineseCharacterPhoneticEvidencePrompt(concept, enriched)
-      })),
+      phoneticEvidenceRequests: missingPhonetics.map(({ concept }) => ({ concept })),
       stageStatus: missingPhonetics.length > 0 ? "phonetic-evidence-pending" : "atom-candidates-ready"
     });
   }

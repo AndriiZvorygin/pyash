@@ -20,6 +20,14 @@ for (const ctxKey of COMPOSITIONAL_CONTEXT_ORDER) {
   }
 }
 
+// "by" (instrumental/agentive) is a base role token, not a compositional grid
+// keyword; keep its historical serialization slot (between times and per) so
+// generated JS formats sentences with the same byte order as beautiful.mjs.
+const bySlot = COMPOSITIONAL_PREPS.indexOf("times") + 1;
+if (bySlot > 0 && !COMPOSITIONAL_PREPS.includes("by")) {
+  COMPOSITIONAL_PREPS.splice(bySlot, 0, "by");
+}
+
 const FORMAT_CASE_ORDER = ["su", "ob", "vyah", "fromindex", "atindex", "toindex", ...COMPOSITIONAL_PREPS];
 
 export function vectorFormatHelper() {

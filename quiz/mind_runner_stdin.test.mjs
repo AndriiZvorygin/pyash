@@ -64,7 +64,7 @@ test("switching Ollama models from a project cwd resolves the runner and complet
       return;
     }
     if (req.method === "GET" && req.url.startsWith("/job/ceremony-runner-job-")) {
-      const remoteJobId = req.url.slice("/job/".length);
+      const remoteJobId = req.url.slice("/job/".length).split(/[/?]/u)[0];
       const payload = jobs.get(remoteJobId);
       const messages = Array.isArray(payload?.messages) ? payload.messages : [];
       const text = messages.map((message) => String(message?.content ?? "")).join("\n");
@@ -123,7 +123,7 @@ test("switching Ollama models from a project cwd resolves the runner and complet
     await interpret(parse('from filename "./module/mind_ollama.pya" ob name mind to name ollama command mind be import do'));
     await interpret(parse('from filename "./module/saddle_bash_tools.pya" ob name saddle command tools to name saddle command tools be import do'));
     await interpret(parse(`exists su name coding saddle be mind as name "${previousModel}" ya`));
-    configureSaddleSelection({
+    await configureSaddleSelection({
       cwd: projectRoot,
       runtimeRoot: process.cwd(),
       worldRoot,
@@ -309,7 +309,7 @@ test("manager-required mind calls submit to the GPU Housekeeper without contacti
       res.end(JSON.stringify({ remoteJobId: "web-chat-job" }));
       return;
     }
-    if (req.method === "GET" && req.url === "/job/web-chat-job") {
+    if (req.method === "GET" && (req.url === "/job/web-chat-job" || req.url.startsWith("/job/web-chat-job/wait?"))) {
       res.end(JSON.stringify({ status: "success", result: { message: { role: "assistant", content: "managed reply" } } }));
       return;
     }
@@ -335,9 +335,9 @@ test("manager-required mind calls submit to the GPU Housekeeper without contacti
     });
     assert.equal(result.code, 0, result.stderr);
     assert.deepEqual(JSON.parse(result.stdout.trim()), { message: { role: "assistant", content: "managed reply" } });
-    assert.deepEqual(calls.map(({ method, path: requestPath }) => `${method} ${requestPath}`), [
+    assert.deepEqual(calls.map(({ method, path: requestPath }) => `${method} ${requestPath.split("?")[0]}`), [
       "POST /submit",
-      "GET /job/web-chat-job"
+      "GET /job/web-chat-job/wait"
     ]);
     assert.equal(calls[0].body.runtimeName, "ollama");
     assert.equal(calls[0].body.profileName, "qwen3.5:9b");

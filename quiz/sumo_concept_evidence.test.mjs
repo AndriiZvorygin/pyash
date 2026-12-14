@@ -171,6 +171,26 @@ test("a target that holds the crosswalk sense keeps the crosswalk relation", () 
   assert.equal(relationForTarget(evidence, { senses: ["n:07511157-n"] }), "subsumed-by");
 });
 
+test("an explicit target SUMO source link keeps its relation through reconciliation", () => {
+  const index = buildSumoLinkIndex([{
+    sequence: "hdi7s",
+    forms: [],
+    sourceLinks: [{ dataset: "sumo", identifier: "Communication", relation: "subsumed-by" }]
+  }]);
+  const evidence = { sumoId: "Communication", path: "adjudication", crosswalk: null };
+  const target = index.entriesBySequence.get("hdi7s");
+  assert.equal(relationForTarget(evidence, target), "subsumed-by");
+
+  const record = {
+    sumoId: "Communication",
+    pyashSequence: ["hdi7s"],
+    relation: "superclass-of",
+    evidence: { path: "adjudication" }
+  };
+  const reconciled = reconcileSumoConceptLinkRelations([record], { linkIndex: index });
+  assert.equal(reconciled.records[0].relation, "subsumed-by");
+});
+
 test("an evidence path that supports no relation is refused", () => {
   assert.throws(
     () => deriveSumoConceptRelation({ path: "covered", crosswalk: null, targetSenses: [] }),
@@ -292,17 +312,35 @@ test("link rows round trip through the catalog", () => {
   assert.deepEqual(parsed[0].pyashSequence, ["pyan", "hbin"]);
 });
 
-test("every promoted SUMO link carries a relation its evidence path supports", async () => {
+test("every promoted SUMO link carries a relation supported by its evidence", async () => {
   const source = await fs.readFile(
     new URL("../program/library/translation/sumo_concept_links.pya", import.meta.url),
     "utf8"
   );
   const records = parseSumoConceptLinkRows(source);
   assert.ok(records.length > 1000, "the promoted catalog holds the sweep links");
+  const sourceRelations = new Map([
+    ["Communication|hdi7s", "subsumed-by"],
+    ["PostalPlace|tcas hdi7s", "equivalent-to"]
+  ]);
+  const sourceRecords = records.filter((record) => (
+    record.provenance === "Pyac dictionary WordNet 2025 entry reconciliation"
+  ));
+  assert.deepEqual(
+    sourceRecords.map((record) => `${record.sumoId}|${record.pyashSequence.join(" ")}`).sort(),
+    [...sourceRelations.keys()].sort()
+  );
   const unsupported = [];
   for (const record of records) {
     const path = record.evidence?.path ?? "";
-    const allowed = new Set([SUMO_PATH_RELATIONS[path], record.evidence?.crosswalkRelation ?? ""].filter(Boolean));
+    const sourceRelation = sourceRelations.get(`${record.sumoId}|${record.pyashSequence.join(" ")}`) ?? "";
+    // These two imported links retain their typed relation from the Pyac reference.
+    if (sourceRelation) assert.equal(record.relation, sourceRelation);
+    const allowed = new Set([
+      SUMO_PATH_RELATIONS[path],
+      record.evidence?.crosswalkRelation ?? "",
+      sourceRelation
+    ].filter(Boolean));
     if (!allowed.has(record.relation)) {
       unsupported.push({
         sumoId: record.sumoId,

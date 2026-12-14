@@ -31,7 +31,7 @@ test("remote Ollama requests leave Qwen resource demand to the host housekeeper"
   const fetchImpl = async (url, options = {}) => {
     calls.push({ url, options, body: options.body ? JSON.parse(options.body) : null });
     if (url.endsWith("/submit")) return response({ accepted: true, remoteJobId: "job-abc" });
-    if (url.endsWith("/job/job-abc")) return response({ status: "success", result: { message: { content: "ok" } } });
+    if (url.includes("/job/job-abc/wait?")) return response({ status: "success", result: { message: { content: "ok" } } });
     throw new Error(`unexpected URL ${url}`);
   };
 
@@ -41,6 +41,7 @@ test("remote Ollama requests leave Qwen resource demand to the host housekeeper"
     env: { PYA_TEXT_BACKEND: "ollama" },
     hostId: "debtcollecting",
     messages: [{ role: "user", content: "Say ok" }],
+    sessionAffinityKey: "coding-session-1",
     fetchImpl,
     pollIntervalMs: 1,
   });
@@ -60,6 +61,49 @@ test("remote Ollama requests leave Qwen resource demand to the host housekeeper"
   assert.equal(calls[0].body.jobSpec.kind, "ollama-chat");
   assert.equal(calls[0].body.jobSpec.resourceRequest, undefined);
   assert.equal(calls[0].body.jobSpec.payload.model, DEFAULT_TEXT_MODEL);
+  assert.equal(calls[0].body.sessionAffinityKey, "coding-session-1");
+  assert.match(calls[1].url, /\/job\/job-abc\/wait\?timeoutMs=/u);
+});
+
+test("concurrent managed GPU submissions get unique idempotency handles", async () => {
+  const calls = [];
+  const registrations = new Map();
+  let nextJob = 0;
+  const fetchImpl = async (url, options = {}) => {
+    const body = options.body ? JSON.parse(options.body) : null;
+    calls.push({ url, body });
+    if (url.endsWith("/submit")) {
+      const prior = registrations.get(body.handleId);
+      if (prior && JSON.stringify(prior.body) !== JSON.stringify(body)) {
+        return response({ accepted: false, error: "handleId is already registered with different job content" }, 400);
+      }
+      if (prior) return response({ accepted: true, remoteJobId: prior.remoteJobId });
+      const remoteJobId = `job-concurrent-${++nextJob}`;
+      registrations.set(body.handleId, { body, remoteJobId });
+      return response({ accepted: true, remoteJobId });
+    }
+    const remoteJobId = url.match(/\/job\/([^/]+)\/wait\?/u)?.[1];
+    return response({ status: "success", result: { remoteJobId } });
+  };
+  const originalNow = Date.now;
+  Date.now = () => 123456789;
+  try {
+    const results = await Promise.all([1, 2].map((index) => submitManagedGpuJob({
+      runtimeName: "strata",
+      profileName: "qwen4",
+      managerUrl: "http://test-housekeeper:8090",
+      jobSpec: { kind: "strata-chat", payload: { model: "qwen4", prompt: `session ${index}` } },
+      fetchImpl,
+      pollIntervalMs: 1,
+    })));
+
+    const submitted = calls.filter((call) => call.url.endsWith("/submit"));
+    assert.equal(submitted.length, 2);
+    assert.equal(new Set(submitted.map((call) => call.body.handleId)).size, 2);
+    assert.equal(new Set(results.map((result) => result.remoteJobId)).size, 2);
+  } finally {
+    Date.now = originalNow;
+  }
 });
 
 test("managed Ollama waits use the configured Housekeeper queue timeout, not the short caller timeout", async (t) => {
@@ -75,6 +119,12 @@ test("managed Ollama waits use the configured Housekeeper queue timeout, not the
   let polls = 0;
   const fetchImpl = async (url) => {
     if (url.endsWith("/submit")) return response({ remoteJobId: "job-after-queue" });
+    if (url.includes("/job/job-after-queue/wait?")) {
+      polls += 1;
+      return response(polls < 4
+        ? { status: "queued" }
+        : { status: "success", result: { message: { content: "completed" } } });
+    }
     if (url.endsWith("/job/job-after-queue")) {
       polls += 1;
       return response(polls < 4
@@ -107,13 +157,17 @@ test("aborting a managed Ollama turn cancels its Housekeeper job before returnin
   const fetchImpl = async (url, options = {}) => {
     calls.push({ url, body: options.body ? JSON.parse(options.body) : null });
     if (url.endsWith("/submit")) return response({ accepted: true, remoteJobId: "job-to-cancel" });
-    if (url.endsWith("/job/job-to-cancel")) {
+    if (url.includes("/job/job-to-cancel/wait?")) {
       jobPolls += 1;
       if (jobPolls > 1) return response({ status: "cancelled" });
       polling = true;
       return new Promise((_resolve, reject) => {
         options.signal.addEventListener("abort", () => reject(options.signal.reason), { once: true });
       });
+    }
+    if (url.endsWith("/job/job-to-cancel")) {
+      jobPolls += 1;
+      return response({ status: jobPolls > 1 ? "cancelled" : "running" });
     }
     if (url.endsWith("/cancel")) return response({ accepted: true, status: "cancelling", remoteJobId: "job-to-cancel" });
     throw new Error(`unexpected URL ${url}`);
@@ -160,7 +214,7 @@ test("managed Ollama retries transient Housekeeper transport failures with one s
       }
       return response({ accepted: true, remoteJobId: "job-after-retry" });
     }
-    if (url.endsWith("/job/job-after-retry")) {
+    if (url.includes("/job/job-after-retry/wait?")) {
       return response({ status: "success", result: { message: { content: "ok" } } });
     }
     throw new Error(`unexpected URL ${url}`);
@@ -179,6 +233,66 @@ test("managed Ollama retries transient Housekeeper transport failures with one s
   assert.equal(submitAttempts, 3);
   assert.equal(new Set(calls.filter((call) => call.url.endsWith("/submit")).map((call) => call.body.handleId)).size, 1);
   assert.equal(calls.length, 4);
+});
+
+test("managed Ollama retries a transient long-poll failure without resubmitting the job", async () => {
+  const calls = [];
+  let waitAttempts = 0;
+  const fetchImpl = async (url, options = {}) => {
+    calls.push({ url, options, body: options.body ? JSON.parse(options.body) : null });
+    if (url.endsWith("/submit")) return response({ accepted: true, remoteJobId: "job-wait-retry" });
+    if (url.includes("/job/job-wait-retry/wait?")) {
+      waitAttempts += 1;
+      if (waitAttempts === 1) {
+        const error = new TypeError("fetch failed");
+        error.cause = Object.assign(new Error("connection reset"), { code: "ECONNRESET" });
+        throw error;
+      }
+      return response({ status: "success", result: { message: { content: "recovered" } } });
+    }
+    throw new Error(`unexpected URL ${url}`);
+  };
+
+  const result = await requestManagedOllamaChat({
+    ollamaUrl: "http://mriczo:11434/api/chat",
+    managerUrl: "http://test-housekeeper:8090",
+    env: { PYA_TEXT_BACKEND: "ollama" },
+    messages: [{ role: "user", content: "Say recovered" }],
+    fetchImpl,
+    timeoutMs: 5000,
+  });
+
+  assert.equal(result.message.content, "recovered");
+  assert.equal(calls.filter((call) => call.url.endsWith("/submit")).length, 1);
+  assert.equal(waitAttempts, 2);
+});
+
+test("managed Ollama falls back to status polling when a peer lacks long-poll support", async () => {
+  const calls = [];
+  const fetchImpl = async (url) => {
+    calls.push(url);
+    if (url.endsWith("/submit")) return response({ remoteJobId: "legacy-peer-job" });
+    if (url.includes("/job/legacy-peer-job/wait?")) return response({ error: "not found" }, 404);
+    if (url.endsWith("/job/legacy-peer-job")) {
+      return response({ status: "success", result: { message: { content: "legacy ok" } } });
+    }
+    throw new Error(`unexpected URL ${url}`);
+  };
+
+  const result = await requestManagedOllamaChat({
+    model: "qwen3.5:9b",
+    env: { PYA_TEXT_BACKEND: "ollama" },
+    messages: [{ role: "user", content: "Say ok" }],
+    ollamaUrl: "http://ollama.invalid:11434",
+    managerUrl: "http://housekeeper.invalid:18886",
+    fetchImpl,
+    pollIntervalMs: 1,
+  });
+
+  assert.equal(result.message.content, "legacy ok");
+  assert.equal(calls.length, 3);
+  assert.ok(calls[1].includes("/wait?timeoutMs="));
+  assert.ok(calls[2].endsWith("/job/legacy-peer-job"));
 });
 
 test("manager-required Ollama requests fail closed before any direct provider call", async () => {
@@ -207,6 +321,9 @@ test("aborting a managed Ollama chat cancels its Housekeeper job and waits for t
   const fetchImpl = async (url, options = {}) => {
     calls.push({ url, body: options.body ? JSON.parse(options.body) : null });
     if (url.endsWith("/submit")) return response({ remoteJobId: "cancel-me" });
+    if (url.includes("/job/cancel-me/wait?")) {
+      return response({ error: "not found" }, 404);
+    }
     if (url.endsWith("/job/cancel-me")) {
       statusReads += 1;
       return response({ status: statusReads === 1 ? "running" : "cancelled" });
@@ -437,10 +554,10 @@ test("managed GPU jobs retry a terminal ComfyUI execution interruption once", as
       submissions += 1;
       return response({ remoteJobId: submissions === 1 ? "job-interrupted" : "job-recovered" });
     }
-    if (url.endsWith("/job/job-interrupted")) {
+    if (url.includes("/job/job-interrupted/wait?")) {
       return response({ status: "error", error: { message: JSON.stringify(interrupted) } });
     }
-    if (url.endsWith("/job/job-recovered")) {
+    if (url.includes("/job/job-recovered/wait?")) {
       return response({ status: "success", result: { promptId: "prompt-recovered" } });
     }
     throw new Error(`unexpected URL ${url}`);

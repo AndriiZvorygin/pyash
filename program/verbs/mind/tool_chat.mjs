@@ -1,4 +1,5 @@
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { remember } from "../../remember/index.mjs";
 import { sentenceToPyash } from "../../beautiful.mjs";
 import { buildErrorSentence, throwErrorSentence, surfaceErrorSentence } from "../../error.mjs";
@@ -19,6 +20,15 @@ import { isInternalMindRunnerCommand } from "../command/execute.mjs";
 const ZAI_TOOL_RESULT_CONTEXT_BUDGET = 96 * 1024;
 const ZAI_TOOL_RESULT_MESSAGE_LIMIT = 12 * 1024;
 
+function sessionAffinityKeyFromSentence(sentence, mindName) {
+  const fromtext = sentence?.fromtext && typeof sentence.fromtext === "object" ? sentence.fromtext : {};
+  const sessionIdentity = String(fromtext.filename ?? fromtext.name ?? fromtext.text ?? "").trim();
+  if (!sessionIdentity) return "";
+  return createHash("sha256")
+    .update(`${String(mindName ?? "").trim()}\0${sessionIdentity}`)
+    .digest("hex");
+}
+
 function buildPromptText(messages) {
   if (!Array.isArray(messages)) return "";
   const lines = [];
@@ -30,6 +40,21 @@ function buildPromptText(messages) {
     lines.push(`${role}: ${content}`);
   }
   return lines.join("\n");
+}
+
+function assistantMessageFromResponse(response = {}) {
+  const choiceMessage = response?.choices?.[0]?.message;
+  const message = response?.message && typeof response.message === "object"
+    ? response.message
+    : {};
+  if (!choiceMessage || typeof choiceMessage !== "object") return message;
+  return {
+    ...choiceMessage,
+    ...message,
+    content: message.content ?? choiceMessage.content ?? "",
+    tool_calls: message.tool_calls ?? choiceMessage.tool_calls,
+    reasoning_content: message.reasoning_content ?? choiceMessage.reasoning_content
+  };
 }
 
 function isZaiPromptLengthError(error) {
@@ -469,6 +494,7 @@ export async function runToolChat({
   callBackend = callMindBackend,
   callStream = callStreamingToolTurn
 } = {}) {
+  const sessionAffinityKey = sessionAffinityKeyFromSentence(sentence, mindName);
   const applySampling = (payload) => {
     if (!payload || typeof payload !== "object") return;
     const tuning = modelTuning && typeof modelTuning === "object" ? modelTuning : {};
@@ -554,7 +580,14 @@ export async function runToolChat({
   };
 
   const buildRequestPayload = (requestTools = tools) => {
-    const requestPayload = { mode: "chat", model, messages, tools: requestTools, stream: stream === true };
+    const requestPayload = {
+      mode: "chat",
+      model,
+      messages,
+      tools: requestTools,
+      stream: stream === true,
+      ...(sessionAffinityKey ? { sessionAffinityKey } : {})
+    };
     requestPayload.prompt = buildPromptText(messages);
     const selectedToolMapName = String(toolMapName ?? "").trim();
     if (selectedToolMapName) requestPayload.toolMapName = selectedToolMapName;
@@ -648,9 +681,10 @@ export async function runToolChat({
       }
       onUsage?.(response?.usage ?? response?.metadata ?? response);
       recordMindJson({ targetName: mindName, label: "response", payload: stripContext(response) });
+      const responseMessage = assistantMessageFromResponse(response);
       if (mindDebug) {
         // eslint-disable-next-line no-console
-        console.error(`[mind debug] ${JSON.stringify({ label: "response", hasToolCalls: Array.isArray(response?.message?.tool_calls), contentLength: (response?.message?.content ?? "").length })}`);
+        console.error(`[mind debug] ${JSON.stringify({ label: "response", hasToolCalls: Array.isArray(responseMessage.tool_calls), contentLength: String(responseMessage.content ?? "").length })}`);
       }
       return response;
     }
@@ -663,8 +697,9 @@ export async function runToolChat({
     turns += 1;
     lastResponse = await requestModel(buildRequestPayload());
 
-    const observedToolEvents = Array.isArray(lastResponse?.message?.observed_tool_events)
-      ? lastResponse.message.observed_tool_events
+    const lastMessage = assistantMessageFromResponse(lastResponse);
+    const observedToolEvents = Array.isArray(lastMessage.observed_tool_events)
+      ? lastMessage.observed_tool_events
       : [];
     for (const observed of observedToolEvents) {
       const stage = String(observed?.stage ?? "").trim().toLowerCase();
@@ -682,25 +717,25 @@ export async function runToolChat({
       }
     }
 
-    const nativeToolCalls = lastResponse?.message?.tool_calls;
+    const nativeToolCalls = lastMessage.tool_calls;
     const textToolCalls = (!Array.isArray(nativeToolCalls) || nativeToolCalls.length === 0)
-      ? extractExplicitToolCalls(lastResponse?.message?.content ?? "", tools, toolMap)
+      ? extractExplicitToolCalls(lastMessage.content ?? "", tools, toolMap)
       : [];
     const toolCalls = Array.isArray(nativeToolCalls) && nativeToolCalls.length > 0
       ? nativeToolCalls
       : textToolCalls;
     if (!Array.isArray(toolCalls) || toolCalls.length === 0) {
-      responseText = lastResponse?.message?.content ?? "";
+      responseText = lastMessage.content ?? "";
       break;
     }
 
     const assistantMessage = {
       role: "assistant",
-      content: textToolCalls.length > 0 ? "" : lastResponse?.message?.content ?? "",
+      content: textToolCalls.length > 0 ? "" : lastMessage.content ?? "",
       tool_calls: toolCalls
     };
-    if (typeof lastResponse?.message?.reasoning_content === "string") {
-      assistantMessage.reasoning_content = lastResponse.message.reasoning_content;
+    if (typeof lastMessage.reasoning_content === "string") {
+      assistantMessage.reasoning_content = lastMessage.reasoning_content;
     }
     messages.push(assistantMessage);
     appendLog(dialogue, { role: "assistant", content: assistantMessage.content });
@@ -957,7 +992,7 @@ export async function runToolChat({
       content: "All tool actions for the user's request are complete. Provide a concise user-facing answer using the tool results above. Do not call tools and do not return raw tool output."
     });
     lastResponse = await requestModel(buildRequestPayload([]));
-    responseText = String(lastResponse?.message?.content ?? "");
+    responseText = String(assistantMessageFromResponse(lastResponse).content ?? "");
   }
   if (finalSummaryRequested && String(responseText).trim() === "DID_NOT_RECEIVE_TOOL_RESULT") responseText = "";
   if (!String(responseText ?? "").trim() && (toolCallsUsed > 0 || lastToolText)) {

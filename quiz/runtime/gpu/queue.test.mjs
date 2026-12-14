@@ -52,6 +52,7 @@ test("gpu queue enqueues two input envelopes and claims oldest-first", async () 
     gpuId: "gpu-0",
     intent: "verify",
     lane: "durable",
+    targetHostId: "SWAC",
     payloadSentence: payload("old")
   });
   await enqueueInputEnvelope(worldRoot, {
@@ -67,6 +68,7 @@ test("gpu queue enqueues two input envelopes and claims oldest-first", async () 
   const first = await claimOldestInputEnvelope(worldRoot, { workerTag: "gpu-worker" });
   assert.equal(first?.envelope?.handleId, "job-old");
   assert.equal(first?.envelope?.payloadSentence?.ob?.text, "old");
+  assert.equal(first?.envelope?.targetHostId, "swac");
 });
 
 test("gpu queue skips dependency-waiting envelopes without consuming them", async () => {

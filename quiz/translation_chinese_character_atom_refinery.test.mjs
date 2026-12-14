@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
 import { buildProgram } from "../program/program.mjs";
+import { loadAtomWordGenerationInputs } from "../program/library/translation/atom_word_generation.mjs";
 import { CHINESE_CHARACTER_ATOM_REFINERY_CONFIG_URL } from "../program/library/translation/chinese_character_atom_refinery.mjs";
 import {
   buildChineseCharacterAtomWorklist,
@@ -10,8 +11,8 @@ import {
   buildChineseCharacterAtomProposals,
   buildChineseCharacterAtomReviewPrompt,
   parseChineseCharacterAtomReviewResponse,
-  parseChineseCharacterPhoneticResponse,
   parseChineseCharacterTranslationResponse,
+  chineseCharacterAtomPhoneticInputs,
   hasCowDirectAtomCandidate,
   highFrequencyCowCharacterAtomLinks,
   highConfidenceChineseCharacterAtomLinks,
@@ -286,6 +287,8 @@ test("Chinese character refinery keeps the complete graph and adds a separate ex
   ]);
   const config = sentences.find((sentence) => sentence?.mood === "ya" && sentence.su?.text === "refinery-pass");
   assert.equal(config.ob.text, "first-pass");
+  const phoneticProvider = sentences.find((sentence) => sentence?.mood === "ya" && sentence.su?.text === "phonetic-provider");
+  assert.equal(phoneticProvider.ob.text, "espeak-ng");
 });
 
 test("Chinese character refinery reads single-atom grammar targets and skips catalog metadata", () => {
@@ -603,9 +606,6 @@ test("Chinese character refinery parses Ollama envelopes for every Housekeeper s
     verdict: "complete",
     translations: [{ english: "you", sense: "second-person pronoun", register: "unmarked", evidence: "Dictionary gloss." }]
   }), record).translations[0].english, "you");
-  assert.deepEqual(parseChineseCharacterPhoneticResponse(envelope({
-    entries: [{ language: "zh", transcription: "nǐ", source: "Unihan Mandarin reading." }]
-  }), record).entries[0].transcription, "nǐ");
   assert.throws(() => parseChineseCharacterAtomReviewResponse(JSON.stringify({
     response: "{ invalid",
     done: true
@@ -615,6 +615,22 @@ test("Chinese character refinery parses Ollama envelopes for every Housekeeper s
     matches: [{ targetId: "atom:hnan", senseId: "n:hnan-sense", relation: "base", rationale: "Base meaning." }],
     rationale: "Missing confidence."
   }), record), /expected contract/u);
+});
+
+test("atom phonetic inputs use the exact English concept and only unambiguous Unihan readings", () => {
+  assert.deepEqual(chineseCharacterAtomPhoneticInputs("sentence", {
+    character: "句",
+    readings: { Mandarin: ["ju4"], Cantonese: ["geoi3"] }
+  }), [
+    { language: "en", surface: "sentence" },
+    { language: "zh", surface: "句", pronunciation: "ju4" },
+    { language: "zhy", surface: "句", pronunciation: "geoi3" }
+  ]);
+
+  assert.deepEqual(chineseCharacterAtomPhoneticInputs("sentence", {
+    character: "行",
+    readings: { Mandarin: ["hang2", "xing2"], Cantonese: [] }
+  }), [{ language: "en", surface: "sentence" }]);
 });
 
 test("sense review requires the chosen WordNet synset and prompts against its linked definition", () => {
@@ -712,6 +728,41 @@ test("Chinese character proposals retain specificity review state after translat
 
   assert.equal(proposal.specificityConflict, false);
   assert.equal(proposal.specificityReviewRequired, true);
+});
+
+test("full atom proposals request eSpeak evidence even when the stored profile already has the concept", async () => {
+  const generation = await loadAtomWordGenerationInputs();
+  const record = {
+    id: "zh-char-sentence",
+    character: "句",
+    status: "unmatched",
+    englishCandidates: ["sentence"],
+    existingMappings: [],
+    existingAtomCandidates: [],
+    exactAtomCandidates: [],
+    readings: { Mandarin: ["ju4"], Cantonese: ["geoi3"] },
+    evidence: { cedict: [], unihanDefinition: "sentence" }
+  };
+  const firstPass = await buildChineseCharacterAtomProposals([record], {
+    generation,
+    atomEntries: [],
+    grammarTargets: []
+  });
+
+  assert.deepEqual(firstPass[0].phoneticEvidenceRequests, [{ concept: "sentence" }]);
+  const withEspeak = await buildChineseCharacterAtomProposals([record], {
+    generation,
+    atomEntries: [],
+    grammarTargets: []
+  }, {
+    phoneticsByRecordConcept: new Map([["zh-char-sentence\u0000sentence", [
+      { language: "en", transcription: "sˈɛntəns", source: "eSpeak-NG voice en-us" },
+      { language: "zh", transcription: "tɕˈy5", source: "eSpeak-NG voice cmn-latn-pinyin" }
+    ]]])
+  });
+
+  assert.deepEqual(withEspeak[0].phoneticEvidenceRequests, []);
+  assert.notEqual(withEspeak[0].atomWordProposals[0].proposal.status, "missing-phonetic-evidence");
 });
 
 test("first-pass Qwen review includes every supplied non-COW candidate row, including a unique exact candidate", () => {

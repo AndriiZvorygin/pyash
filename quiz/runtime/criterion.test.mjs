@@ -208,6 +208,10 @@ test("Strata Criterion adapter submits work and discharge through the Housekeepe
     async text() { return JSON.stringify(value); },
     async json() { return value; }
   });
+  const jobSuccess = {
+    status: "success",
+    result: { choices: [{ message: { content: "strata summary" } }], usage: { prompt_tokens: 12, completion_tokens: 4 } }
+  };
   const adapter = createStrataExecutor({
     baseUrl: "http://strata:8081",
     housekeeperUrl: "http://housekeeper:8090",
@@ -215,11 +219,9 @@ test("Strata Criterion adapter submits work and discharge through the Housekeepe
     fetchImpl: async (url, options) => {
       calls.push({ url, options, body: options?.body ? JSON.parse(options.body) : null });
       if (url.endsWith("/submit")) return response({ remoteJobId: "strata-job-1" });
-      if (url.endsWith("/job/strata-job-1")) return response({
-        status: "success",
-        result: { choices: [{ message: { content: "strata summary" } }], usage: { prompt_tokens: 12, completion_tokens: 4 }
-        }
-      });
+      // The GPU manager long-polls /job/<id>/wait first; answer like a modern Housekeeper.
+      if (url.includes("/job/strata-job-1/wait?")) return response(jobSuccess);
+      if (url.endsWith("/job/strata-job-1")) return response(jobSuccess);
       if (url.endsWith("/discharge")) return response({ success: true, status: "discharged" });
       return response({ error: "unexpected endpoint" }, 404);
     }
@@ -230,11 +232,10 @@ test("Strata Criterion adapter submits work and discharge through the Housekeepe
   assert.equal(result.timing.promptTokens, 12);
   assert.equal(result.timing.outputTokens, 4);
   await adapter.close();
-  assert.deepEqual(calls.map(call => call.url), [
-    "http://housekeeper:8090/submit",
-    "http://housekeeper:8090/job/strata-job-1",
-    "http://housekeeper:8090/discharge"
-  ]);
+  assert.equal(calls.length, 3);
+  assert.equal(calls[0].url, "http://housekeeper:8090/submit");
+  assert.match(calls[1].url, /\/job\/strata-job-1\/wait\?timeoutMs=/u);
+  assert.equal(calls[2].url, "http://housekeeper:8090/discharge");
   assert.equal(calls[0].body.runtimeName, "strata");
   assert.equal(calls[0].body.jobSpec.kind, "strata-chat");
   assert.equal(calls[0].body.jobSpec.resourceRequest.vramRequiredMb, 20000);

@@ -164,6 +164,68 @@ test("mind tool chat forwards top-level provider usage metadata to the saddle", 
   });
 });
 
+test("mind tool chat assigns a stable private Housekeeper affinity per source session", async () => {
+  const affinityKeys = [];
+  const request = async (sessionName) => runToolChat({
+    sentence: { fromtext: { name: `session name ${sessionName}` } },
+    ob: {},
+    mindName: "coding agent",
+    model: "qwen4-35b-a3b-ud-iq4-xs",
+    dialogue: `affinity test ${sessionName}`,
+    callPrompt: "Answer briefly.",
+    resolvedConfigPrompt: "Answer the current request.",
+    historyMessages: [],
+    toolMap: new Map(),
+    tools: [],
+    toolBlock: "",
+    backendName: "strata command mind",
+    mindDebug: false,
+    debugMind: () => {},
+    inputs: { inputText: "hello" },
+    callBackend: async ({ payload }) => {
+      affinityKeys.push(payload.sessionAffinityKey);
+      return { message: { content: "Done." } };
+    }
+  });
+
+  await request("agent-one");
+  await request("agent-one");
+  await request("agent-two");
+
+  assert.match(affinityKeys[0], /^[a-f0-9]{64}$/u);
+  assert.equal(affinityKeys[0], affinityKeys[1]);
+  assert.notEqual(affinityKeys[0], affinityKeys[2]);
+  assert.doesNotMatch(affinityKeys[0], /agent-one/u);
+});
+
+test("mind tool chat reads OpenAI choices envelopes from managed Strata", async () => {
+  const responseText = await runToolChat({
+    sentence: parse('be write ob text "question" for name helper to name text helper-out do'),
+    ob: {},
+    mindName: "helper",
+    model: "qwen4-35b-a3b-ud-iq4-xs",
+    dialogue: "helper managed Strata response test",
+    callPrompt: "Answer briefly.",
+    resolvedConfigPrompt: "Answer the current request.",
+    historyMessages: [],
+    toolMap: new Map(),
+    tools: [],
+    toolBlock: "",
+    backendName: "strata command mind",
+    mindDebug: false,
+    debugMind: () => {},
+    inputs: { inputText: "Answer briefly." },
+    callBackend: async () => ({
+      id: "chatcmpl-managed-strata",
+      model: "qwen4-35b-a3b-ud-iq4-xs",
+      choices: [{ message: { role: "assistant", content: "Ready when you are." } }],
+      usage: { prompt_tokens: 12, completion_tokens: 4, total_tokens: 16 }
+    })
+  });
+
+  assert.equal(responseText, "Ready when you are.");
+});
+
 test("structured tool schemas replace duplicate tool descriptions but retain fallback text", async () => {
   const base = {
     sentence: parse('be write ob text "question" for name helper to name text helper-out do'),

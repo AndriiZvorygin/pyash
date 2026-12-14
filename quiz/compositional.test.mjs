@@ -41,14 +41,14 @@ test("compositional roles do not expose context field", () => {
   assert.ok(!("context" in (s.become || {})));
 });
 
-test("quantity context maps to times/by/per keywords", () => {
+test("quantity context maps to times/howmuch/per keywords", () => {
   const s = parse("exists su name loop from quantity num 3 via quantity num 2 to quantity num 10 be topic ya");
 
   assert.deepEqual(s.times, { num: 3 });
-  assert.deepEqual(s.by, { num: 2 });
+  assert.deepEqual(s.howmuch, { num: 2 });
   assert.deepEqual(s.per, { num: 10 });
   assert.ok(!s.from, "from should be normalized to times");
-  assert.ok(!s.via, "via should be normalized to by");
+  assert.ok(!s.via, "via should be normalized to howmuch");
   assert.ok(!s.to, "to should be normalized to per");
 });
 

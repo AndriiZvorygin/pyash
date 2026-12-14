@@ -67,6 +67,25 @@ catalogs remain canonical. Catalog reads use asynchronous file I/O and query onl
 sense, target, and alias rows before parsing them.
 `kwon` is a one-shot Node command, so multiple terms in one invocation share its loaded
 indexes; module callers also reuse process-local in-flight loads.
+
+## Unique English forms for Pyac entries
+
+`pyac_english_form_refinery.mjs` fills missing unique English lookup surfaces
+for source-linked Pyac entries. Eligibility is computed from the authoritative
+sibling volume `../pyac/dictionary/reference.pyac`, decoded by the prebuilt
+`../pyac/target/release/pyac-dictionary`; the generated Pyash reference is not
+an eligibility source. Run `node command/pyac_english_form_refinery_status.mjs`
+for read-only status (it calculates initial coverage from the local Pyac volume
+when no worklist exists), or `node command/pyac_english_form_refinery.mjs` to
+resume the Housekeeper-backed queue. Qwen may choose a specific established word or
+form a concise English compound from source meaning evidence; it does not
+construct labels from Pyash atom translations.
+
+The accepted-only Pyash overlay is `pyac_english_unique_forms.pya`. Each row
+requires a supporting citation already linked to the same Pyac key and remains
+unique under case-preserving NFC normalization with whitespace/hyphen folding.
+Prompts and nonaccepted decisions stay in ignored run artifacts. Syncing
+accepted forms into Pyac source data is a separate Pyac-owned operation.
 SUMO's WordNet 3.0 mappings are available as versioned, relation-preserving evidence through
 `node command/sumo_wordnet_import.mjs`; the importer crosswalks by sense key through WordNet
 3.1 into Open English WordNet 2025 and keeps its generated catalog and index under ignored

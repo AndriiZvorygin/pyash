@@ -7,6 +7,7 @@ import {
   MIND_BACKEND_CHOICES,
   looksLikeOllamaBackend,
   fetchOllamaModels,
+  fetchLlamaCppModels,
   fetchMiniMaxModels,
   fetchCodexModels,
   resolveModelSelection,
@@ -81,7 +82,7 @@ export function createCollectMindInteractive(deps) {
       printer.header("A.1 Mind Relay");
       printer.why("Channel and agent responses require a configured mind relay backend.");
       printer.how("Choose a provider by number or short name; Pyash maps it to the full backend command.");
-      printer.examples("1 | ollama | strata | openai-api | openai-codex | openrouter | zai");
+      printer.examples("1 | ollama | strata | llama.cpp | openai-api | openai-codex | openrouter | zai");
       textOut("- providers:");
       for (const line of formatNumberedRows(MIND_BACKEND_CHOICES.map((item) => `${item.key} (${item.label})`), { columns: 2 })) {
         textOut(`  ${line}`);
@@ -103,6 +104,10 @@ export function createCollectMindInteractive(deps) {
       if (selectedChoice?.key === "strata") {
         textOut("- auth note: Strata is local; set STRATA_API_KEY only if its API key is enabled.");
         textOut("- GPU note: Strata calls the local Pyash GPU Housekeeper before each model load.");
+      }
+      if (selectedChoice?.key === "llama.cpp") {
+        textOut("- GPU note: llama.cpp requests are queued through GPU Housekeeper.");
+        textOut("- Set PYA_LLAMACPP_VRAM_REQUIRED_MB and configure the Housekeeper llama.cpp runtime endpoint.");
       }
       if (selectedChoice?.key === "zai") {
         textOut("- auth note: configure `zai coding api key` in configure/secret.pya; Pyash uses the Coding Plan OpenAI-compatible Chat Completions endpoint with streaming.");
@@ -243,6 +248,26 @@ export function createCollectMindInteractive(deps) {
           for (const line of formatNumberedRows(discovered.models, { columns: 2 })) {
             textOut(`  ${line}`);
           }
+        } else {
+          textOut(`- model listing unavailable (${discovered.error})`);
+        }
+      } else if (source === "llama.cpp") {
+        printer.header("C.1 llama.cpp Models");
+        printer.why("The server's OpenAI-compatible model catalog provides valid model IDs.");
+        printer.how("Pyash queries /v1/models on the configured llama.cpp endpoint.");
+        printer.examples("GigaChat4-37B-A4B-Q4_K_M");
+        const discovered = await fetchLlamaCppModels(host);
+        if (discovered.ok && discovered.models.length > 0) {
+          discoveredModels.push(...discovered.models);
+          if (discovered.models.includes(defaultMindModelForSource(source))) {
+            discoveredDefaultModel = defaultMindModelForSource(source);
+          }
+          textOut(`- found ${discovered.models.length} model(s):`);
+          for (const line of formatNumberedRows(discovered.models, { columns: 2 })) {
+            textOut(`  ${line}`);
+          }
+        } else if (discovered.ok) {
+          textOut("- no models reported by host");
         } else {
           textOut(`- model listing unavailable (${discovered.error})`);
         }

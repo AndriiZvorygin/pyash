@@ -193,6 +193,24 @@ test("a candidate row cannot promote the relation it recorded", () => {
   assert.equal(sumoConceptRelationForCandidate(stale, evidence, linkIndex), "equivalent-to");
   const other = { sumoId: "CompanionateLove", status: "resolved", path: "adjudication", sequence: "pyan hbin", relation: "subsumed-by" };
   assert.equal(sumoConceptRelationForCandidate(other, { crosswalk: null }, linkIndex), "superclass-of");
+
+  const directlyLinked = {
+    sumoId: "Communication",
+    status: "resolved",
+    path: "adjudication",
+    sequence: "hdi7s",
+    relation: "superclass-of"
+  };
+  const sourceLinkIndex = {
+    entriesBySequence: new Map([["hdi7s", {
+      senses: [],
+      sumoLinks: [{ sumoId: "Communication", relation: "subsumed-by" }]
+    }]])
+  };
+  assert.equal(
+    sumoConceptRelationForCandidate(directlyLinked, { sumoId: "Communication", crosswalk: null }, sourceLinkIndex),
+    "subsumed-by"
+  );
 });
 
 test("adjudication candidates come from the head word", () => {

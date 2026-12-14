@@ -1,0 +1,13 @@
+su name translation be map def
+su text "format" ob text "english-wordnet-atom-collision-refinery-v1" ya
+su text "prompt-revision" ob text "pyac-most-general-pertinent-sense-v9" ya
+su text "model" ob text "qwen3.5:9b" ya
+su text "pyac-dictionary-directory" ob text "../pyac/dictionary" ya
+su text "batch-max-items" ob num 20 ya
+su text "batch-max-chars" ob num 18000 ya
+su text "max-output-tokens" ob num 4096 ya
+su text "max-attempts" ob num 2 ya
+su text "parallelism" ob num 8 ya
+su text "ordering" ob text "candidate relevance and generality first; Pyac exact-sense citations and WordNet hierarchy are direct evidence; English30k rank and Princeton tag count break remaining ties" ya
+su text "selection-policy" ob text "one WordNet sense total per Pyash atom identity across all parts of speech; preserve accepted curated atom-level Pyash sense locks, otherwise choose the broadest pertinent Pyac meaning and use frequency only as a tie-break; select one supplied candidate for every colliding atom" ya
+prah

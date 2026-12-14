@@ -24,29 +24,31 @@ import { renderEnglishFromVliw } from "../program/library/translation/pyac_to_en
 test("WordNet bridge rows have a lightweight gloss and lemma lookup", async () => {
   const catalog = await loadEnglishWordNetBridges();
   assert.ok(catalog.entries.length > 6000);
-  // The lemma scan deprecated the duplicate "dressing" atom, invalidating one old derived compound link.
-  assert.equal(catalog.entries.filter((entry) => entry.evidence.includes("active through sweep wordnet-sense-sweep-4c07194f363e-81b5bbefa3b0-d1")).length, 721);
-  assert.equal(catalog.entries.filter((entry) => entry.evidence.includes("sense-link sweep wordnet-sense-sweep-4c07194f363e-9059730cda6d-d1-model-qwen3-5-9b-definition-anchor-v1")).length, 955);
+  // Count only links that remain active from this sweep after atom collision review.
+  assert.equal(catalog.entries.filter((entry) => entry.evidence.includes("active through sweep wordnet-sense-sweep-4c07194f363e-81b5bbefa3b0-d1")).length, 702);
+  assert.equal(catalog.entries.filter((entry) => entry.evidence.includes("sense-link sweep wordnet-sense-sweep-4c07194f363e-9059730cda6d-d1-model-qwen3-5-9b-definition-anchor-v1")).length, 929);
   assert.ok(catalog.entries.filter((entry) => entry.evidence.startsWith("frequency-first anchor allocation")).length > 1000);
   assert.equal(catalog.entries.find((entry) => entry.source === "n:06850196-n"), undefined);
-  assert.deepEqual(catalog.entries.find((entry) => entry.source === "a:00005204-a"), {
-    source: "a:00005204-a",
+  assert.equal(catalog.entries.find((entry) => entry.source === "a:00005204-a"), undefined);
+  assert.deepEqual(catalog.entries.find((entry) => entry.source === "s:00522835-s"), {
+    source: "s:00522835-s",
     target: "inevitable",
-    targetPartOfSpeech: "a",
+    targetPartOfSpeech: "s",
     certainty: "deterministic",
-    evidence: "frequency-first anchor allocation: exact lemma absolute at English30k rank 2099; Princeton WordNet 3.1 tag count 11 (sense key absolute%3:00:00::)",
-    gloss: "perfect or complete or pure; absolute loyalty; absolute silence; absolute truth; absolute alcohol",
-    lemmas: ["absolute"]
+    evidence: "frequency-first anchor allocation: exact lemma absolute at English30k rank 2099; Princeton WordNet 3.1 tag count 4 (sense key absolute%5:00:01:complete:00); single-sense atom selection by qwen3.5:9b (pyac-most-general-pertinent-sense-v4, run wordnet-atom-collision-fdbd44b933-961c5846d4-pyac-most-general-pertinent-sense-v4): 'inevitable' matches adverb sense 'necessarily so'; fits ordinary use.",
+    gloss: "complete and without restriction or qualification; sometimes used informally as intensifiers; absolute freedom; an absolute dimwit; a downright lie; out-and-out mayhem; an out-and-out lie; a rank outsider; many right-down vices; got the job through sheer persistence; sheer stupidity",
+    lemmas: ["absolute", "downright", "out and out", "rank", "right down", "sheer"]
   });
   assert.equal(catalog.entries.find((entry) => entry.source === "n:05818974-n"), undefined);
-  assert.deepEqual(catalog.entries.find((entry) => entry.source === "v:01775456-v"), {
-    source: "v:01775456-v",
+  assert.equal(catalog.entries.find((entry) => entry.source === "v:01775456-v"), undefined);
+  assert.deepEqual(catalog.entries.find((entry) => entry.source === "r:00187156-r"), {
+    source: "r:00187156-r",
     target: "emotionally",
-    targetPartOfSpeech: "v",
+    targetPartOfSpeech: "r",
     certainty: "contextual",
-    evidence: "Open English WordNet 2025 emotional-state sense",
-    gloss: "undergo an emotional sensation or be in a particular state of mind; She felt resentful; He felt regret",
-    lemmas: ["experience", "feel"]
+    evidence: "atom-target sense selection; model qwen3.5:9b; run wordnet-atom-sense-7b57d7f0a479-33ace2b4e6-atom-pos-gloss-choice-v3; rationale: The definition 'in an emotional manner' is a direct match for the adverb 'emotionally'.; single-sense atom selection by qwen3.5:9b (pyac-most-general-pertinent-sense-v4, run wordnet-atom-collision-fdbd44b933-961c5846d4-pyac-most-general-pertinent-sense-v4): Adverb sense matches 'emotionally'; verbs/nouns denote feeling or emotion itself.",
+    gloss: "in an emotional manner",
+    lemmas: ["emotionally"]
   });
   assert.deepEqual(catalog.entries.find((entry) => entry.source === "v:00621282-v"), {
     source: "v:00621282-v",
@@ -61,16 +63,17 @@ test("WordNet bridge rows have a lightweight gloss and lemma lookup", async () =
   assert.equal(catalog.entries.find((entry) => entry.source === "v:00761702-v")?.certainty, "deterministic");
   assert.equal(catalog.entries.find((entry) => entry.source === "r:00111558-r"), undefined);
   assert.ok(catalog.entries.every((entry) => entry.gloss && entry.lemmas.length > 0));
-  assert.equal(catalog.entries.find((entry) => entry.source === "n:00856168-n")?.lemmas.includes("feel"), true);
+  assert.equal(catalog.entries.find((entry) => entry.source === "n:00856168-n"), undefined);
   assert.equal(catalog.entries.find((entry) => entry.source === "n:04609402-n"), undefined);
-  assert.deepEqual(catalog.entries.find((entry) => entry.source === "s:01868647-s"), {
-    source: "s:01868647-s",
+  assert.equal(catalog.entries.find((entry) => entry.source === "s:01868647-s"), undefined);
+  assert.deepEqual(catalog.entries.find((entry) => entry.source === "r:00005103-r"), {
+    source: "r:00005103-r",
     target: "only",
-    targetPartOfSpeech: "s",
-    certainty: "contextual",
-    evidence: "atom-target sense selection; model qwen3.5:9b; run wordnet-atom-pos-live-pilot-be2e7b247a-1d04b32e5da4; rationale: Sense s:01868647-s defines 'only' as 'exclusive of anyone or anything else', which directly matches the label 'only' without implying solitude, whereas s:02222405-s implies being the single one.",
-    gloss: "exclusive of anyone or anything else",
-    lemmas: ["alone", "only"]
+    targetPartOfSpeech: "r",
+    certainty: "deterministic",
+    evidence: "frequency-first anchor allocation: exact lemma only at English30k rank 74; Princeton WordNet 3.1 tag count 258 (sense key only%4:02:02::); single-sense atom selection by qwen3.5:9b (pyac-most-general-pertinent-sense-v4, run wordnet-atom-collision-fdbd44b933-961c5846d4-pyac-most-general-pertinent-sense-v4): Adverb 'only' fits Pyash usage; other senses mismatch POS or meaning.",
+    gloss: "and nothing more; I was merely asking; it is simply a matter of time; just a scratch; he was only a child; hopes that last but a moment",
+    lemmas: ["but", "just", "merely", "only", "simply"]
   });
 });
 

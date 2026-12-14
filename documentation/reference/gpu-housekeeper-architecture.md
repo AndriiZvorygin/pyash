@@ -216,6 +216,17 @@ fastest available machines. If no peer has an immediate slot, the existing
 local durable-queue behavior remains unchanged. The selected policy and
 candidate diagnostics are included in job route metadata.
 
+Strata automatically publishes `qwen4` as a host-local logical alias when its
+configured model ID begins with `qwen4`. Additional aliases can be set through
+`GPU_HOUSEKEEPER_STRATA_MODEL_ALIASES`, a JSON object mapping stable request
+names to exact model IDs. The same alias can resolve to different exact IDs on
+different hosts. Route discovery advertises those mappings, excludes hosts
+whose alias does not match their configured Strata model, and forwards the
+concrete ID to the selected host. The logical request name remains the
+throughput identity, so measurements can be compared across quant variants
+without confusing the runtime's exact model ID. Exact model requests keep
+their existing behavior.
+
 Each host reads its calibration from `routing.pya` in the configured
 `GPU_HOUSEKEEPER_PYA_DIR`, alongside the other Pyash state artifacts:
 

@@ -3,7 +3,12 @@ import path from "node:path";
 import { remember } from "../../remember/index.mjs";
 import { throwErrorSentence } from "../../error.mjs";
 import { resolveConfigBool, resolveConfigMapBool, resolveConfigMapSeries, resolveConfigMapNum, resolveConfigMapText, resolveConfigSeries } from "../../configure/env.mjs";
-import { collectLicensedRoots, listWorldDeclaredAgentHouses, resolveWorldAgentDirectoryLicense } from "../../library/agent_command_policy.mjs";
+import {
+  collectLicensedRoots,
+  listWorldDeclaredAgentHouses,
+  resolveWorldAgentDirectoryLicense,
+  resolveWorldAgentHouseDirectory
+} from "../../library/agent_command_policy.mjs";
 
 const DEFAULT_ENV_ALLOWLIST = [
   "HOME",
@@ -74,6 +79,10 @@ function resolveAgentSandboxRoots({ rememberFn = remember } = {}) {
   const cwd = path.resolve(String(cwdRaw));
   const worldRoot = resolveWorldRoot({ rememberFn });
   const agentName = resolveAgentName({ rememberFn }) ?? inferAgentNameFromCwd(cwd, worldRoot);
+  const ownHouse = agentName
+    ? resolveWorldAgentHouseDirectory({ worldRoot, agentName, includeFallback: true })
+    : null;
+  const ownHouseRoot = ownHouse ? path.resolve(ownHouse) : null;
   const license = agentName
     ? resolveWorldAgentDirectoryLicense({ worldRoot, agentName })
     : null;
@@ -86,9 +95,9 @@ function resolveAgentSandboxRoots({ rememberFn = remember } = {}) {
     const fallbackCwd = effectiveCommandRoots[0] ?? cwd;
     return {
       cwd: fallbackCwd,
-      commandRoots: effectiveCommandRoots,
-      writeRoots: effectiveWriteRoots,
-      readRoots
+      commandRoots: normalizeRoots([...effectiveCommandRoots, ownHouseRoot]),
+      writeRoots: normalizeRoots([...effectiveWriteRoots, ownHouseRoot]),
+      readRoots: normalizeRoots([...readRoots, ownHouseRoot])
     };
   }
   const sharedRoots = resolveConfigMapSeries("agent command configure", "shared roots", { rememberFn })
@@ -100,7 +109,7 @@ function resolveAgentSandboxRoots({ rememberFn = remember } = {}) {
   const processedRoot =
     resolveConfigMapText("agent command configure", "library processed root", { rememberFn })
     ?? path.join(worldRoot, "library", "processed");
-  const expanded = [cwd, ...sharedRoots, ...projectRoots, processedRoot].map((entry) => {
+  const expanded = [cwd, ...sharedRoots, ...projectRoots, ownHouseRoot, processedRoot].map((entry) => {
     const raw = String(entry ?? "").trim();
     if (!raw) return "";
     if (path.isAbsolute(raw)) return raw;

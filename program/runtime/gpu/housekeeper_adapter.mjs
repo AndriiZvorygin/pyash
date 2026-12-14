@@ -153,7 +153,7 @@ export function createGpuHousekeeperAdapter({ baseUrl = "", hostId = "", usernam
       });
     },
 
-    async submitJob({ handleId = "", runtimeName = "", profileName = "", jobSpec = {}, deviceId = "", dischargeAllowed, routing = null } = {}) {
+    async submitJob({ handleId = "", runtimeName = "", profileName = "", jobSpec = {}, targetHostId = "", deviceId = "", dischargeAllowed, routing = null } = {}) {
       const body = {
         handleId: normalizeText(handleId),
         runtimeName: normalizeText(runtimeName),
@@ -166,6 +166,7 @@ export function createGpuHousekeeperAdapter({ baseUrl = "", hostId = "", usernam
           processId: process.pid
         }
       };
+      if (normalizeText(targetHostId)) body.targetHostId = normalizeText(targetHostId).toLowerCase();
       if (normalizeText(deviceId)) body.deviceId = normalizeText(deviceId);
       if (typeof dischargeAllowed === "boolean") body.dischargeAllowed = dischargeAllowed;
       if (routing && typeof routing === "object" && !Array.isArray(routing)) body.routing = { ...routing };

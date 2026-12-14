@@ -61,7 +61,7 @@ test("gpu worker claims oldest envelope, submits to housekeeper, and writes succ
   const worldRoot = path.join(root, "world");
   const calls = [];
 
-  await enqueueMind(worldRoot, { deviceId: "gpu0" });
+  await enqueueMind(worldRoot, { deviceId: "gpu0", targetHostId: "swac" });
   const result = await runGpuWorkerOnce({
     worldRoot,
     pollIntervalMs: 1,
@@ -88,6 +88,7 @@ test("gpu worker claims oldest envelope, submits to housekeeper, and writes succ
   assert.equal(calls[0][0], "submit");
   assert.equal(calls[0][1].runtimeName, "ollama");
   assert.equal(calls[0][1].profileName, "qwen-test");
+  assert.equal(calls[0][1].targetHostId, "swac");
   assert.equal(calls[0][1].jobSpec.kind, "ollama-generate");
   assert.equal(calls[0][1].deviceId, "gpu0");
   assert.equal(calls[0][1].dischargeAllowed, true);

@@ -400,6 +400,7 @@ export async function runGpuWorkerOnce({
       runtimeName,
       profileName,
       jobSpec,
+      targetHostId: envelope.targetHostId,
       deviceId: envelope.deviceId,
       dischargeAllowed: envelope.dischargeAllowed
     };

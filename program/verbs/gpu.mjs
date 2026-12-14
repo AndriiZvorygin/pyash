@@ -335,7 +335,10 @@ export async function gpu(call, { remember: rememberFn = remember } = {}) {
   const gpuId = resolveGpuId(call, { rememberFn });
   const queuedAt = nowIso();
   const lane = resolveAsyncLane(call, { defaultLane: ASYNC_LANE_DURABLE, verb: "gpu" }).lane;
-  const jobSpec = buildJobSpec(call, intent, { rememberFn });
+  const requestedJobSpec = buildJobSpec(call, intent, { rememberFn });
+  const targetHostId = String(requestedJobSpec.housekeeperTargetHostId ?? "").trim().toLowerCase();
+  const jobSpec = { ...requestedJobSpec };
+  delete jobSpec.housekeeperTargetHostId;
   const serviceName = defaultRuntimeForIntent(intent, jobSpec, call);
   const residencyName = defaultProfileForIntent(intent, jobSpec, call, { rememberFn });
 
@@ -356,6 +359,7 @@ export async function gpu(call, { remember: rememberFn = remember } = {}) {
     lane,
     queuedAt,
     payloadSentence: buildPayloadSentence(call, intent),
+    targetHostId,
     serviceName,
     residencyName,
     residencyRequired: true,

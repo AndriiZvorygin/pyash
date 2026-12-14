@@ -281,14 +281,37 @@ async function waitForManagedJob({
 } = {}) {
 
   const deadline = Date.now() + Math.max(1000, Number(timeoutMs) || 3600000);
+  let supportsLongPoll = true;
   while (Date.now() <= deadline) {
     if (signal?.aborted) throw abortError(signal);
-    const status = await requestJson({
-      fetchImpl,
-      url: `${managerUrl}/job/${encodeURIComponent(remoteId)}`,
-      timeoutMs: Math.min(30000, Math.max(1000, deadline - Date.now())),
-      signal,
-    });
+    let status;
+    if (supportsLongPoll) {
+      const waitMs = Math.max(0, Math.min(20000, deadline - Date.now() - 250));
+      try {
+        status = await requestJsonWithRetry({
+          fetchImpl,
+          url: `${managerUrl}/job/${encodeURIComponent(remoteId)}/wait?timeoutMs=${waitMs}`,
+          timeoutMs: Math.min(30000, Math.max(1000, waitMs + 1000)),
+          signal,
+        });
+      } catch (error) {
+        if (error?.statusCode !== 404) throw error;
+        status = await requestJsonWithRetry({
+          fetchImpl,
+          url: `${managerUrl}/job/${encodeURIComponent(remoteId)}`,
+          timeoutMs: Math.min(30000, Math.max(1000, deadline - Date.now())),
+          signal,
+        });
+        supportsLongPoll = false;
+      }
+    } else {
+      status = await requestJsonWithRetry({
+        fetchImpl,
+        url: `${managerUrl}/job/${encodeURIComponent(remoteId)}`,
+        timeoutMs: Math.min(30000, Math.max(1000, deadline - Date.now())),
+        signal,
+      });
+    }
     const terminal = terminalStatus(status?.status);
     if (terminal) onStatus?.(status);
     if (terminal === "success") {
@@ -303,6 +326,7 @@ async function waitForManagedJob({
       throw error;
     }
     if (terminal === "cancelled") throw new Error("gpu-managed job was cancelled");
+    if (supportsLongPoll) continue;
     const delayMs = Math.max(50, Number(pollIntervalMs) || 500);
 
     if (signal) {
@@ -338,6 +362,7 @@ export async function submitManagedGpuJob({
   providerUrl = "",
   deviceId = process.env.PYA_GPU_DEVICE_ID || "",
   targetHostId = "",
+  sessionAffinityKey = "",
   hostId = process.env.PYA_GPU_HOST_ID || "",
   username = process.env.PYA_GPU_USERNAME || "",
   workerId = "pyash-managed-gpu-client",
@@ -382,7 +407,7 @@ export async function submitManagedGpuJob({
   const normalizedJobSpec = { ...jobSpec };
   if (Object.keys(resourceRequest).length) normalizedJobSpec.resourceRequest = resourceRequest;
   else delete normalizedJobSpec.resourceRequest;
-  const baseHandleId = text(handleId) || `managed-${normalizedRuntime}-${Date.now().toString(36)}`;
+  const baseHandleId = text(handleId) || `managed-${normalizedRuntime}-${crypto.randomUUID()}`;
   let interruptedRetries = 0;
   let id = "";
   let activeHandleId = baseHandleId;
@@ -405,6 +430,7 @@ export async function submitManagedGpuJob({
           dischargeAllowed: dischargeAllowed !== false,
           ...(text(deviceId) ? { deviceId: text(deviceId) } : {}),
           ...(text(targetHostId) ? { targetHostId: text(targetHostId).toLowerCase() } : {}),
+          ...(text(sessionAffinityKey) ? { sessionAffinityKey: text(sessionAffinityKey) } : {}),
           jobSpec: normalizedJobSpec,
         },
       });
@@ -619,6 +645,7 @@ export async function requestManagedOllamaChat({
       || ""
   ), 10) || 0,
   deviceId = env.PYA_GPU_DEVICE_ID || process.env.PYA_GPU_DEVICE_ID || "",
+  sessionAffinityKey = "",
   hostId = env.PYA_GPU_HOST_ID || process.env.PYA_GPU_HOST_ID || "",
   username = env.PYA_GPU_USERNAME || process.env.PYA_GPU_USERNAME || "",
   workerId = "pyash-managed-ollama",
@@ -715,6 +742,7 @@ export async function requestManagedOllamaChat({
         profileName: normalizedModel,
         dischargeAllowed: dischargeAllowed !== false,
         ...(text(deviceId) ? { deviceId: text(deviceId) } : {}),
+        ...(text(sessionAffinityKey) ? { sessionAffinityKey: text(sessionAffinityKey) } : {}),
         jobSpec: {
           kind: "ollama-chat",
           ...(Number(vramRequiredMb) > 0 ? { resourceRequest: { vramRequiredMb: Math.trunc(Number(vramRequiredMb)) } } : {}),

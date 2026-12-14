@@ -23,6 +23,7 @@ function parseArgs(argv) {
   const args = argv.slice(2);
   const stream = args.includes("--stream");
   const strata = args.includes("--strata");
+  const llamaCpp = args.includes("--llama-cpp");
   const zaiCoding = args.includes("--zai-coding");
   const minimax = args.includes("--minimax");
   const managed = args.includes("--managed");
@@ -30,7 +31,19 @@ function parseArgs(argv) {
   const payloadFileIndex = args.indexOf("--payload-file");
   const payload = payloadIndex !== -1 ? args[payloadIndex + 1] ?? "" : null;
   const payloadFile = payloadFileIndex !== -1 ? args[payloadFileIndex + 1] ?? "" : null;
-  return { stream, strata, managed, zaiCoding, minimax, payload, payloadFile };
+  return { stream, strata, llamaCpp, managed, zaiCoding, minimax, payload, payloadFile };
+}
+
+function strataVramRequirementMb(payload = {}) {
+  const requestedModel = String(payload.modelRoutingName || payload.model || "").trim().toLowerCase();
+  if (requestedModel === "qwen4") {
+    return Number(process.env.PYA_QWEN4_VRAM_REQUIRED_MB || 10000);
+  }
+  return Number(
+    process.env.PYA_STRATA_VRAM_REQUIRED_MB
+      || process.env.PYASH_STRATA_VRAM_REQUIRED_MIB
+      || 20000
+  );
 }
 
 function readStdin() {
@@ -42,7 +55,7 @@ function readStdin() {
 }
 
 async function parsePayload() {
-  const { stream, strata, managed, zaiCoding, minimax, payload: payloadArg, payloadFile } = parseArgs(process.argv);
+  const { stream, strata, llamaCpp, managed, zaiCoding, minimax, payload: payloadArg, payloadFile } = parseArgs(process.argv);
   let raw = "";
   if (payloadArg != null) raw = payloadArg;
   else if (payloadFile) raw = await fs.promises.readFile(payloadFile, "utf8");
@@ -55,7 +68,7 @@ async function parsePayload() {
     throw new Error(`mind_openai_runner: invalid JSON payload (${err?.message ?? err})`);
   }
   payload.stream = stream || payload.stream === true;
-  return { payload, strata, managed, zaiCoding, minimax };
+  return { payload, strata, llamaCpp, managed, zaiCoding, minimax };
 }
 
 function textPart(part) {
@@ -337,11 +350,14 @@ async function runCodexFallback(payload = {}, { stream = false, codexHome = "" }
 }
 
 async function main() {
-  const { payload, strata, managed, zaiCoding, minimax } = await parsePayload();
+  const { payload, strata, llamaCpp, managed, zaiCoding, minimax } = await parsePayload();
 
   if (process.env.PYA_COMMAND_RESPONSE) {
     process.stdout.write(`${process.env.PYA_COMMAND_RESPONSE}\n`);
     return;
+  }
+  if (llamaCpp && !managed) {
+    throw new Error("llama.cpp inference must go through GPU Housekeeper; include --managed");
   }
 
   const host = zaiCoding ? resolveZaiCodingHost(payload.host) : resolveHost(payload);
@@ -371,14 +387,16 @@ async function main() {
   const strataKey = [payload.apiKey, process.env.STRATA_API_KEY]
     .map((value) => String(value ?? "").trim())
     .find(Boolean);
-  const apiKey = minimax
+  const apiKey = llamaCpp
+    ? (explicitApiKey || process.env.LLAMACPP_API_KEY || "pyash-local")
+    : minimax
     ? minimaxApiKey
     : zaiCoding
       ? zaiCodingApiKey
       : strata
         ? (strataKey || "pyash-local")
         : resolveApiKey({ host, payload: providerPayload });
-  if (!apiKey && !strata) {
+  if (!apiKey && !strata && !llamaCpp) {
     const fallback = await runCodexFallback(payload, { stream: payload.stream === true });
     if (fallback) process.stdout.write(`${JSON.stringify(fallback)}\n`);
     return;
@@ -395,10 +413,41 @@ async function main() {
       profileName: payload.model,
       managerUrl: process.env.PYA_GPU_HOUSEKEEPER_URL || process.env.GPU_HOUSEKEEPER_URL || "",
       providerUrl: host,
-      vramRequiredMb: Number(process.env.PYA_STRATA_VRAM_REQUIRED_MB || process.env.PYASH_STRATA_VRAM_REQUIRED_MIB || 20000),
+      sessionAffinityKey: payload.sessionAffinityKey,
+      vramRequiredMb: strataVramRequirementMb(payload),
       timeoutMs: Number(process.env.PYA_GPU_MANAGER_TIMEOUT_MS || 1800000),
       jobSpec: {
         kind: "strata-chat",
+        payload: managedBody
+      }
+    });
+    if (payload.stream === true) {
+      const text = String(result?.choices?.[0]?.message?.content ?? result?.response ?? "");
+      writeMindStreamText(text);
+      writeMindStreamTerminal(result);
+    } else {
+      process.stdout.write(`${JSON.stringify(result)}\n`);
+    }
+    return;
+  }
+
+  if (llamaCpp && managed) {
+    const requiredVramMb = Number(
+      process.env.PYA_LLAMACPP_VRAM_REQUIRED_MB || process.env.PYA_GPU_VRAM_REQUIRED_MB || 0
+    );
+    if (!Number.isFinite(requiredVramMb) || requiredVramMb <= 0) {
+      throw new Error("Set PYA_LLAMACPP_VRAM_REQUIRED_MB to the model's GPU memory requirement before using llama.cpp through Housekeeper");
+    }
+    const managedBody = { ...body, stream: false };
+    const result = await submitManagedGpuJob({
+      runtimeName: "llama.cpp",
+      profileName: payload.model,
+      managerUrl: process.env.PYA_GPU_HOUSEKEEPER_URL || process.env.GPU_HOUSEKEEPER_URL || "",
+      providerUrl: host,
+      vramRequiredMb: Math.trunc(requiredVramMb),
+      timeoutMs: Number(process.env.PYA_GPU_MANAGER_TIMEOUT_MS || 1800000),
+      jobSpec: {
+        kind: "llama.cpp-chat",
         payload: managedBody
       }
     });

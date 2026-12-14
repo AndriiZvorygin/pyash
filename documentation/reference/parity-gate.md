@@ -11,6 +11,7 @@ which implementation is authoritative for each surface and how drift is caught.
 | Pure codelets and programlets | Rust CPU (`rust/pyac`) and spec 27 | CUDA, WebGPU, RISC-V; JavaScript lowering is a producer, not an authority |
 | Legacy Pyash interpreter | none — historical, flawed, out of scope on the VLIW branch | not a conformance target |
 | Compiled JavaScript and C | must match the declared spec semantics | compared against the spec, not against the legacy interpreter |
+| Mind backend command signatures | `host` — inference and Housekeeper dispatch perform external I/O and device work | excluded from the compiled parity corpus |
 | VLIW catalogue and packs | spec 27 and the shared Rust runtime | `command/vliw_gpu_conformance.mjs` |
 
 When two implementations disagree, the normative column wins. A target that

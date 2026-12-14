@@ -2,6 +2,7 @@ import {
   canonicalizeMindBackend,
   looksLikeOllamaBackend,
   fetchOllamaModels,
+  fetchLlamaCppModels,
   fetchStrataHealth,
   fetchMiniMaxModels,
   backendChoiceKey,
@@ -104,6 +105,14 @@ export function createConfigureMindSupport(deps) {
         loaded: health.health?.loaded
       });
       return { ok: health.ok, checks };
+    }
+    if (backend === "local model command mind") {
+      const catalog = await fetchLlamaCppModels(cfg.host);
+      const selectedModel = String(cfg.model ?? "").trim();
+      const modelAvailable = catalog.ok && catalog.models.includes(selectedModel);
+      checks.push({ name: "llama.cpp model catalog reachable", ok: catalog.ok, error: catalog.error || "" });
+      checks.push({ name: "model available", ok: modelAvailable, model: selectedModel });
+      return { ok: modelAvailable, checks };
     }
     if (backend === "minimax command mind") {
       const catalog = await fetchMiniMaxModels({ host: cfg.host });

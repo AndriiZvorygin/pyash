@@ -29,9 +29,12 @@ The short answer stated up front so a reviewer can stop early if it is wrong:
   related-work analysis names iterated self-improvement as the *risk* —
   privileged-information leakage, training collapse, up to 40% out-of-
   distribution degradation — and the framework's design exists to contain it.
-- **We do not train models, so this is not our problem today.** Every part of
-  the mechanism is a training-time mechanism: parameter expansion, on-policy
-  distillation, reinforcement learning, a continual-learning curriculum.
+- **The mechanism is training-time, and training is now in scope.** The author
+  has model-training experience, the iWSP direction moves Pyash toward authoring
+  and updating its own models (and explicitly allows gradient-based updates), and
+  the author's own *Recurrent Multi-Agent Dream Architecture* note (§2.7) is a
+  concrete LoRA/DPO form of exactly this loop. What this note does not do is
+  schedule that training or adopt the paper's parameter-expansion machinery.
 - **Pyash already does this job at the artifact level.** The knowledge core is
   the durable, queryable, auditable memory the paper tries to build inside the
   weights. The refineries are the dreamers. And the quiz suite is the
@@ -235,15 +238,25 @@ protocol, not a zero-shot model.
 
 ## Part 2 — Why this could matter to Pyash
 
-### 2.1 We do not train models, so the mechanism is out of scope
+### 2.1 The mechanism is training-time, and training is now in scope
 
-Every component is a training-time component: parameter expansion, upward
-distillation, reinforcement learning, a synthetic curriculum, a continual-
-learning dataset. This repository serves models. It does not fine-tune them, and
-no roadmap package proposes to.
+**Scope note (2026-11-26).** The original version of this section said "this
+repository serves models; it does not fine-tune them," and concluded the paper
+was out of scope. That framing is now wrong. The author has model-training
+experience; the iWSP direction
+([`iwsp-pyash-implementation-plan.md`](iwsp-pyash-implementation-plan.md)) moves
+Pyash to author and update its own models and explicitly admits gradient-based
+updates as one method; and the author's own dream-architecture note (§2.7)
+proposes a concrete LoRA/DPO consolidation loop. Training is a real capability of
+this project now, not a foreign one.
 
-That means the paper cannot be adopted, and the proposal in Part 3 is not
-"implement a sleep phase". It is a note plus two things worth carrying.
+Every component of the paper is still a training-time component — parameter
+expansion, upward distillation, reinforcement learning, a synthetic curriculum, a
+continual-learning dataset. What changes is the verdict: the paper *can* be
+adopted, and the question is not whether we train but *which* training loop we
+want and how it stays auditable. The proposal in Part 3 is still not "implement
+Hope's sleep phase"; it is a note, a cross-reference, and the intellectual debt
+the author's own design already carries.
 
 ### 2.2 The problem the paper attacks, we solved differently
 
@@ -280,10 +293,11 @@ The differences are the interesting part. The paper's dreamer is
 reinforcement-learned, with a curriculum and a gradient-based data selector; our
 refineries are human-specified pipelines with deterministic selection and
 inspectable outputs. Ours is auditable; theirs is better at discovering
-patterns nobody wrote down. If we ever wanted the second kind, this paper
-would be a place to start reading — but it would be a different project with a
-different cost model, and the honest answer today is that our version is
-enough.
+patterns nobody wrote down. The learned kind is no longer a hypothetical: §2.7's
+Questioner-led dream cycle begins to describe exactly it, so this is now a
+design question (learned selection with an audit trail) rather than a closed one.
+The hand-written refineries remain a reasonable baseline and the thing the learned
+version would have to beat.
 
 ### 2.4 The quiz suite is the consolidation stage
 
@@ -308,20 +322,23 @@ the same reason, with a cheaper mechanism. The generalisation worth carrying is
 not the sleep phase. It is the *separation*, and the fact that our gate is
 executable rather than statistical.
 
-### 2.5 The day we train something, this becomes relevant
+### 2.5 That day has arrived
 
-Today it does not. But three things would change that:
+The three conditions that used to be hypothetical are now real or on the roadmap:
 
-- if we ever fine-tuned or distilled a local model on our own runs,
-- if we ever wanted a model that knows *this* repository rather than a
-  repository of facts about it,
-- if we ever let a model modify its own tooling.
+- fine-tuning or distilling a local model on our own runs — the iWSP direction
+  and the author's dream-architecture note both do this;
+- wanting a model that knows *this* repository rather than a repository of facts
+  about it — the iWSP authored-weight path targets exactly this;
+- letting a model modify its own tooling — the evolutionary loop already proposes
+  implementations that the quiz gate keeps or rejects.
 
-On any of those, catastrophic forgetting becomes a real risk, and this paper's
-shape — consolidate into expanded capacity first, then self-modify — plus its
-warning about iterated self-improvement is a good starting point. The
-alternative would be to keep durable knowledge outside the model, which is what
-we already do, and which the paper's results do not argue against.
+So catastrophic forgetting is a live risk, not a hypothetical one, and the
+paper's shape — consolidate into expanded capacity first, then self-modify —
+plus its warning about iterated self-improvement is a starting point rather than
+background. The alternative, keeping durable knowledge outside the model, is what
+we already do, and the paper's results do not argue against it; but the two are
+now complementary, not mutually exclusive.
 
 ### 2.6 The measurement, if any, is about us
 
@@ -334,6 +351,135 @@ That is the knowledge core's question, and it is answerable today from the
 claim records. The paper is a reminder that it is worth asking, and a warning
 that the alternative — putting memory in weights — is the one that cannot be
 audited.
+
+### 2.7 The author's own design: the Recurrent Multi-Agent Dream Architecture
+
+The paper above is not the only prior art the repository already holds. The
+author published *Recurrent Loops, AI Reasoning, and the Dream Emergence of
+Multi-Agent Minds* on the Hugging Face Forums (2025-11-22/23) — a concrete,
+authored design that fuses this paper's consolidate-then-dream ordering with the
+multi-agent roles the repository already runs, and with LoRA/DPO training rather
+than parameter expansion. It predates this note and is the project's own answer
+to the same question, so it is recorded here instead of being re-derived.
+
+Reproduce the capture:
+
+```bash
+curl -sSL "https://discuss.huggingface.co/t/recurrent-loops-ai-reasoning-and-the-dream-emergence-of-multi-agent-minds/170746.json" -o dream-architecture.json
+```
+
+What it proposes, in the author's terms:
+
+- **Recurrence in disguise.** Transformers are feedforward, but generation loops
+  each token back into context; reasoning traces are recurrence unfolding, and
+  multi-pass pipelines refine across rounds. This is the paper's short-term
+  memory restated at the token level.
+- **Five roles, a distributed ecology.** *Generator* (the voice), *Verifier*
+  (coherence and grounding), *Rewarder / Preference Detector* (implicit user
+  signals), *Observer* (episodic traces), and *Questioner* (anticipatory
+  forward-modelling). These map onto Pyash's agent roles, refineries, and
+  channel/headquarters surfaces far more directly than the paper's single model.
+- **Day → Night.** Daytime is live recurrent interaction
+  (User → Generator → Verifier → Rewarder → Observer, with the Questioner
+  watching). Night is two stages. (1) *Slow-wave consolidation*: replay
+  high-reward moments, clean reasoning traces, apply **LoRA/DPO updates** to the
+  Generator, refine Verifier/Rewarder criteria, reorganise Observer memory.
+  (2) An *REM-like dream cycle* in which each module dreams in its own idiom.
+- **The Questioner leads the dream.** It generates plausible future questions
+  from yesterday's topics, open loops, tone, drift and emerging patterns; the
+  Generator answers them, the Verifier checks, the Rewarder scores, the Observer
+  stores. The best synthetic Q→A pairs feed the next LoRA cycle, so the system
+  wakes "already primed for tomorrow's conversation."
+
+Why this matters more than the paper for us:
+
+1. **It is the separation principle made operational.** The paper says
+   consolidate *then* self-modify; this design says consolidate (stage 1) *then*
+   dream-and-generate (stage 2), with anticipating questions as the *first* dream
+   step rather than the update. Same ordering, concrete steps.
+2. **It uses the training tools we would actually reach for** — LoRA deltas, DPO,
+   preference scoring, cron-scheduled nightly jobs, merged/stacked LoRAs — not
+   MoE parameter expansion. That is a far cheaper substrate for a project that
+   authors and updates small models.
+3. **Its roles already exist here.** Generator/Verifier/Rewarder/Observer/
+   Questioner are neighbours of Pyash's worker/verifier/refinery/observer and the
+   durable scheduler. The Questioner is the genuinely new, forward-looking role,
+   and it is the bridge to goal formation (the gios rubric's stage 6).
+4. **It still has the audit problem, and Pyash's tools answer it.** LoRA weights
+   are as opaque as any weights. The knowledge core, the quiz gate and the
+   Observer's provenance are how this design stays inspectable: consolidate into
+   *records* wherever possible, and gate any weight update the way a program
+   update is gated.
+
+Honest boundary: this is an authored forum design with a worked description and a
+system prompt, not a peer-reviewed result or a measured implementation (the author
+notes a repo was months away and offers the prompt in the meantime). Treat its
+mechanism as something to build and measure, and the paper's risk analysis
+(iterated self-distillation, privileged-information leakage) as the constraint on
+building it.
+
+### 2.8 Parallel prior art and an external cross-check: Elinga
+
+A discussion on r/cognitivescience (comment permalink
+<https://www.reddit.com/r/cognitivescience/comments/1rnvni0/comment/o9go3zy/?context=3>,
+read 2026-11-26 from a screenshot because Reddit blocks scraping) surfaced an
+independent system with the same shape — **Elinga**, by u/Odd-This-2198, a
+multi-agent cognitive architecture running on a local Ollama model. The author
+(@aizvo) and the OP had a short exchange worth recording, because it makes
+precise which part of "sleep" Pyash is actually building and which it is not.
+
+**What Elinga is.** A psychology graduate's local multi-agent experiment: agents
+lose energy each turn and enter a *dream phase* when energy is low; short-term
+memory consolidates into long-term memory, with an *emotion core* deciding what
+is worth keeping (emotional intensity routes importance); and an observer agent
+("Fixy") that only detects — it never sleeps and flags semantic anomalies via
+embedding similarity. Its own framing is that structure, not instructions, is
+what changes behaviour.
+
+**The distinction the exchange made precise.** The OP drew the line that matters:
+
+- **Elinga's sleep consolidates, it does not update.** Episodic → semantic memory
+  is reorganised and emotion-weighted importance keeps what matters, but the
+  underlying model stays **frozen**. The OP named this the *Complementary
+  Learning Systems* (CLS) view — a fast episodic store beside a slow, stable
+  semantic store.
+- **Pyash's sleep updates, it does not only consolidate.** `sleep-gold-training.md`
+  runs LoRA/SFT updates on selected gold, then a dream-phase benchmark gate
+  (`criterion`/`nightmare`/`reverie`) before promotion. The OP named this the
+  *synaptic homeostasis* view — change the weights, then check for regressions.
+- The tradeoff is exactly **stability vs adaptation**: Elinga keeps a frozen model
+  with rich, affect-weighted memory; Pyash changes the weights but must gate every
+  change against regression.
+
+**What the exchange suggests for Pyash.** Three of the OP's observations are worth
+holding as candidate refinements. None is accepted, and none changes the contract:
+
+1. **Emotion/affect as an importance signal.** Pyash's gold signal is
+   *externally* labeled (verification, benchmark, user feedback, tool outcome).
+   Elinga's is *internally* generated — the agent weighs memories by emotional
+   intensity. The retrieval policy in `sleep-gold-training.md` ranks by
+   relevance/confidence/recency/identity; an emotional-salience weight (especially
+   for autobiographical and support contexts) is a plausible addition, but it is
+   an unvalidated internal signal and must not become truth-by-model-score.
+2. **The tribunal is validation, not novelty.** The OP found Pyash's
+   adjudication lifecycle (`impound`/`decision`/`expedite`, judge verdicts,
+   contested history) genuinely interesting; it is the part of this design Elinga
+   does not have. The exchange is third-party confirmation that the adjudication
+   tranche (knowledge-core T4) is a real differentiator, not over-engineering.
+3. **An external validator for each other.** The OP proposed using Pyash's
+   benchmark suite as an external validator for Elinga's "circadian" memory
+   metrics, and the author proposed comparing notes on emotion-weighted memory for
+   support-bot use. Both are open invitations, not commitments; they are useful
+   precisely because they test one system's *gate* against a different system's
+   *objective*.
+
+**What this changes here.** Nothing in the contract. It sharpens §2.1/§2.7: the
+design space has at least two coherent answers to "what does sleep do" — Pyash's
+weight-updating, gated one and Elinga's frozen-weights consolidating one — and
+Pyash should be explicit that it chose the former, with the benchmark gate as the
+price of that choice. If a reviewer wants an emotional-salience factor in the
+retrieval blend, that is a concrete, bounded proposal to weigh against
+`sleep-gold-training.md`; it is not in that contract today.
 
 ---
 
@@ -348,8 +494,11 @@ only after the questions in the review section are answered:
 - **A cross-reference** from `documentation/suggest/knowledge-core.md` to this
   note, because the two are two answers to one question and the comparison is
   the useful part.
-- **Nothing else**, unless a reviewer decides we are about to train something.
-  No sleep phase, no dreaming stage, no curriculum.
+- **Nothing else queued by this note.** It does not schedule training. Given the
+  iWSP direction and §2.7, the one bounded first experiment a reviewer could
+  scope is a single Generator LoRA update from one day's replayed episodes,
+  gated by held-out evaluation and the quiz/audit discipline — and only after the
+  review questions below have answers.
 
 If the reviewer thinks the separation insight deserves to be written down
 somewhere durable, the natural home is the quiz gate itself — a sentence in
@@ -361,11 +510,14 @@ code change.
 
 This proposal does not propose, and a reviewer should not read it as proposing:
 
-- any training, fine-tuning, distillation or curriculum;
-- a sleep phase, a dreaming stage, a parameter expansion, or any change to how
-  a served model is loaded or unloaded;
-- putting durable knowledge into model weights, which would make it
-  unauditable;
+- scheduling training, fine-tuning, distillation or a curriculum *from this
+  note* — training is in scope for the project (see §2.1 and §2.7), and this
+  proposal does not queue it;
+- a sleep phase, a dreaming stage, a parameter expansion, or any change to how a
+  served model is loaded or unloaded as part of this note's deliverable;
+- putting durable *knowledge* into model weights, which would make it
+  unauditable — updating a model's *parameters* is a different act from storing
+  claims in them;
 - any claim that our agents are conscious, or that sleep and dreaming are
   literally what our agents do;
 - a benchmark suite;
@@ -387,11 +539,13 @@ This proposal does not propose, and a reviewer should not read it as proposing:
    overwrite what was just consolidated. Our quiz gate is supposed to do the
    same for programs. Is that actually true of the current loop, or can a
    proposed implementation erode the behaviour that let it pass?
-3. **Would we ever train anything?** If the answer is no, this note exists only
-   as background, and the review question is whether it belongs in
-   `documentation/reference/` rather than `documentation/suggest/`. If the
-   answer is yes, the paper's ordering constraint becomes a design requirement
-   before it is a literature question.
+3. **We now train — so what is the objective and the gate?** §2.1 and §2.7
+   establish that training is in scope. The live question is no longer whether we
+   train but what objective a nightly consolidation optimises, what held-out
+   evaluation protects against optimizing the quiz suite, and how a LoRA update
+   is audited the way a program update is. The paper's ordering constraint
+   (consolidate before self-modify) becomes a design requirement, not a
+   literature note.
 4. **Is our refinery pipeline a dreamer without the reward?** The paper's
    dreaming stage learns a curriculum; ours is written by hand. What would it
    take to move from hand-written selection to learned selection, and would the
@@ -402,3 +556,8 @@ This proposal does not propose, and a reviewer should not read it as proposing:
 6. **Where should this land if it lands?** A reference note, a cross-reference
    from the knowledge core, or a roadmap package — and what is the acceptance
    criterion that would tell us the observation is done?
+7. **Should memory carry an emotional-salience weight?** §2.8 records Elinga's
+   affect-based importance, which is internally generated rather than externally
+   verified. Is there a bounded way to add it to the retrieval blend in
+   `sleep-gold-training.md` without letting it stand in for confidence or
+   provenance — and what measurement would show it helps rather than distorts?

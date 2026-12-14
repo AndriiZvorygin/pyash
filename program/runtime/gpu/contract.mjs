@@ -109,6 +109,7 @@ export function buildGpuQueueEnvelope(input = {}) {
     retryCount: normalizeCount(input?.retryCount, 0),
     payloadSentence,
     hostId: normalizeSegment(input?.hostId, { fallback: "" }),
+    targetHostId: normalizeSegment(input?.targetHostId, { fallback: "" }),
     deviceId: normalizeSegment(input?.deviceId, { fallback: "" }),
     serviceName: normalizeSegment(input?.serviceName, { fallback: "" }),
     residencyName: normalizeResidencyName(input?.residencyName),
@@ -153,6 +154,7 @@ export function assertGpuQueueEnvelope(value = {}) {
   }
 
   assertNormalizedOptionalSegment(value.hostId, "host id");
+  assertNormalizedOptionalSegment(value.targetHostId, "target host id");
   assertNormalizedOptionalSegment(value.deviceId, "device id");
   assertNormalizedOptionalSegment(value.serviceName, "service name");
   assertNormalizedResidencyName(value.residencyName);

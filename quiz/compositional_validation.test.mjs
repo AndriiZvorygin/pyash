@@ -25,7 +25,7 @@ const KEYWORD_TABLE = {
   person: { source: "fromperson", way: "with", destination: "for" },
   social: { source: "fromgroup", way: "among", destination: "intogroup" },
   discourse: { source: "fromtext", way: "accordingto", destination: "totext" },
-  quantity: { source: "times", way: "by", destination: "per" },
+  quantity: { source: "times", way: "howmuch", destination: "per" },
   limit: { source: "atleast", way: "exactly", destination: "atmost" },
   sequence: { source: "fromindex", way: "atindex", destination: "toindex" }
 };

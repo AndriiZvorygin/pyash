@@ -7,6 +7,10 @@ import { fileURLToPath } from "node:url";
 import { runPyacDictionary } from "../command/pyac_dictionary.mjs";
 import { setGloss } from "../command/reference_dictionary.mjs";
 import { defaultVerbSpelling } from "../program/library/dictionary/verb_defaults.mjs";
+import {
+  buildAcceptedReferenceSource,
+  parsePyacWordNetCitationRows
+} from "../program/library/dictionary/build_reference_source.mjs";
 import { lookupLegacyWordSequence } from "../program/library/vliw/quotes.mjs";
 import { segmentPyacWords } from "../program/library/vliw/word_code.mjs";
 
@@ -15,6 +19,52 @@ const VOLUME = path.join(root, "program/library/dictionary/reference.pyac");
 const GLOSSES = path.join(root, "program/library/translation/curated_glosses.pya");
 
 const silent = { stdout: { write() {} } };
+
+test("Pyac citation snapshot rows parse and replace generated WordNet citations", () => {
+  const imported = {
+    pyashSequence: ["hnit"],
+    englishForms: [{ surface: "infinitive" }],
+    links: [{ id: "n:00000002-n", release: "Open English WordNet 2025", relation: "exact-sense" }],
+    glosses: [{
+      id: "n:00000002-n",
+      language: "en",
+      release: "Open English WordNet 2025",
+      text: "the imported Pyac source gloss"
+    }]
+  };
+  const snapshotSource = [
+    "su name translation_pyac_wordnet_citations be map def",
+    'su text "format" ob text "pyac-wordnet-citations-v1" ya',
+    `su text "hnit" ob text ${JSON.stringify(JSON.stringify(imported))} ya`,
+    "prah"
+  ].join("\n");
+  const rows = parsePyacWordNetCitationRows(snapshotSource);
+  assert.deepEqual(rows, [imported]);
+
+  const atom = { pya: "hnit", en: "infinitive", hnuc: "0xA830" };
+  const built = buildAcceptedReferenceSource({
+    atoms: [atom],
+    bridgeCatalog: {
+      entries: [{
+        source: "n:00000001-n",
+        target: "infinitive",
+        targetPartOfSpeech: "n",
+        gloss: "older generated bridge gloss"
+      }]
+    },
+    pyacWordNetCitations: rows
+  });
+  const entry = built.entries.find((candidate) => candidate.sequence === "hnit");
+  assert.ok(entry, "the citation key is present");
+  assert.deepEqual(
+    entry.sourceLinks.filter((link) => link.dataset === "wordnet").map((link) => link.identifier),
+    ["n:00000002-n"]
+  );
+  assert.deepEqual(
+    entry.sourceGlosses.filter((gloss) => gloss.dataset === "wordnet").map((gloss) => gloss.text),
+    ["the imported Pyac source gloss"]
+  );
+});
 
 test("the published volume reads back every canonical key", async () => {
   const result = await runPyacDictionary(["verify", VOLUME], silent);

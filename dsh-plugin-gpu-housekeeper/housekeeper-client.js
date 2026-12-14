@@ -1,0 +1,353 @@
+import { randomUUID } from "node:crypto";
+
+const TERMINAL_STATES = new Set(["success", "fail", "cancelled"]);
+
+export class HousekeeperError extends Error {
+  constructor(message, { status, code, retryAfterMs, body } = {}) {
+    super(message);
+    this.name = "HousekeeperError";
+    this.status = status;
+    this.code = code ?? "HOUSEKEEPER_ERROR";
+    this.retryAfterMs = retryAfterMs;
+    this.body = body;
+  }
+}
+
+function textOf(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .filter((block) => block?.type === "text" || block?.type === "reasoning")
+    .map((block) => String(block.text ?? ""))
+    .filter(Boolean)
+    .join("\n");
+}
+
+function openAiToolCall(block) {
+  return {
+    id: String(block.id),
+    type: "function",
+    function: { name: block.name, arguments: String(block.arguments ?? "{}") }
+  };
+}
+
+function openAiMessage(message) {
+  if (message.role === "tool") {
+    return {
+      role: "tool",
+      tool_call_id: String(message.toolCallId),
+      content: textOf(message.content)
+    };
+  }
+
+  const role = message.role === "developer" ? "system" : message.role;
+  const content = Array.isArray(message.content) ? message.content : [];
+  const reasoning = content
+    .filter((block) => block?.type === "reasoning")
+    .map((block) => String(block.text ?? ""))
+    .filter(Boolean)
+    .join("\n");
+  const toolCalls = content
+    .filter((block) => block?.type === "tool-call")
+    .map(openAiToolCall);
+  const text = content
+    .filter((block) => block?.type === "text")
+    .map((block) => String(block.text ?? ""))
+    .filter(Boolean)
+    .join("\n");
+
+  const unsupported = content.find((block) => block?.type === "image" || block?.type === "file");
+  if (unsupported) {
+    throw new HousekeeperError(
+      `DSH did not project ${unsupported.type} content to text before the Housekeeper adapter`,
+      { code: "UNSUPPORTED_CONTENT" }
+    );
+  }
+
+  if (message.role === "developer" && !text && !reasoning) return null;
+  const result = { role, content: text || null };
+  if (reasoning && role === "assistant") result.reasoning_content = reasoning;
+  if (toolCalls.length && role === "assistant") result.tool_calls = toolCalls;
+  return result;
+}
+
+export function buildOpenAiPayload(options, { defaultMaxTokens } = {}) {
+  const messages = [];
+  if (typeof options.system === "string" && options.system.length > 0
+      && !options.messages?.some((message) => message.role === "system")) {
+    messages.push({ role: "system", content: options.system });
+  }
+  for (const message of options.messages ?? []) {
+    const projected = openAiMessage(message);
+    if (projected) messages.push(projected);
+  }
+
+  const payload = {
+    model: options.model,
+    messages,
+    stream: false
+  };
+  if (options.tools?.length) {
+    payload.tools = options.tools.map((tool) => ({
+      type: "function",
+      function: {
+        name: tool.name,
+        description: tool.description,
+        parameters: tool.parameters
+      }
+    }));
+  }
+  if (options.temperature !== undefined) payload.temperature = options.temperature;
+  if (options.maxTokens !== undefined || defaultMaxTokens !== undefined) {
+    payload.max_tokens = options.maxTokens ?? defaultMaxTokens;
+  }
+  if (options.stop?.length) payload.stop = options.stop;
+  if (options.reasoningEffort !== undefined) {
+    payload.reasoning_effort = String(options.reasoningEffort);
+  }
+  return payload;
+}
+
+function abortSignal(signal, timeoutMs) {
+  const timeout = AbortSignal.timeout(Math.max(1, timeoutMs));
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
+function retryAfter(response, body) {
+  const bodySeconds = Number(body?.retryAfterSeconds);
+  if (Number.isFinite(bodySeconds) && bodySeconds > 0) return Math.ceil(bodySeconds * 1000);
+  const header = response.headers?.get?.("retry-after");
+  if (!header) return undefined;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds) && seconds > 0) return Math.ceil(seconds * 1000);
+  const dateMs = Date.parse(header) - Date.now();
+  return dateMs > 0 ? dateMs : undefined;
+}
+
+async function requestJson(url, {
+  method = "GET",
+  body,
+  headers,
+  signal,
+  timeoutMs = 30000,
+  fetchImpl = globalThis.fetch
+} = {}) {
+  let response;
+  try {
+    response = await fetchImpl(url, {
+      method,
+      headers: {
+        accept: "application/json",
+        ...(body === undefined ? {} : { "content-type": "application/json" }),
+        ...headers
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      signal: abortSignal(signal, timeoutMs)
+    });
+  } catch (error) {
+    const timedOut = error?.name === "TimeoutError";
+    const aborted = signal?.aborted;
+    throw new HousekeeperError(
+      aborted ? "Model request was cancelled"
+        : timedOut ? "GPU Housekeeper request timed out"
+          : `GPU Housekeeper request failed: ${error?.message ?? error}`,
+      { code: aborted ? "ABORTED" : timedOut ? "TIMEOUT" : "TRANSPORT", body: error }
+    );
+  }
+
+  const raw = await response.text();
+  let value;
+  try {
+    value = raw ? JSON.parse(raw) : {};
+  } catch {
+    value = { error: raw || response.statusText || "invalid JSON response" };
+  }
+  if (!response.ok) {
+    throw new HousekeeperError(
+      String(value.error ?? value.message ?? response.statusText ?? `HTTP ${response.status}`),
+      {
+        status: response.status,
+        code: response.status === 429 ? "RATE_LIMIT"
+          : response.status === 408 ? "TIMEOUT"
+            : response.status === 401 || response.status === 403 ? "AUTH"
+              : response.status >= 500 ? "SERVER" : "INVALID_REQUEST",
+        retryAfterMs: retryAfter(response, value),
+        body: value
+      }
+    );
+  }
+  return value;
+}
+
+export async function submitAndWait({
+  baseUrl,
+  model,
+  payload,
+  sessionId,
+  vramRequiredMb,
+  timeoutMs = 3600000,
+  headers,
+  signal,
+  fetchImpl = globalThis.fetch,
+  handleId = `dsh-gpu-${randomUUID()}`
+}) {
+  const base = String(baseUrl ?? "").trim().replace(/\/+$/u, "");
+  if (!/^https?:\/\//u.test(base)) {
+    throw new HousekeeperError("managerUrl must be an http(s) URL", { code: "INVALID_CONFIG" });
+  }
+
+  const submitted = await requestJson(`${base}/submit`, {
+    method: "POST",
+    body: {
+      handleId,
+      runtimeName: "strata",
+      profileName: model,
+      ...(sessionId ? { sessionAffinityKey: String(sessionId) } : {}),
+      jobSpec: {
+        kind: "strata-chat",
+        payload,
+        resourceRequest: { vramRequiredMb }
+      }
+    },
+    headers,
+    signal,
+    timeoutMs: Math.min(timeoutMs, 30000),
+    fetchImpl
+  });
+  if (submitted.accepted !== true || !submitted.remoteJobId) {
+    throw new HousekeeperError(
+      String(submitted.error ?? "GPU Housekeeper did not accept the model job"),
+      { code: submitted.code ?? "SERVER", body: submitted }
+    );
+  }
+
+  const remoteJobId = String(submitted.remoteJobId);
+  const deadline = Date.now() + timeoutMs;
+  try {
+    while (Date.now() < deadline) {
+      if (signal?.aborted) throw new HousekeeperError("Model request was cancelled", { code: "ABORTED" });
+      const remainingMs = deadline - Date.now();
+      const waitMs = Math.min(20000, Math.max(0, remainingMs - 1000));
+      const status = await requestJson(
+        `${base}/job/${encodeURIComponent(remoteJobId)}/wait?timeoutMs=${waitMs}`,
+        {
+          headers,
+          signal,
+          timeoutMs: waitMs + 5000,
+          fetchImpl
+        }
+      );
+      const state = String(status.status ?? "").toLowerCase();
+      if (state === "success") return status.result;
+      if (TERMINAL_STATES.has(state)) {
+        throw new HousekeeperError(
+          String(status.error?.message ?? status.error ?? status.message ?? `GPU Housekeeper job ${state}`),
+          { code: "HOUSEKEEPER_JOB_FAILED", body: status }
+        );
+      }
+    }
+    throw new HousekeeperError("GPU Housekeeper job exceeded the configured request timeout", { code: "TIMEOUT" });
+  } catch (error) {
+    if (signal?.aborted || error?.code !== "HOUSEKEEPER_JOB_FAILED") {
+      try {
+        await requestJson(`${base}/cancel`, {
+          method: "POST",
+          body: { remoteJobId },
+          headers,
+          timeoutMs: 3000,
+          fetchImpl
+        });
+      } catch {
+        // Preserve the original failure if best-effort remote cancellation fails.
+      }
+    }
+    if (signal?.aborted) {
+      throw new HousekeeperError("Model request was cancelled", { code: "ABORTED", body: error });
+    }
+    throw error;
+  }
+}
+
+function finiteCount(value) {
+  const number = Number(value);
+  return Number.isFinite(number) && number >= 0 ? Math.trunc(number) : undefined;
+}
+
+export function chunksFromResponse(response) {
+  const choice = response?.choices?.[0];
+  const message = choice?.message;
+  if (!message || typeof message !== "object") {
+    throw new HousekeeperError("Strata response did not contain a chat-completion message", { code: "INVALID_RESPONSE", body: response });
+  }
+
+  const chunks = [];
+  let index = 0;
+  const addBlock = (block) => {
+    chunks.push({ type: "block-start", index, blockType: block.type });
+    if (block.type === "text") chunks.push({ type: "text-delta", index, text: block.text });
+    if (block.type === "reasoning") chunks.push({ type: "reasoning-delta", index, text: block.text });
+    if (block.type === "tool-call") {
+      chunks.push({
+        type: "tool-call-delta",
+        index,
+        id: block.id,
+        name: block.name,
+        argumentsDelta: block.arguments
+      });
+    }
+    chunks.push({ type: "block-end", index, block });
+    index += 1;
+  };
+
+  const reasoning = String(message.reasoning_content ?? response.thinking ?? "");
+  if (reasoning) addBlock({ type: "reasoning", text: reasoning });
+  let text = "";
+  if (typeof message.content === "string") text = message.content;
+  else if (Array.isArray(message.content)) {
+    text = message.content.map((part) => typeof part?.text === "string" ? part.text : "").join("");
+  }
+  if (!text && typeof message.refusal === "string") text = message.refusal;
+  if (text) addBlock({ type: "text", text });
+
+  const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+  for (let toolIndex = 0; toolIndex < toolCalls.length; toolIndex += 1) {
+    const call = toolCalls[toolIndex];
+    const fn = call?.function ?? {};
+    addBlock({
+      type: "tool-call",
+      id: String(call?.id ?? `dsh-call-${toolIndex}`),
+      name: String(fn.name ?? ""),
+      arguments: typeof fn.arguments === "string" ? fn.arguments : JSON.stringify(fn.arguments ?? {})
+    });
+  }
+  if (index === 0) {
+    throw new HousekeeperError("Strata returned an empty assistant response", { code: "EMPTY_RESPONSE", body: response });
+  }
+
+  const usage = response.usage;
+  if (usage && typeof usage === "object") {
+    const promptTokens = finiteCount(usage.prompt_tokens ?? usage.input_tokens) ?? 0;
+    const completionTokens = finiteCount(usage.completion_tokens ?? usage.output_tokens) ?? 0;
+    const promptDetails = usage.prompt_tokens_details ?? usage.input_tokens_details ?? {};
+    const cachedTokens = finiteCount(promptDetails.cached_tokens ?? usage.cache_read_input_tokens) ?? 0;
+    const usageChunk = {
+      inputTokens: Math.max(0, promptTokens - cachedTokens),
+      outputTokens: completionTokens
+    };
+    const totalTokens = finiteCount(usage.total_tokens);
+    if (totalTokens !== undefined) usageChunk.totalTokens = totalTokens;
+    if (cachedTokens > 0) usageChunk.cacheReadTokens = cachedTokens;
+    const reasoningTokens = finiteCount(usage.completion_tokens_details?.reasoning_tokens);
+    if (reasoningTokens !== undefined) usageChunk.reasoningTokens = reasoningTokens;
+    chunks.push({ type: "usage", usage: usageChunk });
+  }
+
+  const finishReason = String(choice.finish_reason ?? "stop").toLowerCase();
+  const reason = toolCalls.length || finishReason === "tool_calls" || finishReason === "function_call"
+    ? { kind: "tool-calls" }
+    : finishReason === "length"
+      ? { kind: "max-tokens" }
+      : { kind: "stop" };
+  chunks.push({ type: "finish", reason });
+  return chunks;
+}

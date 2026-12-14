@@ -13,7 +13,7 @@ import {
 } from "../command/pyash/mind_backend_helpers.mjs";
 
 test("Strata is the configured qwen4 backend", () => {
-  assert.equal(MIND_BACKEND_CHOICES.at(-1).key, "strata");
+  assert.ok(MIND_BACKEND_CHOICES.some((choice) => choice.key === "strata"));
   assert.equal(findMindBackendChoice("strata")?.value, "strata command mind");
   assert.equal(canonicalizeMindBackend("strata"), "strata command mind");
   assert.equal(defaultMindHostForSource("strata"), "http://127.0.0.1:8081");
