@@ -40,7 +40,7 @@ from filename "./module/brief_video.pya" ob name brief video to name brief video
 from filename "./module/brief_video.pya" ob name teaching video to name teaching video be import do
 from filename "./module/music_video.pya" ob name music video to name music video be import do
 exists su say be default ob name piper command say ya
-exists su name mind backend be default ob name ollama command mind ya
+exists su name mind backend be default ob name strata command mind ya
 exists su name see default mind ob la be see ko as text "qwen4" be default ya
 exists su name see default prompter ob la be see ko ob text "Describe the image." be default ya
 exists su name ai host ob text "http://localhost:11434" be default ya

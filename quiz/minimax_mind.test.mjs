@@ -90,9 +90,9 @@ test("MiniMax is selectable without changing Pyash's Ollama default", () => {
   });
 });
 
-test("default configuration imports MiniMax but keeps Ollama globally selected", async () => {
+test("default configuration imports MiniMax but keeps Strata globally selected", async () => {
   const source = await readFile(path.join(root, "configure/default.pya"), "utf8");
-  assert.match(source, /exists su name mind backend be default ob name ollama command mind ya/);
+  assert.match(source, /exists su name mind backend be default ob name strata command mind ya/);
   assert.match(source, /module\/mind_minimax\.pya.*minimax command mind be import do/);
   assert.match(source, /exists su name minimax be mind from state "minimax" from space "https:\/\/api\.minimax\.io\/v1" via state "MiniMax-M3\.1-Flash" ya/);
 });
