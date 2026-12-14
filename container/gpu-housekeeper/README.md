@@ -303,6 +303,16 @@ mind name and source session identity. The bounded host map is checkpointed to
 `state/session-affinity.pya`, so a Housekeeper restart does not forget session
 placement while the serving process keeps its conversation cache.
 
+Logical `qwen4` pool jobs are the exception: session affinity and preferred
+residence do not pin their execution host. They use the highest-ranked
+immediately available host, and when all eligible hosts are busy they queue on
+the host with the smallest queued-plus-running depth. The submitted transcript
+is forwarded with the job, so Qwen4 turns may execute on different hosts and
+variants. `qwen4` is a logical routing alias, not one specific model tag or
+quantization. Housekeeper resolves it to the selected host's configured exact
+Strata model and rewrites the provider-facing tag; host-specific variants are
+intentional, including during the >60-second queued-job rehome.
+
 ### Preferred residence
 
 Any session or mind can declare a preferred host. Housekeeper reads the
@@ -460,22 +470,26 @@ authorization, and can be pinned to a host with `targetHostId`; see
 ### Logical model names across hosts
 
 Housekeeper automatically publishes the logical alias `qwen4` on any Strata
-host whose configured model ID starts with `qwen4`. Each host resolves the
+host whose configured model ID starts with `qwen4`. `qwen4` names the logical
+route, not a particular quantization or exact model tag: each host resolves the
 same alias to its own exact model ID, so the RTX 3090's hyphenated ID and the
 Mac's underscore variant can be called through one stable name.
 
-For an additional nickname such as `qwen4-coder`, map it to that host's exact
-Strata model ID through this environment variable in the Linux Housekeeper's
-`.env` or when running the macOS installer:
+For this deployment, `qwen4` is the only cross-host logical alias. All other
+Strata requests use exact model IDs and are not remapped to another model.
+
+Optional extra Strata nicknames can be configured through this environment
+variable in the Linux Housekeeper's `.env` or when running the macOS installer:
 
 ```sh
 GPU_HOUSEKEEPER_STRATA_MODEL_ALIASES='{"qwen4-coder":"qwen4-35b-a3b-ud-iq4-xs"}'
 ```
 
-Each host can map that nickname to a different exact ID. Routing checks the
-mapping against the host's configured Strata model, so a stale mapping is
-excluded. Aliases appear in `/runtime/strata`, the Housekeeper snapshot, and
-the Strata model catalog used by Pyash model selection.
+Unlike `qwen4`, extra nicknames do not form a cross-host variant pool: peers
+must resolve them to the same exact model ID. A stale or mismatched mapping is
+excluded. The current deployment has no extra nicknames; aliases appear in
+`/runtime/strata`, the Housekeeper snapshot, and the Strata model catalog used
+by Pyash model selection.
 
 Submit `profileName: "qwen4"` with `runtimeName: "strata"` and use `qwen4` as
 the payload's `model` (or omit the payload model). Housekeeper selects among

@@ -48,7 +48,6 @@ _PEER_ROUTE_STATS = {"cacheHits": 0, "probeDeferrals": 0, "completedProbes": 0}
 _QWEN4_ROUTE_LOCK = threading.RLock()
 _QWEN4_ROUTE_RESERVATIONS: Dict[str, list[float]] = {}
 _QWEN4_ROUTE_RESERVATION_SEC = 5.0
-_QWEN4_AFFINITY_REHOME_MIN_SAVINGS_SEC = 30.0
 _SESSION_AFFINITY: OrderedDict[str, Dict[str, Any]] = OrderedDict()
 _SESSION_AFFINITY_PERSIST_EVENT = threading.Event()
 _SESSION_AFFINITY_PERSIST_LOCK = threading.Lock()
@@ -1499,11 +1498,14 @@ def parse_nvidia_smi_processes() -> Dict[str, Any]:
 
 
 def queue_depth() -> int:
+  counts = local_queue_counts()
+  queued = int(counts.get("queuedCount") or 0)
+  running_jobs = int(counts.get("runningCount") or 0)
   with _LOCK:
-    running = sum(len(job_ids) for job_ids in _RUNNING_JOB_IDS.values())
-    if _RUNNING_JOB_ID and not running:
-      running = 1
-  return running
+    active = sum(len(job_ids) for job_ids in _RUNNING_JOB_IDS.values())
+    if _RUNNING_JOB_ID and not active:
+      active = 1
+  return queued + max(running_jobs, active)
 
 
 def capacity_wait_seconds(job: Optional[Dict[str, Any]] = None) -> float:
@@ -2813,6 +2815,7 @@ def peer_route_candidate(
 ) -> Dict[str, Any]:
   snapshot = peer_request_json(peer_url, "/snapshot", timeout_ms=peer_timeout_ms())
   runtime_name = normalize_text(job.get("runtimeName")).lower()
+  candidate_job = job
   reservations = snapshot.get("gpuReservations") if isinstance(snapshot.get("gpuReservations"), list) else []
   for reservation in reservations:
     if not isinstance(reservation, dict):
@@ -2858,7 +2861,12 @@ def peer_route_candidate(
           "available": False,
           "reason": f"peer does not advertise the Strata model alias {requested_alias}"
         }
-      if job.get("modelRoutingName") and normalize_text(job.get("profileName")) != expected_model:
+      if requested_alias == "qwen4" and is_logical_qwen4_pool_job(job):
+        # Resolve the logical pool name to this peer's configured exact model;
+        # quantizations may intentionally differ between Qwen4 hosts. All other
+        # Strata requests retain exact-model routing.
+        candidate_job = job_with_resolved_model(job, expected_model)
+      elif job.get("modelRoutingName") and normalize_text(job.get("profileName")) != expected_model:
         return {
           "hostId": peer_host_id,
           "url": peer_url,
@@ -2916,7 +2924,7 @@ def peer_route_candidate(
       "available": False,
       "reason": f"peer runtime is stopped: {runtime_name}"
     }
-  job_spec = job.get("jobSpec") if isinstance(job.get("jobSpec"), dict) else {}
+  job_spec = candidate_job.get("jobSpec") if isinstance(candidate_job.get("jobSpec"), dict) else {}
   job_kind = normalize_text(job_spec.get("kind")).lower()
   if job_kind == "ollama-ensure-model":
     capabilities = snapshot.get("capabilities") if isinstance(snapshot.get("capabilities"), dict) else {}
@@ -2963,9 +2971,9 @@ def peer_route_candidate(
     }
   profiles = snapshot.get("profiles") if isinstance(snapshot.get("profiles"), list) else []
   payload = job_spec.get("payload") if isinstance(job_spec.get("payload"), dict) else job_spec
-  requested_profile = normalize_text(job.get("profileName"))
+  requested_profile = normalize_text(candidate_job.get("profileName"))
   model_name = normalize_text(payload.get("model")) or requested_profile
-  resolved_model = normalize_text(job.get("resolvedModel"))
+  resolved_model = normalize_text(candidate_job.get("resolvedModel"))
   if runtime_name == "strata":
     resolved_model, model_error = resolve_strata_model(
       requested_profile, normalize_text(payload.get("model")),
@@ -3010,7 +3018,7 @@ def peer_route_candidate(
   devices = snapshot.get("devices") if isinstance(snapshot.get("devices"), list) else []
   candidate_devices = device_candidates_for_job(job, devices)
   candidates = []
-  preview_job = job_with_resolved_model(job, resolved_model) if resolved_model else job
+  preview_job = job_with_resolved_model(candidate_job, resolved_model) if resolved_model else candidate_job
   for device_id in candidate_devices:
     preview = peer_request_json(peer_url, "/capacity/preview", {
       "runtimeName": runtime_name,
@@ -3151,6 +3159,8 @@ def select_fastest_route_candidate(
 
 
 def is_logical_qwen4_pool_job(job: Dict[str, Any]) -> bool:
+  # `qwen4` is the only cross-host logical alias: it is not a provider model or
+  # quantization, and each host resolves it to its own exact Strata model ID.
   if normalize_text(job.get("runtimeName")).lower() != "strata":
     return False
   names = [job.get("modelAlias"), job.get("modelRoutingName"), job.get("profileName")]
@@ -3158,51 +3168,6 @@ def is_logical_qwen4_pool_job(job: Dict[str, Any]) -> bool:
   payload = job_spec.get("payload") if isinstance(job_spec.get("payload"), dict) else {}
   names.append(payload.get("model"))
   return any(normalize_text(name).lower() == "qwen4" for name in names)
-
-
-def qwen4_candidate_wait_seconds(candidate: Dict[str, Any]) -> Optional[float]:
-  """Estimate how long before a Qwen4 job can start on this candidate."""
-  if not candidate.get("available") or candidate.get("deferable"):
-    return None
-  call_seconds = candidate.get("estimatedCallSeconds")
-  if not isinstance(call_seconds, (int, float)) or not math.isfinite(float(call_seconds)) or float(call_seconds) <= 0:
-    return None
-  if candidate.get("warm"):
-    load_seconds = 0.0
-  else:
-    estimate = candidate.get("estimatedLoadSeconds")
-    if not isinstance(estimate, (int, float)) or not math.isfinite(float(estimate)) or float(estimate) < 0:
-      return None
-    load_seconds = float(estimate)
-  try:
-    queued = max(0, int(candidate.get("queueDepth") or 0))
-  except (TypeError, ValueError):
-    return None
-  active = 1 if candidate.get("activeSlotBusy", candidate.get("busy")) else 0
-  return load_seconds + (queued + active) * float(call_seconds)
-
-
-def qwen4_lower_wait_alternate(
-  owner: Optional[Dict[str, Any]],
-  candidates: List[Dict[str, Any]]
-) -> Optional[tuple[Dict[str, Any], float, float]]:
-  """Find a non-owner with a materially shorter estimated wait than the owner."""
-  if not owner or owner.get("immediate"):
-    return None
-  owner_wait = qwen4_candidate_wait_seconds(owner)
-  if owner_wait is None:
-    return None
-  alternatives = []
-  for candidate in candidates:
-    if candidate.get("sessionAffinity") or not candidate.get("available"):
-      continue
-    wait_seconds = qwen4_candidate_wait_seconds(candidate)
-    if wait_seconds is None:
-      continue
-    savings = owner_wait - wait_seconds
-    if savings >= _QWEN4_AFFINITY_REHOME_MIN_SAVINGS_SEC:
-      alternatives.append((candidate, owner_wait, wait_seconds))
-  return min(alternatives, key=lambda item: (item[2], int(item[0].get("queueDepth") or 0))) if alternatives else None
 
 
 def qwen4_route_reservation_count(host_id: str, now: Optional[float] = None) -> int:
@@ -3414,7 +3379,8 @@ def latency_guideline_eligible_jobs(now: Optional[float] = None) -> List[Dict[st
         continue
       if normalize_text(job.get("runtimeName")).lower() != "strata":
         continue
-      if remote_job_id in _JOB_REHOME_EVENTS:
+      rehome_event = _JOB_REHOME_EVENTS.get(remote_job_id)
+      if rehome_event is not None and rehome_event.is_set():
         continue
       if job_queue_wait_seconds(job, current) <= max_wait:
         continue
@@ -3422,16 +3388,24 @@ def latency_guideline_eligible_jobs(now: Optional[float] = None) -> List[Dict[st
   return eligible
 
 
-def latency_guideline_peer_target(job: Dict[str, Any]) -> Dict[str, Any]:
+def latency_guideline_peer_target(
+  job: Dict[str, Any], *, wait_for_probe: bool = False
+) -> Dict[str, Any]:
   """Pick the peer that can execute the job soonest. A cold-but-idle peer is
   acceptable when its estimated model load still fits the queue-wait budget,
-  because a Strata warmup only takes about 30 seconds."""
+  because a Strata warmup only takes about 30 seconds. Pre-execution checks can
+  wait for the first peer probe so an overdue job does not start locally first."""
   max_wait = max_queue_wait_seconds()
   best: Dict[str, Any] = {}
   best_rank: Optional[tuple] = None
+  eligible_candidates: List[Dict[str, Any]] = []
   for peer_host_id, peer_urls in configured_peers().items():
     try:
-      candidate = peer_route_candidate_quick(peer_host_id, peer_urls, job)
+      candidate = (
+        peer_route_candidate_with_fallback(peer_host_id, peer_urls, job)
+        if wait_for_probe
+        else peer_route_candidate_quick(peer_host_id, peer_urls, job)
+      )
     except Exception:
       continue
     if candidate is None or not candidate.get("available"):
@@ -3440,6 +3414,10 @@ def latency_guideline_peer_target(job: Dict[str, Any]) -> Dict[str, Any]:
     estimated_load = float(candidate.get("estimatedLoadSeconds") or 0)
     if not immediate and estimated_load > max_wait:
       continue
+    candidate_with_url = (
+      candidate if candidate.get("url") else {**candidate, "url": peer_urls.split("|")[0]}
+    )
+    eligible_candidates.append(candidate_with_url)
     rank = (
       0 if immediate else 1,
       int(candidate.get("queueDepth") or 0),
@@ -3448,15 +3426,39 @@ def latency_guideline_peer_target(job: Dict[str, Any]) -> Dict[str, Any]:
     )
     if best_rank is None or rank < best_rank:
       best_rank = rank
-      best = candidate if candidate.get("url") else {**candidate, "url": peer_urls.split("|")[0]}
+      best = candidate_with_url
+  if is_logical_qwen4_pool_job(job) and eligible_candidates:
+    immediate_candidates = [candidate for candidate in eligible_candidates if candidate.get("immediate")]
+    if immediate_candidates:
+      selected, _policy = select_fastest_route_candidate(immediate_candidates, Handler.host_id)
+      return selected
+    return min(eligible_candidates, key=lambda candidate: (
+      int(candidate.get("queueDepth") or 0),
+      int(candidate.get("reservationCount") or 0),
+      -int(candidate.get("score") or 0),
+      -float(candidate.get("measuredTokensPerSecond") or candidate.get("benchmarkTokensPerSecond") or 0),
+      -int(candidate.get("routePriority") or 0),
+      normalize_text(candidate.get("hostId")).lower()
+    ))
   return best
 
 
-def request_latency_guideline_rehome(job: Dict[str, Any]) -> bool:
+def request_latency_guideline_rehome(
+  job: Dict[str, Any], target: Optional[Dict[str, Any]] = None
+) -> bool:
   remote_job_id = normalize_text(job.get("remoteJobId"))
   if not remote_job_id:
     return False
-  target = latency_guideline_peer_target(job)
+  with _LOCK:
+    current = _JOBS.get(remote_job_id)
+    if not current:
+      return False
+    if normalize_text(current.get("status")).lower() != "queued" or bool(current.get("forwarded", False)):
+      return False
+    existing_event = _JOB_REHOME_EVENTS.get(remote_job_id)
+    if existing_event is not None and existing_event.is_set():
+      return False
+  target = target or latency_guideline_peer_target(job)
   if not target or not normalize_text(target.get("url")):
     return False
   with _LOCK:
@@ -3465,9 +3467,12 @@ def request_latency_guideline_rehome(job: Dict[str, Any]) -> bool:
       return False
     if normalize_text(current.get("status")).lower() != "queued" or bool(current.get("forwarded", False)):
       return False
-    if remote_job_id in _JOB_REHOME_EVENTS:
+    event = _JOB_REHOME_EVENTS.get(remote_job_id)
+    if event is not None and event.is_set():
       return False
-    event = _JOB_REHOME_EVENTS.setdefault(remote_job_id, threading.Event())
+    if event is None:
+      event = threading.Event()
+      _JOB_REHOME_EVENTS[remote_job_id] = event
     _JOB_REHOME_TARGETS[remote_job_id] = target
     _LATENCY_GUIDELINE_STATS["requested"] += 1
   event.set()
@@ -3540,6 +3545,27 @@ def try_rehome_job(remote_job_id: str, initial: Dict[str, Any]) -> bool:
   return False
 
 
+def latency_guideline_preflight_rehome(remote_job_id: str, job: Dict[str, Any]) -> bool:
+  """Try an overdue queued Strata handoff before its local execution gate."""
+  if (
+    normalize_text(job.get("status")).lower() != "queued"
+    or bool(job.get("forwarded", False))
+    or normalize_text(job.get("runtimeName")).lower() != "strata"
+    or job_queue_wait_seconds(job) <= max_queue_wait_seconds()
+  ):
+    return False
+  with _LOCK:
+    event = _JOB_REHOME_EVENTS.get(remote_job_id)
+  if event is None or not event.is_set():
+    target = latency_guideline_peer_target(job, wait_for_probe=True)
+    if target:
+      request_latency_guideline_rehome(job, target)
+  with _LOCK:
+    event = _JOB_REHOME_EVENTS.get(remote_job_id)
+    pending = event is not None and event.is_set()
+  return pending and try_rehome_job(remote_job_id, job)
+
+
 def prune_latency_guideline_state() -> None:
   """Drop rehome state for jobs that are gone, finished, or already forwarded."""
   with _LOCK:
@@ -3572,10 +3598,14 @@ def latency_guideline_loop() -> None:
 def select_route(payload: Dict[str, Any], job: Dict[str, Any], runtime_registry: Dict[str, Dict[str, Any]], host_id: str) -> Dict[str, Any]:
   depth = route_forward_depth(payload)
   visited = set(route_visited_hosts(payload))
+  qwen4_pool_job = is_logical_qwen4_pool_job(job)
   local = local_route_state(job, runtime_registry, host_id)
   affinity_id = normalize_text(job.get("sessionAffinityId"))
   affinity_host = session_affinity_owner(affinity_id)
-  local = {**local, "sessionAffinity": affinity_host == normalize_text(host_id).lower()}
+  local = {
+    **local,
+    "sessionAffinity": not qwen4_pool_job and affinity_host == normalize_text(host_id).lower()
+  }
   target_host_id = normalize_text(payload.get("targetHostId")).lower()
   if target_host_id:
     if target_host_id == normalize_text(host_id).lower():
@@ -3637,7 +3667,7 @@ def select_route(payload: Dict[str, Any], job: Dict[str, Any], runtime_registry:
     }
 
   residence_host = preferred_residence_host(payload, job)
-  if residence_host:
+  if residence_host and not qwen4_pool_job:
     if residence_host == normalize_text(host_id).lower():
       if local.get("available") and local.get("immediate"):
         return {
@@ -3666,7 +3696,8 @@ def select_route(payload: Dict[str, Any], job: Dict[str, Any], runtime_registry:
     # selection, which routes to any immediately available host.
 
   if (
-    affinity_host == normalize_text(host_id).lower()
+    not qwen4_pool_job
+    and affinity_host == normalize_text(host_id).lower()
     and local.get("available")
     and local.get("immediate")
   ):
@@ -3699,14 +3730,16 @@ def select_route(payload: Dict[str, Any], job: Dict[str, Any], runtime_registry:
       if candidate is not None:
         candidate = {
           **candidate,
-          "sessionAffinity": normalize_text(peer_host_id).lower() == affinity_host
+          "sessionAffinity": (
+            not qwen4_pool_job
+            and normalize_text(peer_host_id).lower() == affinity_host
+          )
         }
         candidates.append(candidate)
       else:
         route_probe_pending = True
         pending_peer_hosts.add(normalize_text(peer_host_id).lower())
 
-  qwen4_pool_job = is_logical_qwen4_pool_job(job)
   owner_candidates = [item for item in candidates if item.get("sessionAffinity") and item.get("available")]
   owner = owner_candidates[0] if owner_candidates else None
   alternate_immediate = [
@@ -3715,10 +3748,11 @@ def select_route(payload: Dict[str, Any], job: Dict[str, Any], runtime_registry:
     and item.get("immediate")
     and not item.get("sessionAffinity")
   ]
-  queue_rehome = qwen4_lower_wait_alternate(owner, candidates) if qwen4_pool_job else None
-  can_rehome_affinity = qwen4_pool_job and bool(alternate_immediate or queue_rehome)
-  owner_probe_pending = bool(affinity_host and affinity_host in pending_peer_hosts)
-  active_affinity_job = session_affinity_has_active_job(affinity_id)
+  can_rehome_affinity = qwen4_pool_job and bool(alternate_immediate)
+  owner_probe_pending = bool(
+    not qwen4_pool_job and affinity_host and affinity_host in pending_peer_hosts
+  )
+  active_affinity_job = bool(not qwen4_pool_job and session_affinity_has_active_job(affinity_id))
 
   if owner_probe_pending and (active_affinity_job or not can_rehome_affinity):
     return {
@@ -3772,23 +3806,6 @@ def select_route(payload: Dict[str, Any], job: Dict[str, Any], runtime_registry:
             "reason": "host has a recent Qwen4 placement reservation"
           }
         balanced_candidates.append(item)
-      balanced_owner = next(
-        (item for item in balanced_candidates if item.get("sessionAffinity") and item.get("available")),
-        None
-      )
-      balanced_alternates = [
-        item for item in balanced_candidates
-        if item.get("available") and item.get("immediate") and not item.get("sessionAffinity")
-      ]
-      balanced_queue_rehome = qwen4_lower_wait_alternate(balanced_owner, balanced_candidates)
-      if balanced_owner and not balanced_alternates and not balanced_queue_rehome:
-        return {
-          "selected": balanced_owner,
-          "candidates": balanced_candidates,
-          "forwarded": normalize_text(balanced_owner.get("hostId")).lower() != normalize_text(host_id).lower(),
-          "reason": "the session cache owner remains the best route because no alternate Qwen4 host is immediately available",
-          "selectionPolicy": "session-affinity"
-        }
       remote_available = [
         item for item in balanced_candidates
         if item.get("available")
@@ -3801,61 +3818,31 @@ def select_route(payload: Dict[str, Any], job: Dict[str, Any], runtime_registry:
         )
         if selected.get("available"):
           reserve_qwen4_route(host_id)
-          rehoming = bool(affinity_id and normalize_text(selected.get("hostId")).lower() != affinity_host)
           return {
             "selected": selected,
             "candidates": balanced_candidates,
             "forwarded": False,
-            "reason": (
-              "session cache owner is unavailable or still being refreshed; replay the submitted transcript on this immediately available Qwen4 host"
-              if rehoming and selected.get("immediate")
-              else selected.get("reason") or "no peer has an executable Qwen4 route"
-            ),
-            "selectionPolicy": (
-              "qwen4-pool-session-rehome"
-              if rehoming and selected.get("immediate")
-              else "capacity-score" if selected.get("immediate") else "local-queued"
-            )
+            "reason": selected.get("reason") or "Qwen4 local host is the only eligible route",
+            "selectionPolicy": "qwen4-pool-immediate" if selected.get("immediate") else "qwen4-pool-queue"
           }
       else:
         immediate = [item for item in balanced_candidates if item.get("available") and item.get("immediate")]
         if immediate:
           selected, _ = select_fastest_route_candidate(immediate, host_id)
-          rehoming = bool(affinity_id and normalize_text(selected.get("hostId")).lower() != affinity_host)
-          if rehoming:
-            reason = (
-              "session cache owner is occupied; replay the submitted transcript on the fastest immediately available Qwen4 host"
-              if affinity_host
-              else "session has no current cache owner; replay the submitted transcript on the fastest immediately available Qwen4 host"
-            )
-            selection_policy = "qwen4-pool-session-rehome"
-          elif owner_probe_pending:
-            reason = "session cache owner capacity is still being refreshed; replay the submitted transcript on this immediately available Qwen4 host"
-            selection_policy = "qwen4-pool-session-rehome"
-          else:
-            reason = "new Qwen4 sessions use an immediately executable host"
-            selection_policy = "qwen4-pool-immediate"
+          reason = "Qwen4 pool selects the highest-ranked immediately available host; session affinity does not pin placement"
+          selection_policy = "qwen4-pool-immediate"
         else:
-          if balanced_queue_rehome:
-            selected, owner_wait, alternate_wait = balanced_queue_rehome
-            reason = (
-              f"session cache owner estimated wait is {owner_wait:.0f}s; "
-              f"replay the submitted transcript on {normalize_text(selected.get('hostId'))} "
-              f"with a lower estimated wait of {alternate_wait:.0f}s"
-            )
-            selection_policy = "qwen4-pool-session-rehome"
-          else:
-            available = [item for item in balanced_candidates if item.get("available")]
-            selected = min(available, key=lambda item: (
-              int(item.get("queueDepth") or 0),
-              int(item.get("reservationCount") or 0),
-              -int(item.get("score") or 0),
-              -float(item.get("measuredTokensPerSecond") or item.get("benchmarkTokensPerSecond") or 0),
-              -int(item.get("routePriority") or 0),
-              normalize_text(item.get("hostId")).lower()
-            ))
-            reason = "all eligible Qwen4 hosts are occupied; queueing on the least-loaded host"
-            selection_policy = "qwen4-pool-queue"
+          available = [item for item in balanced_candidates if item.get("available")]
+          selected = min(available, key=lambda item: (
+            int(item.get("queueDepth") or 0),
+            int(item.get("reservationCount") or 0),
+            -int(item.get("score") or 0),
+            -float(item.get("measuredTokensPerSecond") or item.get("benchmarkTokensPerSecond") or 0),
+            -int(item.get("routePriority") or 0),
+            normalize_text(item.get("hostId")).lower()
+          ))
+          reason = "all eligible Qwen4 hosts are occupied; queueing on the least-loaded host without session affinity"
+          selection_policy = "qwen4-pool-queue"
         reserve_qwen4_route(selected.get("hostId"))
         return {
           "selected": selected,
@@ -4035,6 +4022,8 @@ def forward_job_to_peer(payload: Dict[str, Any], job: Dict[str, Any], route: Dic
   origin = normalize_text((payload.get("routing") or {}).get("originHostId")) if isinstance(payload.get("routing"), dict) else ""
   if not origin:
     origin = normalize_text(Handler.host_id)
+  # Keep the logical routing name, but send the exact provider model selected
+  # for this host (Qwen4 variants are intentionally host-specific).
   forwarded_payload = {
     "handleId": job["handleId"],
     "runtimeName": job["runtimeName"],
@@ -4519,6 +4508,7 @@ def submit_job(
           "replayed": True
         }
     route_started = time.monotonic()
+    qwen4_pool_job = is_logical_qwen4_pool_job(job)
     if dispatch_paused() and target_host_id in {"", selected_host}:
       local = local_route_state(job, runtime_registry, selected_host)
       route = {
@@ -4556,7 +4546,7 @@ def submit_job(
             except Exception as persist_error:
               print(f"[gpu-housekeeper] could not persist forwarded route timing {remote_job_id}: {normalize_text(persist_error)}", flush=True)
           result["route"] = job["route"]
-        if result.get("accepted") and affinity_id:
+        if result.get("accepted") and affinity_id and not qwen4_pool_job:
           remember_session_affinity(affinity_id, normalize_text(result.get("executionHostId")) or normalize_text(selected.get("hostId")))
         if not result.get("accepted") and qwen4_route_reserved:
           release_qwen4_route(selected.get("hostId"))
@@ -4623,7 +4613,7 @@ def submit_job(
       }
 
   record_queue_transition(selected_host, "submitted")
-  if affinity_id:
+  if affinity_id and not qwen4_pool_job:
     remember_session_affinity(affinity_id, selected_host)
 
   return {
@@ -9999,6 +9989,8 @@ def execute_registered_job(remote_job_id: str, runtime_registry: Dict[str, Dict[
   gate = execution_gate_for(device_id)
   try:
     wait_for_dispatch_resume(cancel_event)
+    if latency_guideline_preflight_rehome(remote_job_id, initial):
+      return
     while True:
       try:
         gate.acquire(

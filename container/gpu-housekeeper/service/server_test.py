@@ -1987,7 +1987,7 @@ class HousekeeperOllamaTests(unittest.TestCase):
     })
 
     self.assertTrue(submitted["accepted"])
-    self.assertEqual(server.queue_depth(), 0)
+    self.assertEqual(server.queue_depth(), 1)
     server.execute_registered_job(submitted["remoteJobId"], {"ollama": {"runtimeName": "ollama", "gpuExpected": True}})
 
     status = server.job_status(submitted["remoteJobId"])
@@ -4801,7 +4801,7 @@ class HousekeeperFederationTests(unittest.TestCase):
 
     self.assertFalse(route["forwarded"])
     self.assertEqual(route["selected"]["hostId"], "mriczo")
-    self.assertEqual(route["selectionPolicy"], "local-queued")
+    self.assertEqual(route["selectionPolicy"], "qwen4-pool-queue")
 
   def test_peer_route_includes_its_model_load_estimate(self):
     responses = iter([
@@ -5992,6 +5992,23 @@ class HousekeeperLatencyAndAffinityTests(unittest.TestCase):
     with self.assertRaisesRegex(ValueError, "at most 2048"):
       server.session_affinity_id({**payload, "sessionAffinityKey": "x" * 2049})
 
+  def test_qwen4_queue_depth_counts_waiting_and_running_local_jobs(self):
+    previous_running_id = server._RUNNING_JOB_ID
+    previous_running_ids = {key: set(value) for key, value in server._RUNNING_JOB_IDS.items()}
+    server._RUNNING_JOB_ID = None
+    server._RUNNING_JOB_IDS.clear()
+    server._JOBS.update({
+      "queued-local-1": {"status": "queued", "forwarded": False},
+      "running-local": {"status": "running", "forwarded": False},
+      "forwarded-origin": {"status": "running", "forwarded": True},
+    })
+    try:
+      self.assertEqual(server.queue_depth(), 2)
+    finally:
+      server._RUNNING_JOB_IDS.clear()
+      server._RUNNING_JOB_IDS.update(previous_running_ids)
+      server._RUNNING_JOB_ID = previous_running_id
+
   def test_session_affinity_remembers_host_and_expires_old_entries(self):
     server.remember_session_affinity("a" * 64, "SWAC")
     self.assertEqual(server.session_affinity_owner("a" * 64), "swac")
@@ -6115,10 +6132,10 @@ class HousekeeperLatencyAndAffinityTests(unittest.TestCase):
       route = server.select_route({}, job, {"strata": {}}, "mriczo")
 
     self.assertEqual(route["selected"]["hostId"], "mriczo")
-    self.assertEqual(route["selectionPolicy"], "qwen4-pool-session-rehome")
-    self.assertIn("replay the submitted transcript", route["reason"])
+    self.assertEqual(route["selectionPolicy"], "qwen4-pool-immediate")
+    self.assertIn("session affinity does not pin placement", route["reason"])
 
-  def test_qwen4_session_keeps_busy_owner_when_no_alternate_is_immediate(self):
+  def test_qwen4_pool_queues_on_least_loaded_host_when_all_hosts_are_busy(self):
     affinity = "b" * 64
     server.remember_session_affinity(affinity, "swac")
     job = {
@@ -6139,9 +6156,9 @@ class HousekeeperLatencyAndAffinityTests(unittest.TestCase):
       route = server.select_route({}, job, {"strata": {}}, "mriczo")
 
     self.assertEqual(route["selected"]["hostId"], "swac")
-    self.assertEqual(route["selectionPolicy"], "session-affinity")
+    self.assertEqual(route["selectionPolicy"], "qwen4-pool-queue")
 
-  def test_qwen4_session_rehomes_from_busy_owner_to_meaningfully_lower_wait_host(self):
+  def test_qwen4_pool_queues_by_load_instead_of_affinity_wait_estimates(self):
     affinity = "9" * 64
     server.remember_session_affinity(affinity, "swac")
     job = {
@@ -6167,10 +6184,9 @@ class HousekeeperLatencyAndAffinityTests(unittest.TestCase):
       route = server.select_route({}, job, {"strata": {}}, "mriczo")
 
     self.assertEqual(route["selected"]["hostId"], "mriczo")
-    self.assertEqual(route["selectionPolicy"], "qwen4-pool-session-rehome")
-    self.assertIn("lower estimated wait", route["reason"])
+    self.assertEqual(route["selectionPolicy"], "qwen4-pool-queue")
 
-  def test_qwen4_session_keeps_owner_when_alternate_saves_less_than_threshold(self):
+  def test_qwen4_pool_does_not_apply_affinity_savings_threshold_when_loads_tie(self):
     affinity = "8" * 64
     server.remember_session_affinity(affinity, "swac")
     job = {
@@ -6192,10 +6208,10 @@ class HousekeeperLatencyAndAffinityTests(unittest.TestCase):
          patch.object(server, "peer_route_candidate_quick", return_value=owner):
       route = server.select_route({}, job, {"strata": {}}, "mriczo")
 
-    self.assertEqual(route["selected"]["hostId"], "swac")
-    self.assertEqual(route["selectionPolicy"], "session-affinity")
+    self.assertEqual(route["selected"]["hostId"], "mriczo")
+    self.assertEqual(route["selectionPolicy"], "qwen4-pool-queue")
 
-  def test_qwen4_session_does_not_rehome_while_an_earlier_turn_is_active(self):
+  def test_qwen4_pool_uses_idle_host_even_while_affinity_owner_has_active_turn(self):
     affinity = "c" * 64
     server.remember_session_affinity(affinity, "swac")
     server._JOBS["job-running-session-turn"] = {
@@ -6219,8 +6235,8 @@ class HousekeeperLatencyAndAffinityTests(unittest.TestCase):
          patch.object(server, "peer_route_candidate_quick", return_value=owner):
       route = server.select_route({}, job, {"strata": {}}, "mriczo")
 
-    self.assertEqual(route["selected"]["hostId"], "swac")
-    self.assertEqual(route["selectionPolicy"], "session-affinity-inflight")
+    self.assertEqual(route["selected"]["hostId"], "mriczo")
+    self.assertEqual(route["selectionPolicy"], "qwen4-pool-immediate")
 
   def test_qwen4_session_uses_local_immediate_host_while_owner_probe_is_pending(self):
     affinity = "d" * 64
@@ -6239,9 +6255,9 @@ class HousekeeperLatencyAndAffinityTests(unittest.TestCase):
       route = server.select_route({}, job, {"strata": {}}, "mriczo")
 
     self.assertEqual(route["selected"]["hostId"], "mriczo")
-    self.assertEqual(route["selectionPolicy"], "qwen4-pool-session-rehome")
+    self.assertEqual(route["selectionPolicy"], "qwen4-pool-immediate")
 
-  def test_qwen4_new_session_uses_idle_host_before_queuing_on_preferred_peer(self):
+  def test_qwen4_new_work_prefers_fastest_idle_host_before_slower_idle_peer(self):
     job = {
       "runtimeName": "strata",
       "profileName": "qwen4",
@@ -6250,7 +6266,7 @@ class HousekeeperLatencyAndAffinityTests(unittest.TestCase):
     }
     local = {
       "hostId": "mriczo", "available": True, "immediate": True,
-      "score": 120, "routePriority": 0, "queueDepth": 0
+      "score": 120, "routePriority": 300, "queueDepth": 0
     }
     peers = {
       "swac": {
@@ -6270,7 +6286,29 @@ class HousekeeperLatencyAndAffinityTests(unittest.TestCase):
          patch.object(server, "peer_route_candidate_quick", side_effect=lambda host, _url, _job, **_kwargs: peers[host]):
       route = server.select_route({}, job, {"strata": {}}, "mriczo")
 
-    self.assertEqual(route["selected"]["hostId"], "macstudio")
+    self.assertEqual(route["selected"]["hostId"], "mriczo")
+    self.assertEqual(route["selectionPolicy"], "qwen4-pool-immediate")
+
+  def test_qwen4_pool_ignores_preferred_residence_when_fastest_host_is_immediate(self):
+    job = {
+      "runtimeName": "strata", "profileName": "qwen4", "modelAlias": "qwen4",
+      "jobSpec": {"kind": "strata-chat", "payload": {"model": "qwen4"}}
+    }
+    local = {
+      "hostId": "mriczo", "available": True, "immediate": True,
+      "routePriority": 300, "score": 120, "queueDepth": 0
+    }
+    swac = {
+      "hostId": "swac", "url": "http://swac:18886", "available": True,
+      "immediate": True, "routePriority": 100, "score": 120, "queueDepth": 0
+    }
+    with patch.object(server, "preferred_residence_host", return_value="swac"), \
+         patch.object(server, "configured_peers", return_value={"swac": "http://swac:18886"}), \
+         patch.object(server, "local_route_state", return_value=local), \
+         patch.object(server, "peer_route_candidate_quick", return_value=swac):
+      route = server.select_route({}, job, {"strata": {}}, "mriczo")
+
+    self.assertEqual(route["selected"]["hostId"], "mriczo")
     self.assertEqual(route["selectionPolicy"], "qwen4-pool-immediate")
 
   def test_qwen4_busy_local_waits_for_warm_idle_peer_route_probe(self):
@@ -6311,7 +6349,7 @@ class HousekeeperLatencyAndAffinityTests(unittest.TestCase):
       "modelAlias": "qwen4",
       "jobSpec": {"kind": "strata-chat", "payload": {"model": "qwen4"}}
     }
-    priorities = {"mriczo": 0, "macstudio": 50, "swac": 100}
+    priorities = {"mriczo": 300, "macstudio": 50, "swac": 100}
     busy_hosts = set()
 
     def candidate(host_id, url=""):
@@ -6330,7 +6368,7 @@ class HousekeeperLatencyAndAffinityTests(unittest.TestCase):
     with patch.object(server, "configured_peers", return_value={
       "swac": "http://swac:18886", "macstudio": "http://macstudio:18886"
     }), patch.object(server, "local_route_state", side_effect=lambda *_args: candidate("mriczo")), \
-         patch.object(server, "peer_route_candidate_quick", side_effect=lambda host, url, _job: candidate(host, url)):
+         patch.object(server, "peer_route_candidate_quick", side_effect=lambda host, url, _job, **_kwargs: candidate(host, url)):
       selected_hosts = []
       for _ in range(3):
         route = server.select_route({}, job, {"strata": {}}, "mriczo")
@@ -6338,7 +6376,7 @@ class HousekeeperLatencyAndAffinityTests(unittest.TestCase):
         selected_hosts.append(selected_host)
         busy_hosts.add(selected_host)
 
-    self.assertEqual(selected_hosts, ["swac", "macstudio", "mriczo"])
+    self.assertEqual(selected_hosts, ["mriczo", "swac", "macstudio"])
 
   def test_three_concurrent_qwen4_routes_reserve_distinct_hosts_against_stale_snapshots(self):
     job = {
@@ -6347,7 +6385,7 @@ class HousekeeperLatencyAndAffinityTests(unittest.TestCase):
       "modelAlias": "qwen4",
       "jobSpec": {"kind": "strata-chat", "payload": {"model": "qwen4"}}
     }
-    priorities = {"mriczo": 0, "macstudio": 50, "swac": 100}
+    priorities = {"mriczo": 300, "macstudio": 50, "swac": 100}
     route_barrier = threading.Barrier(3)
 
     def candidate(host_id, url=""):
@@ -6420,7 +6458,7 @@ class HousekeeperLatencyAndAffinityTests(unittest.TestCase):
     }
     local = {
       "hostId": "mriczo", "available": True, "immediate": False,
-      "score": 100, "routePriority": 0, "queueDepth": 3
+      "score": 100, "routePriority": 300, "queueDepth": 3
     }
     peers = {
       "swac": {
@@ -6442,6 +6480,111 @@ class HousekeeperLatencyAndAffinityTests(unittest.TestCase):
 
     self.assertEqual(route["selected"]["hostId"], "macstudio")
     self.assertEqual(route["selectionPolicy"], "qwen4-pool-queue")
+
+  def test_peer_route_candidate_resolves_qwen4_to_the_peer_host_model(self):
+    snapshot = {
+      "capabilities": {"strataModelAliases": 1},
+      "gpuReservations": [],
+      "runtimes": [{
+        "runtimeName": "strata", "status": "running",
+        "modelAliases": {"qwen4": "qwen4-mriczo-variant"}
+      }],
+      "profiles": [],
+      "modelLoadEstimates": [],
+      "modelCallEstimates": [],
+      "routePriority": 300,
+      "routeThroughputPrior": {},
+      "executionSlots": [],
+      "devices": [{"deviceId": "gpu0"}],
+      "queueDepth": 0
+    }
+    preview_payload = {}
+
+    def fake_peer_request(_url, path, payload=None, timeout_ms=None):
+      if path == "/snapshot":
+        return snapshot
+      preview_payload.update(payload)
+      return {"feasible": True, "decision": "fits"}
+
+    job = {
+      "runtimeName": "strata",
+      "profileName": "qwen4-swac-variant",
+      "modelAlias": "qwen4",
+      "modelRoutingName": "qwen4",
+      "resolvedModel": "qwen4-swac-variant",
+      "jobSpec": {"kind": "strata-chat", "payload": {
+        "model": "qwen4-swac-variant", "messages": [{"role": "user", "content": "hello"}]
+      }}
+    }
+    with patch.object(server, "peer_request_json", side_effect=fake_peer_request), \
+         patch.object(server, "device_candidates_for_job", return_value=["gpu0"]):
+      candidate = server.peer_route_candidate("mriczo", "http://mriczo:18886", job)
+
+    self.assertTrue(candidate["available"])
+    self.assertEqual(candidate["resolvedModel"], "qwen4-mriczo-variant")
+    self.assertEqual(preview_payload["profileName"], "qwen4-mriczo-variant")
+    self.assertEqual(preview_payload["jobSpec"]["payload"]["model"], "qwen4-mriczo-variant")
+
+  def test_peer_route_candidate_keeps_exact_model_routing_for_other_models(self):
+    snapshot = {
+      "gpuReservations": [],
+      "runtimes": [{
+        "runtimeName": "strata", "status": "running",
+        "model": "llama-peer-variant",
+        "modelAliases": {"qwen4": "qwen4-peer-variant"}
+      }]
+    }
+    job = {
+      "runtimeName": "strata", "profileName": "llama-origin-variant",
+      "jobSpec": {"kind": "strata-chat", "payload": {"model": "llama-origin-variant"}}
+    }
+    with patch.object(server, "peer_request_json", return_value=snapshot):
+      candidate = server.peer_route_candidate("swac", "http://swac:18886", job)
+
+    self.assertFalse(candidate["available"])
+    self.assertIn("configured llama-peer-variant", candidate["reason"])
+
+  def test_forwarded_qwen4_job_preserves_alias_and_uses_peer_exact_model(self):
+    forwarded_payloads = []
+
+    def fake_submit(_url, payload, **_kwargs):
+      forwarded_payloads.append(payload)
+      return {"accepted": True, "remoteJobId": "peer-qwen4-job"}
+
+    job = {
+      "remoteJobId": "local-qwen4-job",
+      "handleId": "qwen4-routing-handle",
+      "runtimeName": "strata",
+      "profileName": "qwen4-swac-variant",
+      "modelAlias": "qwen4",
+      "modelRoutingName": "qwen4",
+      "resolvedModel": "qwen4-swac-variant",
+      "jobSpec": {"kind": "strata-chat", "payload": {
+        "model": "qwen4-swac-variant", "messages": [{"role": "user", "content": "hello"}]
+      }},
+      "source": {"hostId": "swac"}
+    }
+    route = {
+      "selected": {
+        "hostId": "mriczo", "url": "http://mriczo:18886", "deviceId": "gpu0",
+        "resolvedModel": "qwen4-mriczo-variant"
+      },
+      "selectionPolicy": "qwen4-pool-immediate"
+    }
+    with patch.object(server, "peer_submit_request_json", side_effect=fake_submit), \
+         patch.object(server, "persist_durable_job"):
+      result = server.forward_job_to_peer(
+        {"routing": {"originHostId": "swac", "forwardDepth": 0, "visitedHosts": []}},
+        job, route
+      )
+
+    self.assertTrue(result["accepted"])
+    self.assertEqual(forwarded_payloads[0]["modelRoutingName"], "qwen4")
+    self.assertEqual(forwarded_payloads[0]["profileName"], "qwen4-mriczo-variant")
+    self.assertEqual(
+      forwarded_payloads[0]["jobSpec"]["payload"]["model"],
+      "qwen4-mriczo-variant"
+    )
 
   def test_peer_route_candidate_uses_fresh_cache_without_blocking_probe(self):
     job = {
@@ -6787,13 +6930,16 @@ class HousekeeperResidenceAndLatencyGuidelineTests(unittest.TestCase):
   def test_latency_guideline_eligibility_requires_strata_queued_over_budget(self):
     now = time.time()
     server._JOBS.update({
-      "old-queued": {"remoteJobId": "old-queued", "status": "queued", "runtimeName": "strata", "submittedEpoch": now - 120, "forwarded": False},
+      "old-queued": {"remoteJobId": "old-queued", "status": "queued", "runtimeName": "strata", "submittedEpoch": now - 61, "forwarded": False},
+      "at-budget": {"remoteJobId": "at-budget", "status": "queued", "runtimeName": "strata", "submittedEpoch": now - 60, "forwarded": False},
       "young-queued": {"remoteJobId": "young-queued", "status": "queued", "runtimeName": "strata", "submittedEpoch": now - 10, "forwarded": False},
       "running-strata": {"remoteJobId": "running-strata", "status": "running", "runtimeName": "strata", "submittedEpoch": now - 120, "forwarded": False},
       "forwarded-job": {"remoteJobId": "forwarded-job", "status": "queued", "runtimeName": "strata", "submittedEpoch": now - 120, "forwarded": True},
       "old-ollama": {"remoteJobId": "old-ollama", "status": "queued", "runtimeName": "ollama", "submittedEpoch": now - 120, "forwarded": False},
     })
-    eligible_ids = {job["remoteJobId"] for job in server.latency_guideline_eligible_jobs(now)}
+    server._JOB_REHOME_EVENTS["old-queued"] = threading.Event()
+    with patch.dict(os.environ, {"GPU_HOUSEKEEPER_MAX_QUEUE_WAIT_SEC": "60"}):
+      eligible_ids = {job["remoteJobId"] for job in server.latency_guideline_eligible_jobs(now)}
     self.assertEqual(eligible_ids, {"old-queued"})
 
   def test_latency_guideline_peer_target_prefers_immediate_peer(self):
@@ -6810,6 +6956,107 @@ class HousekeeperResidenceAndLatencyGuidelineTests(unittest.TestCase):
     job = {"remoteJobId": "j", "runtimeName": "strata", "profileName": "llama", "jobSpec": {}}
     target = server.latency_guideline_peer_target(job)
     self.assertEqual(target["hostId"], "swac")
+
+  def test_qwen4_latency_rehome_target_uses_host_priority(self):
+    priorities = {"mriczo": 300, "macstudio": 50}
+    server.configured_peers = lambda: {
+      "macstudio": "http://macstudio:18886", "mriczo": "http://mriczo:18886"
+    }
+    job = {
+      "runtimeName": "strata", "profileName": "qwen4-swac-variant",
+      "modelRoutingName": "qwen4",
+      "jobSpec": {"kind": "strata-chat", "payload": {"model": "qwen4-swac-variant"}}
+    }
+
+    def candidate(host_id, url, _job):
+      return {
+        "hostId": host_id, "url": url, "available": True, "immediate": True,
+        "queueDepth": 0, "score": 50, "routePriority": priorities[host_id]
+      }
+
+    with patch.object(server, "peer_route_candidate_quick", side_effect=candidate):
+      target = server.latency_guideline_peer_target(job)
+
+    self.assertEqual(target["hostId"], "mriczo")
+
+  def test_latency_guideline_peer_target_can_wait_for_preflight_probe(self):
+    server.configured_peers = lambda: {"mriczo": "http://mriczo:18886"}
+    target = {"hostId": "mriczo", "url": "http://mriczo:18886", "available": True, "immediate": True}
+    job = {"remoteJobId": "stale", "runtimeName": "strata", "profileName": "qwen4"}
+    with patch.object(server, "peer_route_candidate_with_fallback", return_value=target) as blocking_probe, \
+         patch.object(server, "peer_route_candidate_quick") as quick_probe:
+      result = server.latency_guideline_peer_target(job, wait_for_probe=True)
+
+    self.assertEqual(result, target)
+    blocking_probe.assert_called_once_with("mriczo", "http://mriczo:18886", job)
+    quick_probe.assert_not_called()
+
+  def test_latency_guideline_request_reuses_clear_worker_event(self):
+    job = {
+      "remoteJobId": "retry-me", "status": "queued", "runtimeName": "strata",
+      "profileName": "qwen4", "submittedEpoch": time.time() - 120
+    }
+    server._JOBS["retry-me"] = job
+    event = threading.Event()
+    server._JOB_REHOME_EVENTS["retry-me"] = event
+    target = {"hostId": "mriczo", "url": "http://mriczo:18886"}
+    with patch.object(server, "latency_guideline_peer_target", return_value=target) as peer_target:
+      self.assertTrue(server.request_latency_guideline_rehome(job))
+      self.assertTrue(event.is_set())
+      self.assertFalse(server.request_latency_guideline_rehome(job))
+      event.clear()
+      self.assertTrue(server.request_latency_guideline_rehome(job))
+
+    self.assertEqual(peer_target.call_count, 2)
+    self.assertEqual(server._LATENCY_GUIDELINE_STATS["requested"], 2)
+    self.assertTrue(event.is_set())
+
+  def test_latency_guideline_preflight_rehomes_overdue_job_before_local_execution(self):
+    job = {
+      "remoteJobId": "startup-stale", "status": "queued", "runtimeName": "strata",
+      "profileName": "qwen4-swac-variant", "modelRoutingName": "qwen4",
+      "handleId": "startup-handle", "submittedEpoch": time.time() - 120,
+      "jobSpec": {"kind": "strata-chat", "payload": {"model": "qwen4-swac-variant"}}
+    }
+    server._JOBS["startup-stale"] = job
+    event = threading.Event()
+    server._JOB_REHOME_EVENTS["startup-stale"] = event
+    target = {
+      "hostId": "mriczo", "url": "http://mriczo:18886",
+      "resolvedModel": "qwen4-mriczo-variant"
+    }
+
+    def fake_forward(_payload, forwarded_job, _route):
+      forwarded_job["status"] = "running"
+      forwarded_job["forwarded"] = True
+      forwarded_job["peerJobId"] = "peer-startup-job"
+      server._JOBS[forwarded_job["remoteJobId"]] = forwarded_job
+      return {"accepted": True, "remoteJobId": "peer-startup-job"}
+
+    with patch.object(server, "latency_guideline_peer_target", return_value=target) as peer_target, \
+         patch.object(server, "forward_job_to_peer", side_effect=fake_forward), \
+         patch.object(server, "persist_durable_job"):
+      result = server.latency_guideline_preflight_rehome("startup-stale", job)
+
+    self.assertTrue(result)
+    peer_target.assert_called_once_with(job, wait_for_probe=True)
+    self.assertTrue(server._JOBS["startup-stale"]["forwarded"])
+    self.assertEqual(server._LATENCY_GUIDELINE_STATS["rehomed"], 1)
+
+  def test_execute_registered_job_runs_preflight_before_local_gate(self):
+    remote_job_id = "preflight-before-gate"
+    job = {
+      "remoteJobId": remote_job_id, "status": "queued", "runtimeName": "strata",
+      "profileName": "qwen4", "jobSpec": {}
+    }
+    server._JOBS[remote_job_id] = job
+    with patch.object(server, "wait_for_dispatch_resume"), \
+         patch.object(server, "latency_guideline_preflight_rehome", return_value=True) as preflight, \
+         patch.object(server, "execution_gate_for") as gate_for:
+      server.execute_registered_job(remote_job_id, {"strata": {}})
+
+    preflight.assert_called_once_with(remote_job_id, job)
+    gate_for.return_value.acquire.assert_not_called()
 
   def test_try_rehome_job_forwards_queued_job(self):
     server._JOBS["rehome-me"] = {
