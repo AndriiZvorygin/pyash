@@ -11,11 +11,37 @@ export const inject = ["llm", "attachments"];
 export const Config = Schema.object({
   managerUrl: Schema.string().default(DEFAULT_MANAGER_URL),
   model: Schema.string().default(DEFAULT_MODEL),
+  // Additional routable model names served under this provider: explicit
+  // host pins such as `qwen4-swac`, which the Housekeeper places on that host.
+  models: Schema.array(Schema.string()).default([]),
   contextWindow: Schema.number().default(262144),
   maxTokens: Schema.number().default(8192),
   vramRequiredMb: Schema.number().default(10000),
   requestTimeoutMs: Schema.number().default(3600000)
 });
+
+// Names the Housekeeper accepts as a placement request. `qwen4` is the only
+// cross-host pool name; `qwen4-<host>` pins one enrolled host, so the id is
+// checked for shape here and enrolment is enforced by the Housekeeper itself.
+const MODEL_ID = /^qwen4(-[a-z0-9][a-z0-9._-]*)?$/;
+
+export function routableModels(config) {
+  const ids = [config.model, ...(config.models || [])];
+  return [...new Set(ids)].filter((id) => MODEL_ID.test(id));
+}
+
+function describeModel(id) {
+  if (id === DEFAULT_MODEL) {
+    return {
+      name: "qwen4 (pool)",
+      description: "Queued on whichever Qwen4 host is idle first, else the shortest queue."
+    };
+  }
+  return {
+    name: `${id} (pinned)`,
+    description: `Placed on ${id.slice(DEFAULT_MODEL.length + 1)} only; the pool queue still applies to that host.`
+  };
+}
 
 class GpuHousekeeperAdapter extends LlmAdapter {
   constructor(config, attachments) {
@@ -38,24 +64,23 @@ class GpuHousekeeperAdapter extends LlmAdapter {
 
   async listModels(provider) {
     if (provider !== PROVIDER) return [];
-    return [{
+    return routableModels(this.config).map((id) => ({
       provider,
-      id: this.config.model,
-      name: this.config.model,
-      description: "Strata model executed by Pyash GPU Housekeeper",
+      id,
+      ...describeModel(id),
       inputModalities: ["text", "image"]
-    }];
+    }));
   }
 
   async resolveModel(provider, model, signal) {
     if (signal?.aborted) throw new LlmError("Model lookup was cancelled", "ABORTED");
-    if (provider !== PROVIDER || model !== this.config.model) {
+    if (provider !== PROVIDER || !routableModels(this.config).includes(model)) {
       throw new LlmError(`Unsupported Housekeeper model route: ${provider}/${model}`, "UNKNOWN_MODEL");
     }
     return {
       provider,
       id: model,
-      name: model,
+      name: describeModel(model).name,
       description: "Text, image, and tool-call requests run as durable Strata jobs through Pyash GPU Housekeeper.",
       inputModalities: ["text", "image"],
       context: { contextWindow: this.config.contextWindow },
@@ -73,7 +98,7 @@ class GpuHousekeeperAdapter extends LlmAdapter {
   }
 
   async *stream(options) {
-    if (options.provider !== PROVIDER || options.model !== this.config.model) {
+    if (options.provider !== PROVIDER || !routableModels(this.config).includes(options.model)) {
       throw new LlmError(`Unsupported Housekeeper model route: ${options.provider}/${options.model}`, "UNKNOWN_MODEL");
     }
     const headers = {

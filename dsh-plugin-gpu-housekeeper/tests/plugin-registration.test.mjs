@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { apply, Config } from "../index.js";
+import { apply, Config, routableModels } from "../index.js";
 
 test("registers the qwen4 pool alias with a 12 GiB-host-compatible admission default", async () => {
   let registration;
@@ -36,8 +36,8 @@ test("registers the qwen4 pool alias with a 12 GiB-host-compatible admission def
   assert.deepEqual(await registration.adapter.listModels("pyash-gpu-housekeeper"), [{
     provider: "pyash-gpu-housekeeper",
     id: "qwen4",
-    name: "qwen4",
-    description: "Strata model executed by Pyash GPU Housekeeper",
+    name: "qwen4 (pool)",
+    description: "Queued on whichever Qwen4 host is idle first, else the shortest queue.",
     inputModalities: ["text", "image"]
   }]);
   const model = await registration.adapter.resolveModel("pyash-gpu-housekeeper", "qwen4");
@@ -46,4 +46,51 @@ test("registers the qwen4 pool alias with a 12 GiB-host-compatible admission def
   assert.equal(model.reasoning.defaultEffort, "high");
   assert.equal(registration.adapter.providerRetryPolicy("pyash-gpu-housekeeper").maxRetries, 0);
   cleanup();
+});
+
+test("serves the pool plus host pins as selectable models", async () => {
+  const config = Config({
+    managerUrl: "http://housekeeper.test",
+    models: ["qwen4-swac", "qwen4-mriczo", "qwen4-macstudio"]
+  });
+  assert.deepEqual(routableModels(config), ["qwen4", "qwen4-swac", "qwen4-mriczo", "qwen4-macstudio"]);
+
+  let adapter;
+  const ctx = {
+    get: () => ({ readImageRequest: async () => { throw new Error("unused"); } }),
+    llm: { registerAdapter: (_providers, a) => { adapter = a; return () => {}; } },
+    effect: (effect) => effect()
+  };
+  apply(ctx, config);
+
+  const models = await adapter.listModels("pyash-gpu-housekeeper");
+  assert.deepEqual(models.map((m) => m.id), ["qwen4", "qwen4-swac", "qwen4-mriczo", "qwen4-macstudio"]);
+  assert.equal(models.find((m) => m.id === "qwen4-swac").name, "qwen4-swac (pinned)");
+  assert.match(models.find((m) => m.id === "qwen4-swac").description, /placed on swac only/i);
+
+  // A pin reaches the Housekeeper under its own name, so placement stays explicit.
+  const pinned = await adapter.resolveModel("pyash-gpu-housekeeper", "qwen4-swac");
+  assert.equal(pinned.id, "qwen4-swac");
+  assert.equal(pinned.name, "qwen4-swac (pinned)");
+  assert.equal(pinned.reasoning.defaultEffort, "high");
+});
+
+test("refuses model ids that are not the pool or a host pin", async () => {
+  const config = Config({ managerUrl: "http://housekeeper.test", models: ["qwen4-swac"] });
+  assert.deepEqual(routableModels(Config({
+    managerUrl: "http://housekeeper.test",
+    models: ["gpt-4", "qwen4", "qwen4-SWAC", "qwen4-swac", "qwen4-"]
+  })), ["qwen4", "qwen4-swac"]);
+
+  let adapter;
+  const ctx = {
+    get: () => ({ readImageRequest: async () => { throw new Error("unused"); } }),
+    llm: { registerAdapter: (_providers, a) => { adapter = a; return () => {}; } },
+    effect: (effect) => effect()
+  };
+  apply(ctx, config);
+  await assert.rejects(
+    adapter.resolveModel("pyash-gpu-housekeeper", "qwen4-unknown"),
+    /Unsupported Housekeeper model route/
+  );
 });
