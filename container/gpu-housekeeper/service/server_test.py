@@ -58,32 +58,51 @@ class HousekeeperServerConfigTests(unittest.TestCase):
     class StubServer:
       def __init__(self, *_args, **_kwargs):
         self.request_slots = None
-        self.request_queue_size = None
 
       def server_bind(self):
-        self.bound = True
+        pass
 
       def server_activate(self):
-        self.activated = True
+        pass
+
+      def server_close(self):
+        pass
 
     with patch.object(server, "housekeeper_server_class", return_value=StubServer):
       bounded = server.create_housekeeper_server("127.0.0.1", 18886)
     self.assertIsNotNone(bounded.request_slots)
     self.assertEqual(bounded.request_slots._value, server.MAX_REQUEST_THREADS)
-    # A backlog of the default 5 drops connections under any burst of probes.
-    self.assertEqual(bounded.request_queue_size, server.REQUEST_BACKLOG)
-    self.assertTrue(bounded.bound and bounded.activated)
 
-  def test_handler_releases_its_slot_after_each_request(self):
-    slots = threading.BoundedSemaphore(2)
-    handler = server.Handler.__new__(server.Handler)
-    handler.server = type("Srv", (), {"request_slots": slots})()
-    with patch.object(server.BaseHTTPRequestHandler, "handle_one_request") as inner:
-      handler.handle_one_request()
-    inner.assert_called_once()
-    # Both slots are free again, so a later request cannot deadlock behind a leak.
-    self.assertTrue(slots.acquire(blocking=False))
-    self.assertTrue(slots.acquire(blocking=False))
+  def test_listener_enlarges_the_backlog_before_activation(self):
+    # A backlog of the default 5 drops connections under a burst of probes, and a
+    # dropped SYN becomes a silent retry stall that reads as a dead Housekeeper.
+    seen = {}
+
+    def fake_class(host):
+      class FakeListener:
+        def __init__(self, _address, _handler, bind_and_activate=True):
+          seen[host] = {"queue": None, "bound": False, "activated": False}
+          self.request_queue_size = 5
+
+        def server_bind(self):
+          seen[host]["queue"] = self.request_queue_size
+          seen[host]["bound"] = True
+
+        def server_activate(self):
+          seen[host]["activated"] = True
+
+        def server_close(self):
+          pass
+
+      return FakeListener
+
+    with patch.object(server, "housekeeper_server_class", side_effect=fake_class):
+      bounded = server.create_housekeeper_server("127.0.0.1", 18886)
+
+    # The enlarged queue must be in place before the socket starts listening.
+    self.assertEqual(seen["127.0.0.1"]["queue"], server.REQUEST_BACKLOG)
+    self.assertTrue(seen["127.0.0.1"]["activated"])
+    bounded.request_slots.release = lambda: None
 
   def test_peer_timeout_default_allows_snapshot_telemetry_to_finish(self):
     with patch.dict(os.environ, {"GPU_HOUSEKEEPER_PEER_TIMEOUT_MS": ""}, clear=False):

@@ -11256,12 +11256,17 @@ def housekeeper_server_class(host: str):
 
 
 def create_housekeeper_server(host: str, port: int) -> ThreadingHTTPServer:
-  """Bind the listener with a short queue, so stalled clients fail fast instead of piling up."""
+  """Bind each listener with an enlarged backlog, then serve it through bounded slots."""
   server = housekeeper_server_class(host)((host, port), Handler, bind_and_activate=False)
-  server.request_queue_size = REQUEST_BACKLOG
+  try:
+    # The backlog must be set before listen(), and a default of five drops probe bursts.
+    server.request_queue_size = REQUEST_BACKLOG
+    server.server_bind()
+    server.server_activate()
+  except Exception:
+    server.server_close()
+    raise
   server.request_slots = threading.BoundedSemaphore(MAX_REQUEST_THREADS)
-  server.server_bind()
-  server.server_activate()
   return server
 
 
