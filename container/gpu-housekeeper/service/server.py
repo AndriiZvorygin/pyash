@@ -4704,8 +4704,7 @@ def refresh_forwarded_job(remote_job_id: str, wait_timeout_ms: int = 0, after: O
           time.sleep(min(0.15, max(0.0, deadline - time.monotonic())))
     else:
       remote = peer_request_json(peer_url, f"/job/{peer_job_id}", timeout_ms=peer_timeout_ms())
-    peer_host_id = normalize_text(job.get("executionHostId"))
-    record_peer_success(peer_host_id)
+    # Job-status reads are job-scoped; placement health comes from peer probes.
     with _LOCK:
       current = _JOBS.get(remote_job_id)
       if not current:
@@ -4755,12 +4754,6 @@ def refresh_forwarded_job(remote_job_id: str, wait_timeout_ms: int = 0, after: O
         persist_durable_job(current)
       except Exception as persist_error:
         print(f"[gpu-housekeeper] could not persist forwarded job {remote_job_id}: {normalize_text(persist_error)}", flush=True)
-    if peer_host_id:
-      if isinstance(err, PeerRequestError) and err.status_code == 404:
-        # A missing forwarded job proves the peer answered; it is not peer-wide unavailability.
-        record_peer_success(peer_host_id)
-      else:
-        record_peer_failure(peer_host_id, normalize_text(err) or "peer request failed")
 
 
 def job_status(remote_job_id: str, *, refresh: bool = True) -> Optional[Dict[str, Any]]:

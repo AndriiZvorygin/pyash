@@ -4362,7 +4362,7 @@ class HousekeeperFederationTests(unittest.TestCase):
     self.assertEqual(health["status"], "unavailable")
     self.assertGreater(health["retryInSeconds"], 0)
 
-  def test_missing_forwarded_job_does_not_quarantine_reachable_peer(self):
+  def test_missing_forwarded_job_status_does_not_change_peer_health(self):
     job_id = "forwarded-stale"
     server._JOBS[job_id] = {
       "remoteJobId": job_id,
@@ -4375,8 +4375,10 @@ class HousekeeperFederationTests(unittest.TestCase):
     }
     server._PEER_HEALTH["swac"] = {
       "consecutiveFailures": 3,
+      "lastError": "previous route timeout",
       "unavailableUntilEpoch": time.time() + 60,
     }
+
     def missing_forward(*_args, **_kwargs):
       raise server.PeerRequestError("peer request failed 404: job not found", status_code=404)
 
@@ -4389,8 +4391,67 @@ class HousekeeperFederationTests(unittest.TestCase):
     self.assertEqual(server._JOBS[job_id]["peerFailureCount"], 1)
     self.assertIn("404", server._JOBS[job_id]["message"])
     health = server.peer_health_snapshot()["swac"]
-    self.assertEqual(health["status"], "available")
-    self.assertEqual(health["consecutiveFailures"], 0)
+    self.assertEqual(health["status"], "unavailable")
+    self.assertEqual(health["consecutiveFailures"], 3)
+    self.assertEqual(health["lastError"], "previous route timeout")
+
+  def test_forwarded_job_status_timeout_does_not_quarantine_peer(self):
+    job_id = "forwarded-timeout"
+    server._JOBS[job_id] = {
+      "remoteJobId": job_id,
+      "forwarded": True,
+      "status": "running",
+      "peerUrl": "http://swac:18886",
+      "peerJobId": "remote-running",
+      "executionHostId": "swac",
+      "peerFailureCount": 0,
+    }
+    server._PEER_HEALTH["swac"] = {
+      "consecutiveFailures": 2,
+      "lastError": "prior probe failure",
+      "unavailableUntilEpoch": 0,
+    }
+
+    def timeout(*_args, **_kwargs):
+      raise TimeoutError("peer request timed out")
+
+    server.peer_request_json = timeout
+    server.persist_durable_job = lambda _job: None
+
+    server.refresh_forwarded_job(job_id)
+
+    self.assertEqual(server._JOBS[job_id]["peerFailureCount"], 1)
+    health = server.peer_health_snapshot()["swac"]
+    self.assertEqual(health["consecutiveFailures"], 2)
+    self.assertEqual(health["lastError"], "prior probe failure")
+
+  def test_forwarded_job_status_success_does_not_clear_peer_failures(self):
+    job_id = "forwarded-status-success"
+    server._JOBS[job_id] = {
+      "remoteJobId": job_id,
+      "forwarded": True,
+      "status": "running",
+      "peerUrl": "http://swac:18886",
+      "peerJobId": "remote-running",
+      "executionHostId": "swac",
+      "peerFailureCount": 2,
+    }
+    server._PEER_HEALTH["swac"] = {
+      "consecutiveFailures": 2,
+      "lastError": "prior probe failure",
+      "unavailableUntilEpoch": 0,
+    }
+    server.peer_request_json = lambda *_args, **_kwargs: {
+      "status": "running",
+      "message": "running",
+    }
+    server.persist_durable_job = lambda _job: None
+
+    server.refresh_forwarded_job(job_id)
+
+    health = server.peer_health_snapshot()["swac"]
+    self.assertEqual(health["consecutiveFailures"], 2)
+    self.assertEqual(health["lastError"], "prior probe failure")
 
   def test_peer_health_probe_preserves_forwarded_jobs_assigned_to_down_host(self):
     server._JOBS.update({
