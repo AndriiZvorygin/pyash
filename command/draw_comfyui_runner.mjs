@@ -566,7 +566,8 @@ async function main() {
         clientId: `pyash-${crypto.randomBytes(6).toString("hex")}`,
         timeoutSec: 900,
       },
-      timeoutMs: 1_000_000,
+      // 45 min client wait: managed draws can queue behind long single-slot ComfyUI jobs (e.g. acestep) without tripping the timeout
+      timeoutMs: 2_700_000,
     });
     promptId = String(managed?.promptId || "");
     image = pickFirstImage(managed?.history || managed);
