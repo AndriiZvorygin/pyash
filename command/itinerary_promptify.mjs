@@ -3,6 +3,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseItineraryPya, renderItineraryPya } from "./itinerary_io.mjs";
 import { resolveTextModel } from "../program/runtime/gpu/text-model.mjs";
+import { resolveConfigText } from "../program/configure/env.mjs";
+import { resolveGpuHousekeeperUrl, submitManagedGpuJob } from "../program/runtime/gpu/managed-ollama.mjs";
 
 function usage() {
   return "Usage: node command/itinerary_promptify.mjs <input-itinerary.pya> <output-itinerary.pya> [--model <name>] [--host <url>] [--system <text>]";
@@ -189,7 +191,41 @@ function buildPromptifyPacket({
   return renderPacketTemplate(DEFAULT_PACKET_TEMPLATE, values);
 }
 
+// The strata mind backend is Housekeeper-managed by contract, so promptify
+// jobs for that backend go through the Housekeeper queue instead of calling
+// an ollama endpoint directly. Other backends keep the direct endpoint path.
+function resolvePromptifyManagedRoute({ host = "" } = {}) {
+  const backend = String(resolveConfigText("mind backend") || "").trim().toLowerCase();
+  if (backend !== "strata command mind" && backend !== "strata") return null;
+  return { managerUrl: resolveGpuHousekeeperUrl({ ollamaUrl: host }) };
+}
+
+async function callPromptMindManaged({ managerUrl, host, model, systemPrompt, cutText }) {
+  const result = await submitManagedGpuJob({
+    runtimeName: "strata",
+    profileName: model,
+    managerUrl,
+    providerUrl: host,
+    timeoutMs: resolvePositiveInt(process.env.PYA_GPU_MANAGER_TIMEOUT_MS, 1800000),
+    jobSpec: {
+      kind: "strata-chat",
+      payload: {
+        model,
+        stream: false,
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: cutText }
+        ]
+      }
+    }
+  });
+  const prompt = cleanPrompt(String(result?.choices?.[0]?.message?.content ?? result?.response ?? ""));
+  if (!prompt) throw new Error("promptify defective: empty prompt");
+  return prompt;
+}
+
 async function callPromptMind({ host, model, systemPrompt, cutText }) {
+  const managedRoute = resolvePromptifyManagedRoute({ host });
   const endpoint = `${normalizeHost(host)}/api/chat`;
   const timeoutMs = resolvePositiveInt(process.env.PYA_PROMPTIFY_TIMEOUT_MS, 45000);
   const maxRetries = resolveNonNegativeInt(process.env.PYA_PROMPTIFY_RETRIES, 3);
@@ -198,6 +234,15 @@ async function callPromptMind({ host, model, systemPrompt, cutText }) {
 
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     try {
+      if (managedRoute) {
+        return await callPromptMindManaged({
+          managerUrl: managedRoute.managerUrl,
+          host,
+          model,
+          systemPrompt,
+          cutText
+        });
+      }
       const response = await fetch(endpoint, {
         method: "POST",
         headers: { "content-type": "application/json" },
