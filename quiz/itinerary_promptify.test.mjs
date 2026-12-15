@@ -2,12 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
+import os from "node:os";
 
 import { main, buildPromptifyPacket } from "../command/itinerary_promptify.mjs";
 import { forget, doRemember } from "../program/remember/index.mjs";
 
 test("itinerary_promptify rewrites cut text via mind responses", async () => {
-  const dir = await fs.mkdtemp(path.join(process.cwd(), "artifacts", "promptify-"));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "promptify-"));
   const input = path.join(dir, "cuts.pya");
   const output = path.join(dir, "prompts.pya");
   await fs.writeFile(input, [
@@ -64,7 +65,7 @@ test("itinerary_promptify rewrites cut text via mind responses", async () => {
 });
 
 test("itinerary_promptify neighbor context skips duplicate adjacent cuts", async () => {
-  const dir = await fs.mkdtemp(path.join(process.cwd(), "artifacts", "promptify-"));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "promptify-"));
   const input = path.join(dir, "cuts.pya");
   const output = path.join(dir, "prompts.pya");
   await fs.writeFile(input, [
@@ -114,7 +115,7 @@ test("itinerary_promptify neighbor context skips duplicate adjacent cuts", async
 });
 
 test("itinerary_promptify carries raw cut fields for each request", async () => {
-  const dir = await fs.mkdtemp(path.join(process.cwd(), "artifacts", "promptify-"));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "promptify-"));
   const input = path.join(dir, "cuts.pya");
   const output = path.join(dir, "prompts.pya");
   await fs.writeFile(input, [
@@ -204,7 +205,7 @@ test("callPromptMind retries transient fetch failure", async () => {
 });
 
 test("callPromptMind routes strata mind backend through housekeeper managed jobs", async () => {
-  const dir = await fs.mkdtemp(path.join(process.cwd(), "artifacts", "promptify-"));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "promptify-"));
   const input = path.join(dir, "cuts.pya");
   const output = path.join(dir, "prompts.pya");
   await fs.writeFile(input, [
