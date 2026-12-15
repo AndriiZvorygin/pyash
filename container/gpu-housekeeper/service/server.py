@@ -114,6 +114,12 @@ _STRATA_MODEL_CATALOG_CACHE: Dict[str, Any] = {
   "models": [],
   "error": "not observed"
 }
+_COMFYUI_MODEL_CATALOG_CACHE: Dict[str, Any] = {
+  "observedAt": 0.0,
+  "available": False,
+  "models": {},
+  "error": "not observed"
+}
 _STRATA_CACHE_METRICS_LOCK = threading.Lock()
 _STRATA_CACHE_METRICS: Dict[str, Any] = {
   "available": False,
@@ -2641,6 +2647,19 @@ def local_route_state(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str,
         "deviceId": explicit_execution_device_id(job),
         "reason": normalize_text(status.get("message")) or "native ComfyUI has no verified Apple Metal/MPS device"
       }
+  if runtime_name == "comfyui":
+    missing_models = comfyui_missing_models(job)
+    if missing_models:
+      names = ", ".join(
+        f"{item['value']} ({item['classType']}.{item['input']})" for item in missing_models[:3]
+      )
+      return {
+        "hostId": host_id,
+        "available": False,
+        "immediate": False,
+        "deviceId": explicit_execution_device_id(job),
+        "reason": f"local ComfyUI is missing required models: {names}"
+      }
   if normalize_text(runtime_entry.get("actionDriver")).lower() == "kubernetes":
     try:
       status = parse_runtime_status(runtime_entry)
@@ -3082,6 +3101,29 @@ def peer_route_candidate(
       "available": False,
       "reason": f"peer runtime is stopped: {runtime_name}"
     }
+  if runtime_name == "comfyui":
+    required_models = comfyui_required_model_requests(candidate_job)
+    if required_models:
+      peer_capabilities = snapshot.get("capabilities") if isinstance(snapshot.get("capabilities"), dict) else {}
+      peer_comfyui_catalog = snapshot.get("comfyuiModelCatalog") if isinstance(snapshot.get("comfyuiModelCatalog"), dict) else {}
+      if peer_capabilities.get("comfyuiModelCatalog") != 1 or peer_comfyui_catalog.get("available") is not True:
+        return {
+          "hostId": peer_host_id,
+          "url": peer_url,
+          "available": False,
+          "reason": "peer does not advertise a ComfyUI model catalog"
+        }
+      missing_models = comfyui_missing_models(candidate_job, peer_comfyui_catalog)
+      if missing_models:
+        names = ", ".join(
+          f"{item['value']} ({item['classType']}.{item['input']})" for item in missing_models[:3]
+        )
+        return {
+          "hostId": peer_host_id,
+          "url": peer_url,
+          "available": False,
+          "reason": f"peer ComfyUI is missing required models: {names}"
+        }
   job_spec = candidate_job.get("jobSpec") if isinstance(candidate_job.get("jobSpec"), dict) else {}
   job_kind = normalize_text(job_spec.get("kind")).lower()
   if job_kind == "ollama-ensure-model":
@@ -4171,6 +4213,7 @@ def make_snapshot(host_id: str) -> Dict[str, Any]:
     "strataConversationCache": strata_cache_metrics_snapshot(),
     "ollamaRunningModels": ollama_residency,
     "ollamaModelCatalog": ollama_model_catalog(),
+    "comfyuiModelCatalog": comfyui_model_catalog(),
     "runtimes": runtime_statuses,
     "gpuReservations": gpu_reservations,
     "gpuProcesses": process_view,
@@ -8480,6 +8523,107 @@ def reset_ollama_model_catalog_cache() -> None:
       "models": [],
       "error": "not observed"
     })
+
+
+# ComfyUI loader nodes whose inputs name a model file. Placement is model-aware:
+# a host is only eligible for a comfyui job when its ComfyUI has every model the
+# workflow graph references (e.g. z_image_turbo_bf16 lives on macstudio, not here).
+_COMFYUI_LOADER_MODEL_INPUTS: Dict[str, tuple] = {
+  "UNETLoader": ("unet_name",),
+  "CLIPLoader": ("clip_name",),
+  "VAELoader": ("vae_name",),
+  "CheckpointLoaderSimple": ("ckpt_name",),
+  "LoraLoader": ("lora_name",),
+}
+
+
+def comfyui_required_model_requests(job: Dict[str, Any]) -> List[Dict[str, str]]:
+  """Loader model references (class type, input, value) inside a comfyui workflow graph."""
+  job_spec = job.get("jobSpec") if isinstance(job.get("jobSpec"), dict) else {}
+  prompt = job_spec.get("prompt") if isinstance(job_spec.get("prompt"), dict) else {}
+  required: List[Dict[str, str]] = []
+  for node in prompt.values():
+    if not isinstance(node, dict):
+      continue
+    class_type = normalize_text(node.get("class_type"))
+    inputs = node.get("inputs") if isinstance(node.get("inputs"), dict) else {}
+    for input_name in _COMFYUI_LOADER_MODEL_INPUTS.get(class_type, ()):
+      value = inputs.get(input_name)
+      if isinstance(value, str) and normalize_text(value):
+        required.append({"classType": class_type, "input": input_name, "value": normalize_text(value)})
+  return required
+
+
+def comfyui_model_catalog(force: bool = False) -> Dict[str, Any]:
+  """Installed ComfyUI model files per loader class, cached with a TTL (mirrors the ollama catalog)."""
+  now = time.monotonic()
+  try:
+    ttl = max(0.0, min(300.0, float(os.environ.get("GPU_HOUSEKEEPER_COMFYUI_CATALOG_TTL_SEC", "60"))))
+  except (TypeError, ValueError):
+    ttl = 60.0
+  with _LOCK:
+    cached = dict(_COMFYUI_MODEL_CATALOG_CACHE)
+  if not force and cached.get("observedAt") and now - float(cached.get("observedAt") or 0) <= ttl:
+    return cached
+
+  models: Dict[str, Dict[str, List[str]]] = {}
+  observed_any = False
+  error = ""
+  for class_type, input_names in _COMFYUI_LOADER_MODEL_INPUTS.items():
+    try:
+      info = request_comfyui_json(f"/object_info/{class_type}", None, timeout_sec=5)
+    except Exception as err:
+      error = normalize_text(err) or "ComfyUI model catalog unavailable"
+      continue
+    node = info.get(class_type) if isinstance(info, dict) else None
+    node_input = node.get("input") if isinstance(node, dict) else None
+    required = node_input.get("required") if isinstance(node_input, dict) else {}
+    for input_name in input_names:
+      spec_list = required.get(input_name) if isinstance(required, dict) else None
+      if isinstance(spec_list, list) and spec_list and isinstance(spec_list[0], list):
+        models.setdefault(class_type, {})[input_name] = [
+          normalize_text(item) for item in spec_list[0] if normalize_text(item)
+        ]
+        observed_any = True
+  result = {
+    "observedAt": now,
+    "available": observed_any,
+    "models": models,
+    "error": "" if observed_any else (error or "no ComfyUI model loaders observed")
+  }
+  with _LOCK:
+    _COMFYUI_MODEL_CATALOG_CACHE.clear()
+    _COMFYUI_MODEL_CATALOG_CACHE.update(result)
+  return dict(result)
+
+
+def reset_comfyui_model_catalog_cache() -> None:
+  with _LOCK:
+    _COMFYUI_MODEL_CATALOG_CACHE.clear()
+    _COMFYUI_MODEL_CATALOG_CACHE.update({
+      "observedAt": 0.0,
+      "available": False,
+      "models": {},
+      "error": "not observed"
+    })
+
+
+def comfyui_missing_models(job: Dict[str, Any], catalog: Optional[Dict[str, Any]] = None) -> List[Dict[str, str]]:
+  """Required loader models absent from the catalog; empty when nothing is missing or verifiable."""
+  required = comfyui_required_model_requests(job)
+  if not required:
+    return []
+  if catalog is None:
+    catalog = comfyui_model_catalog()
+  installed = catalog.get("models") if isinstance(catalog.get("models"), dict) else {}
+  missing: List[Dict[str, str]] = []
+  for request in required:
+    allowed = (installed.get(request["classType"]) or {}).get(request["input"])
+    if allowed is None:
+      continue
+    if request["value"] not in allowed:
+      missing.append(request)
+  return missing
 
 
 def strata_model_catalog(runtime_registry: Dict[str, Dict[str, Any]], force: bool = False) -> Dict[str, Any]:

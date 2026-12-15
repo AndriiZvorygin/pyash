@@ -7886,5 +7886,158 @@ class HousekeeperVisionRoutingTests(unittest.TestCase):
     self.assertIn("does not advertise image support", candidate["reason"])
 
 
+class HousekeeperComfyuiModelPlacementTests(unittest.TestCase):
+  def setUp(self):
+    server.reset_comfyui_model_catalog_cache()
+
+  def tearDown(self):
+    server.reset_comfyui_model_catalog_cache()
+
+  def z_image_job(self):
+    return {
+      "runtimeName": "comfyui",
+      "jobSpec": {
+        "kind": "comfyui-draw",
+        "prompt": {
+          "16": {"class_type": "UNETLoader", "inputs": {"unet_name": "z_image_turbo_bf16.safetensors"}},
+          "18": {"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen_3_4b.safetensors"}},
+          "9": {"class_type": "KSampler", "inputs": {"seed": 42}}
+        }
+      }
+    }
+
+  def test_comfyui_required_model_requests_reads_loader_nodes(self):
+    required = server.comfyui_required_model_requests(self.z_image_job())
+    self.assertEqual([
+      {"classType": "UNETLoader", "input": "unet_name", "value": "z_image_turbo_bf16.safetensors"},
+      {"classType": "CLIPLoader", "input": "clip_name", "value": "qwen_3_4b.safetensors"}
+    ], required)
+
+  def test_comfyui_missing_models_flags_only_absent_files(self):
+    catalog = {"available": True, "models": {
+      "UNETLoader": {"unet_name": ["flux-2-klein-4b-fp8.safetensors"]},
+      "CLIPLoader": {"clip_name": ["qwen_3_4b.safetensors"]}
+    }}
+    self.assertEqual([
+      {"classType": "UNETLoader", "input": "unet_name", "value": "z_image_turbo_bf16.safetensors"}
+    ], server.comfyui_missing_models(self.z_image_job(), catalog))
+
+  def test_comfyui_missing_models_is_empty_when_everything_is_installed(self):
+    catalog = {"available": True, "models": {
+      "UNETLoader": {"unet_name": ["z_image_turbo_bf16.safetensors"]},
+      "CLIPLoader": {"clip_name": ["qwen_3_4b.safetensors"]}
+    }}
+    self.assertEqual([], server.comfyui_missing_models(self.z_image_job(), catalog))
+
+  def test_comfyui_missing_models_skips_unprobed_loader_classes(self):
+    job = {"runtimeName": "comfyui", "jobSpec": {"prompt": {
+      "1": {"class_type": "TorchLoader", "inputs": {"something": "missing.safetensors"}}
+    }}}
+    self.assertEqual([], server.comfyui_missing_models(job, {"available": True, "models": {}}))
+
+  def test_comfyui_model_catalog_maps_loader_lists_and_serves_cache(self):
+    calls = []
+    loader_inputs = {
+      "UNETLoader": ("unet_name", ["z_image_turbo_bf16.safetensors"]),
+      "CLIPLoader": ("clip_name", ["qwen_3_4b.safetensors"]),
+      "VAELoader": ("vae_name", ["ae.safetensors"]),
+      "CheckpointLoaderSimple": ("ckpt_name", ["sd-xl.safetensors"]),
+      "LoraLoader": ("lora_name", ["add-detail.safetensors"])
+    }
+
+    def fake_request(pathname, payload=None, timeout_sec=600, runtime_entry=None):
+      calls.append(pathname)
+      loader = pathname.rsplit("/", 1)[-1]
+      input_name, values = loader_inputs[loader]
+      return {loader: {"input": {"required": {input_name: [values]}}}}
+
+    with patch.object(server, "request_comfyui_json", side_effect=fake_request):
+      catalog = server.comfyui_model_catalog(force=True)
+      self.assertTrue(catalog["available"])
+      self.assertEqual(["z_image_turbo_bf16.safetensors"], catalog["models"]["UNETLoader"]["unet_name"])
+      self.assertEqual(5, len(calls))
+      server.comfyui_model_catalog()
+      self.assertEqual(5, len(calls))
+
+  def test_comfyui_model_catalog_reports_unavailable_when_comfyui_is_down(self):
+    def fake_request(pathname, payload=None, timeout_sec=600, runtime_entry=None):
+      raise RuntimeError("comfyui request failed: connection refused")
+    with patch.object(server, "request_comfyui_json", side_effect=fake_request):
+      catalog = server.comfyui_model_catalog(force=True)
+    self.assertFalse(catalog["available"])
+    self.assertEqual({}, catalog["models"])
+
+  def test_local_route_state_rejects_comfyui_job_when_local_models_are_missing(self):
+    registry = {"comfyui": {"runtimeMode": "comfyui-api"}}
+    catalog = {"available": True, "models": {
+      "UNETLoader": {"unet_name": ["flux-2-klein-4b-fp8.safetensors"]},
+      "CLIPLoader": {"clip_name": ["qwen_3_4b.safetensors"]}
+    }}
+    with patch.object(server, "comfyui_model_catalog", return_value=catalog):
+      state = server.local_route_state(self.z_image_job(), registry, "mriczo")
+    self.assertFalse(state["available"])
+    self.assertIn("missing required models", state["reason"])
+    self.assertIn("z_image_turbo_bf16.safetensors", state["reason"])
+
+  def test_local_route_state_passes_model_gate_when_models_are_installed(self):
+    registry = {"comfyui": {"runtimeMode": "comfyui-api"}}
+    catalog = {"available": True, "models": {
+      "UNETLoader": {"unet_name": ["z_image_turbo_bf16.safetensors"]},
+      "CLIPLoader": {"clip_name": ["qwen_3_4b.safetensors"]}
+    }}
+    with patch.object(server, "comfyui_model_catalog", return_value=catalog), \
+         patch.object(server, "parse_nvidia_smi", return_value={"devices": []}):
+      state = server.local_route_state(self.z_image_job(), registry, "macstudio")
+    self.assertNotIn("missing required models", state.get("reason", ""))
+
+  def test_peer_route_candidate_rejects_when_peer_lacks_required_models(self):
+    snapshot = {
+      "runtimes": [{"runtimeName": "comfyui", "status": "running",
+                    "runtimeMode": "native-comfyui", "gpuObserved": True}],
+      "capabilities": {"comfyuiModelCatalog": 1},
+      "comfyuiModelCatalog": {"available": True, "models": {
+        "UNETLoader": {"unet_name": ["zImageTurboQuantized_fp8ScaledE4m3fnKJ.safetensors"]},
+        "CLIPLoader": {"clip_name": ["qwen_3_4b.safetensors"]}
+      }}
+    }
+    with patch.object(server, "peer_request_json", return_value=snapshot):
+      candidate = server.peer_route_candidate("swac", "http://swac:18886", self.z_image_job())
+    self.assertFalse(candidate["available"])
+    self.assertIn("missing required models", candidate["reason"])
+    self.assertIn("z_image_turbo_bf16.safetensors", candidate["reason"])
+
+  def test_peer_route_candidate_rejects_when_catalog_is_not_advertised(self):
+    snapshot = {
+      "runtimes": [{"runtimeName": "comfyui", "status": "running",
+                    "runtimeMode": "native-comfyui", "gpuObserved": True}]
+    }
+    with patch.object(server, "peer_request_json", return_value=snapshot):
+      candidate = server.peer_route_candidate("macstudio", "http://macstudio:18886", self.z_image_job())
+    self.assertFalse(candidate["available"])
+    self.assertIn("does not advertise a ComfyUI model catalog", candidate["reason"])
+
+  def test_peer_route_candidate_accepts_peer_that_has_required_models(self):
+    snapshot = {
+      "runtimes": [{"runtimeName": "comfyui", "status": "running",
+                    "runtimeMode": "native-comfyui", "gpuObserved": True, "concurrencySafe": False}],
+      "capabilities": {"comfyuiModelCatalog": 1},
+      "comfyuiModelCatalog": {"available": True, "models": {
+        "UNETLoader": {"unet_name": ["z_image_turbo_bf16.safetensors"]},
+        "CLIPLoader": {"clip_name": ["qwen_3_4b.safetensors"]}
+      }},
+      "devices": []
+    }
+    preview = {"feasible": True, "decision": "fits"}
+
+    def fake_peer_request(url, path, payload=None, timeout_ms=None):
+      if path == "/snapshot":
+        return snapshot
+      return preview
+
+    with patch.object(server, "peer_request_json", side_effect=fake_peer_request):
+      candidate = server.peer_route_candidate("macstudio", "http://macstudio:18886", self.z_image_job())
+    self.assertTrue(candidate["available"])
+
+
 if __name__ == "__main__":
   unittest.main()

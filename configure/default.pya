@@ -69,7 +69,7 @@ su name agent delegation configure be map def
   su name vllm allowed backends ob ve text "ollama" ya
   su name strata allowed backends ob ve text "ollama" ya
 prah
-exists su name draw host ob text "http://mriczo:8188" be default ya
+exists su name draw host ob text "http://macstudio:8188" be default ya
 exists su name say host ob text "http://localhost:8188" be default ya
 exists su name say backend default ob text "comfyui" be default ya
 exists su name say workflow root ob filename "./say/" be default ya

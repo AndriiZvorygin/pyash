@@ -11,6 +11,7 @@ exists su name qwen say clip verify enabled ob bool truth be default ya
 exists su name qwen say clip verify all chunks ob bool lie be default ya
 exists su name qwen say clip verify strict ob bool lie be default ya
 su name draw widescreen mode ob text "truth" ya
+su name draw host ob text "http://mriczo:8188" be text ya
 
 exists su name draw size widescreen be map def
 su name width ob num 1280 ya
