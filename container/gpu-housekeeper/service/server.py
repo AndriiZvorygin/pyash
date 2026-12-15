@@ -4198,7 +4198,8 @@ def make_snapshot(host_id: str) -> Dict[str, Any]:
         normalize_text(item.get("runtimeMode")).lower() == "native-ollama"
         for item in (list(Handler.runtime_registry.values()) if "Handler" in globals() else [])
       ),
-      "strataModelAliases": 1
+      "strataModelAliases": 1,
+      "comfyuiModelCatalog": 1
     },
     "queueDepth": queue_depth(),
     "queuedCount": local_counts["queuedCount"],
