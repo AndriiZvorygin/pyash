@@ -243,12 +243,25 @@ function applyWidgetOnlyInputs(entry, node) {
     if (widgets[1] !== undefined) entry.inputs.resolution_steps = widgets[1];
     if (widgets[2] !== undefined) entry.inputs.megapixels = widgets[2];
   }
-  if (classType === "UNETLoader" && widgets[1] !== undefined) {
-    entry.inputs.weight_dtype = widgets[1];
+  if (classType === "UNETLoader") {
+    // Flat UI graphs can carry widget values with an empty inputs array;
+    // fall back to positional widgets for the model name and dtype.
+    if (entry.inputs.unet_name === undefined && widgets[0] !== undefined) {
+      entry.inputs.unet_name = widgets[0];
+    }
+    if (widgets[1] !== undefined) entry.inputs.weight_dtype = widgets[1];
   }
   if (classType === "CLIPLoader") {
+    if (entry.inputs.clip_name === undefined && widgets[0] !== undefined) {
+      entry.inputs.clip_name = widgets[0];
+    }
     if (widgets[1] !== undefined) entry.inputs.type = widgets[1];
     if (widgets[2] !== undefined) entry.inputs.device = widgets[2];
+  }
+  if (classType === "VAELoader") {
+    if (entry.inputs.vae_name === undefined && widgets[0] !== undefined) {
+      entry.inputs.vae_name = widgets[0];
+    }
   }
   if (classType === "KSamplerSelect" && widgets[0] !== undefined) {
     entry.inputs.sampler_name = widgets[0];
