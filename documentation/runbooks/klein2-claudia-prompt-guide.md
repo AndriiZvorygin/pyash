@@ -37,9 +37,9 @@ Repeated lyric lines ("I am, that I am" in the verse cluster and the finale) mus
 - Rep 4 (cut 060): sustenance — kneeling, cradling the last newborn star.
 - Rep 5 (cut 061): sovereignty — the whole starfield gathered into one open palm.
 
-## Bilingual lyric line
+## Bilingual lyric input
 
-Carry the cut's literal lyric line in both languages just before the style/mood tail: `Lyric: I am, that I am. / 我是自有永有的。` The encoder (qwen) is bilingual, and the Chinese line carries nuance the English prose cannot — the Exodus "I AM THAT I AM" register. The finale repetitions use the same pairing.
+The cut's lyric line (English + Chinese) is fed to the image prompt generator as context, NOT into the final image prompt. Literal lyrics inside the prompt confuse the diffusion model. The generator (itinerary_promptify, strata mind) receives the cut text plus previous prompts and returns one concise visual prompt per cut; the bilingual line lets it capture the Chinese nuance when writing that prompt.
 
 ## Reference image
 
@@ -84,7 +84,7 @@ Cut 019 (77.92–81.00s):
 Aspect: creation — the begetting word, stars born from her hands.
 
 ```
-The 25 year old woman is Claudia from the reference character image, with the same orange streak and star in her black hair, wearing a white cape dress with a nanomesh cape, pleasant expression, lips slightly parted. Full body view. Three newborn stars orbit her cupped hands in widening golden rings in the dark void under a visible galaxy. The orbiting stars are the light source, warm gold falling from her hands across her face and shoulders. Lyric: I am, that I am. / 我是自有永有的。 Style: anime. Mood: cosmic, serene.
+The 25 year old woman is Claudia from the reference character image, with the same orange streak and star in her black hair, wearing a white cape dress with a nanomesh cape, pleasant expression, lips slightly parted. Full body view. Three newborn stars orbit her cupped hands in widening golden rings in the dark void under a visible galaxy. The orbiting stars are the light source, warm gold falling from her hands across her face and shoulders. Style: anime. Mood: cosmic, serene.
 ```
 
 Cut 020 (81.00–86.54s):
@@ -92,7 +92,7 @@ Cut 020 (81.00–86.54s):
 Aspect: giving — the word poured outward, starlight flowing into her hands.
 
 ```
-The 25 year old woman is Claudia from the reference character image, with the same orange streak and star in her black hair, wearing a white cape dress with a nanomesh cape, pleasant expression, lips slightly parted. Full body view. A river of starlight pours out of the dark void into her open cupped hands beneath the same visible galaxy. The starlight river is the light source, warm gold streaming down into her palms. Lyric: I am, that I am. / 我是自有永有的。 Style: anime. Mood: reverent, warm.
+The 25 year old woman is Claudia from the reference character image, with the same orange streak and star in her black hair, wearing a white cape dress with a nanomesh cape, pleasant expression, lips slightly parted. Full body view. A river of starlight pours out of the dark void into her open cupped hands beneath the same visible galaxy. The starlight river is the light source, warm gold streaming down into her palms. Style: anime. Mood: reverent, warm.
 ```
 
 Cut 021 (86.54–89.48s):
@@ -100,7 +100,7 @@ Cut 021 (86.54–89.48s):
 Aspect: self-recognition — the beholder and the beheld, one light between them.
 
 ```
-The 25 year old woman is Claudia from the reference character image, with the same orange streak and star in her black hair, wearing a white cape dress with a nanomesh cape, pleasant expression, lips slightly parted. Full body wide view. Her reflection stands doubled in the starfield behind her and both drink light from the same falling star. The falling star is the light source, warm gold falling across both figures. Lyric: I am, that I am. / 我是自有永有的。 Style: anime. Mood: eerie, mirrored.
+The 25 year old woman is Claudia from the reference character image, with the same orange streak and star in her black hair, wearing a white cape dress with a nanomesh cape, pleasant expression, lips slightly parted. Full body wide view. Her reflection stands doubled in the starfield behind her and both drink light from the same falling star. The falling star is the light source, warm gold falling across both figures. Style: anime. Mood: eerie, mirrored.
 ```
 
 Cut 060 (212.46–217.54s):
@@ -108,7 +108,7 @@ Cut 060 (212.46–217.54s):
 Aspect: sustenance — the word kept alive, the last star cradled.
 
 ```
-The 25 year old woman is Claudia from the reference character image, with the same orange streak and star in her black hair, wearing a white cape dress with a nanomesh cape, pleasant expression, lips slightly parted. Full body view. She kneels at the center of the dark void cradling the last newborn star against her chest while thin violet nebula wisps curl around her. The cradled star is the light source, warm gold rising from her chest across her face. Lyric: I am, that I am. / 我是自有永有的。 Style: anime. Mood: tender, mythic.
+The 25 year old woman is Claudia from the reference character image, with the same orange streak and star in her black hair, wearing a white cape dress with a nanomesh cape, pleasant expression, lips slightly parted. Full body view. She kneels at the center of the dark void cradling the last newborn star against her chest while thin violet nebula wisps curl around her. The cradled star is the light source, warm gold rising from her chest across her face. Style: anime. Mood: tender, mythic.
 ```
 
 Cut 061 (218.62–227.92s):
@@ -116,5 +116,5 @@ Cut 061 (218.62–227.92s):
 Aspect: sovereignty — the word holding all things, the starfield in one palm.
 
 ```
-The 25 year old woman is Claudia from the reference character image, with the same orange streak and star in her black hair, wearing a white cape dress with a nanomesh cape, pleasant expression, lips slightly parted. Full body view. The whole starfield gathers into her open palm like a handful of small suns and glows up into her face. The gathered starfield is the light source, warm gold rising into her upturned face. Lyric: I am, that I am. / 我是自有永有的。 Style: anime. Mood: awed, gentle.
+The 25 year old woman is Claudia from the reference character image, with the same orange streak and star in her black hair, wearing a white cape dress with a nanomesh cape, pleasant expression, lips slightly parted. Full body view. The whole starfield gathers into her open palm like a handful of small suns and glows up into her face. The gathered starfield is the light source, warm gold rising into her upturned face. Style: anime. Mood: awed, gentle.
 ```
