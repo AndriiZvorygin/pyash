@@ -13,12 +13,34 @@ import {
   repairChapterTitleLlm,
   repairNumericFidelityLlm,
   repairUnsupportedNumericClaimsLlm,
+  resolveJsonRetryOutputTokens,
   rewriteWithoutNumericClaimsLlm,
   scopeSourceAtStructuredHandoff,
   stage3GenerationOrder,
   summarizeGroundedUnit,
+  verifyCandidateClaimsWithLiteralEvidenceLlm,
 } from "../program/library/reporter_shared/agenda-stage3-summary-renderer.mjs";
 import { validateAgendaSummaryStrict } from "../program/library/reporter_shared/agenda-stage-contracts.mjs";
+
+test("structured-output retries increase the token budget only after a length failure", () => {
+  assert.equal(resolveJsonRetryOutputTokens({ maxOutputTokens: 420, attempt: 1 }), 420);
+  assert.equal(resolveJsonRetryOutputTokens({ maxOutputTokens: 420, attempt: 2, error: "malformed-json" }), 840);
+  assert.equal(resolveJsonRetryOutputTokens({
+    maxOutputTokens: 420,
+    attempt: 2,
+    error: "Strata API structured_output_failed (finish_reason=length)",
+  }), 1680);
+  assert.equal(resolveJsonRetryOutputTokens({
+    maxOutputTokens: 420,
+    attempt: 3,
+    error: "increase the output budget",
+  }), 3360);
+  assert.equal(resolveJsonRetryOutputTokens({
+    maxOutputTokens: 420,
+    attempt: 9,
+    error: "structured_output_failed",
+  }), 4096);
+});
 
 test("stage3 contract accepts generated chapters for an oversized childless unit", () => {
   const grounding = {
@@ -91,7 +113,7 @@ test("stage3 grounding adjudication rechecks semantic allegations against litera
       unsupportedClaims: ["consent agenda is not in the source"],
       notes: "The first audit rejected the category.",
     },
-    llmModel: "qwen3.5:9b",
+    llmModel: DEFAULT_TEXT_MODEL,
     ollamaUrl: "http://ollama.invalid/api/chat",
   });
 
@@ -264,6 +286,116 @@ test("stage3 keeps incidental public-forum mentions from becoming forum-wide top
   assert.match(requestBody.messages[1].content, /current agenda label is the binding scope/iu);
   assert.match(requestBody.messages[1].content, /first explicit sentence that announces a different report or agenda item/iu);
   assert.match(requestBody.messages[1].content, /exception for literal consent agendas/iu);
+});
+
+test("stage3 uses agenda-package instructions instead of transcript-only wording", async (t) => {
+  const requests = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, options) => {
+    const requestBody = JSON.parse(options.body);
+    requests.push(requestBody);
+    const system = requestBody.messages?.[0]?.content || "";
+    const content = /^Audit one generated civic summary/iu.test(system)
+      ? JSON.stringify({ grounded: true, "unsupported claims": [], notes: "The agenda item is directly listed." })
+      : JSON.stringify({
+        summary: "The agenda lists a call to order as its first item.",
+        "chapter text": "Opening call to order",
+        confidence: 0.9,
+        notes: "",
+      });
+    return {
+      ok: true,
+      async json() {
+        return {
+          message: {
+            content,
+          },
+        };
+      },
+    };
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  const result = await summarizeGroundedUnit({
+    unit: {
+      "unit id": "ground_agenda_package",
+      label: "1 CALL TO ORDER",
+      "agenda item": "1",
+      "source kind": "agenda-package",
+      "source excerpt": "Agenda item 1: CALL TO ORDER",
+      "source rows": 1,
+      "duration seconds": 45,
+      substantive: false,
+    },
+    focus: "newsworthy factual civic reporting",
+    llmModel: DEFAULT_TEXT_MODEL,
+    ollamaUrl: "http://ollama.invalid/api/chat",
+    isChild: true,
+    semanticGroundingAudit: true,
+  });
+
+  assert.equal(result.summary, "The agenda lists a call to order as its first item.");
+  assert.equal(requests.length, 2);
+  assert.match(requests[0].messages[1].content, /agenda package, not a meeting transcript/iu);
+  assert.match(requests[0].messages[1].content, /bare agenda heading.*summarize it as a listed agenda item/iu);
+  assert.doesNotMatch(requests[0].messages[1].content, /Do not use agenda-label prose as a substitute for what was said/iu);
+  assert.match(requests[1].messages[1].content, /AGENDA-PACKAGE AUDIT RULE/iu);
+});
+
+test("stage3 repairs heading-only agenda-package text with agenda listing framing", async (t) => {
+  const requests = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, options) => {
+    const requestBody = JSON.parse(options.body);
+    requests.push(requestBody);
+    const system = requestBody.messages?.[0]?.content || "";
+    let content;
+    if (/^Audit one generated civic summary/iu.test(system)) {
+      content = JSON.stringify({ grounded: true, "unsupported claims": [], notes: "The candidate reports only the agenda listing." });
+    } else if (/^Adjudicate a disputed civic-summary/iu.test(system)
+      || /^Perform one final literal-source/iu.test(system)) {
+      content = JSON.stringify({ grounded: false, "unsupported claims": ["claims a meeting event"], notes: "The source only lists the heading." });
+    } else if (/agenda-package summary using neutral listing language/iu.test(system)) {
+      content = JSON.stringify({
+        summary: "The agenda lists a call to order as its first item.",
+        "chapter text": "Opening call to order",
+        confidence: 0.9,
+        notes: "",
+      });
+    } else {
+      content = JSON.stringify({
+        summary: "The council opened the meeting.",
+        "chapter text": "Council opens the meeting",
+        confidence: 0.9,
+        notes: "",
+      });
+    }
+    return { ok: true, async json() { return { message: { content } }; } };
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  const result = await summarizeGroundedUnit({
+    unit: {
+      "unit id": "ground_agenda_heading_repair",
+      label: "1 CALL TO ORDER",
+      "agenda item": "1",
+      "source kind": "agenda-package",
+      "source excerpt": "Agenda item 1: CALL TO ORDER",
+      "source rows": 1,
+      "duration seconds": 45,
+      substantive: false,
+    },
+    focus: "newsworthy factual civic reporting",
+    llmModel: DEFAULT_TEXT_MODEL,
+    ollamaUrl: "http://ollama.invalid/api/chat",
+    semanticGroundingAudit: true,
+  });
+
+  const repairRequest = requests.find((request) => /agenda-package summary using neutral listing language/iu.test(request.messages?.[0]?.content || ""));
+  assert.equal(result.summary, "The agenda lists a call to order as its first item.");
+  assert.ok(repairRequest);
+  assert.match(repairRequest.messages[0].content, /AGENDA-PACKAGE SOURCE RULE/iu);
+  assert.doesNotMatch(repairRequest.messages[1].content, /literal announcement, question, answer, or response/iu);
 });
 
 test("stage3 repairs merged discussion scope across separate transcript remarks", async (t) => {
@@ -505,6 +637,63 @@ test("stage3 treats attachment prose as document content rather than meeting dia
   assert.match(requestBody.messages[0].content, /document-only.*generation/iu);
   assert.match(requestBody.messages[1].content, /document-only generation contract/iu);
   assert.match(requestBody.messages[1].content, /neutral document framing/iu);
+});
+
+test("document actor grounding lets the literal audit resolve a nested municipal council action", async (t) => {
+  const requests = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, options) => {
+    const request = JSON.parse(options.body);
+    requests.push(request);
+    const prompt = request.messages?.[1]?.content || "";
+    const system = request.messages?.[0]?.content || "";
+    const content = /financial-claim verifier/iu.test(system)
+      ? {
+        verdict: "PASS",
+        claim_type: "none",
+        source_support: "none",
+        needs_attribution: false,
+        needs_category_qualifier: false,
+        feedback: "No financial claim is present.",
+      }
+      : /CANDIDATE_SUMMARY:/u.test(prompt)
+        ? { grounded: true, "unsupported claims": [], notes: "The source identifies the town council as passing the resolution." }
+        : {
+          summary: "The Town passed a resolution requesting changes to a provincial schedule.",
+          "chapter text": "The Town passed a resolution requesting schedule changes",
+          confidence: 0.9,
+          notes: "",
+        };
+    return {
+      ok: true,
+      async json() {
+        return { message: { content: JSON.stringify(content) } };
+      },
+    };
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  const result = await summarizeGroundedUnit({
+    unit: {
+      "unit id": "ground_nested_municipal_resolution",
+      label: "11 Correspondence received for information",
+      "source kind": "attachment-backed",
+      "source excerpt": [
+        "Attachment: Correspondence from the Mayor, Town of Riverbend",
+        "Please be advised that the Council of the Town of Riverbend, during its regular meeting, passed the following resolution requesting changes to a provincial schedule.",
+      ].join("\n"),
+      "source rows": 2,
+      "duration seconds": 0,
+      substantive: true,
+    },
+    focus: "newsworthy factual civic reporting",
+    llmModel: DEFAULT_TEXT_MODEL,
+    ollamaUrl: "http://ollama.invalid/api/chat",
+    semanticGroundingAudit: true,
+  });
+
+  assert.match(result.summary, /The Town passed a resolution/iu);
+  assert.ok(requests.some((request) => /Check every concrete claim in CANDIDATE_SUMMARY/iu.test(request.messages?.[1]?.content || "")));
 });
 
 test("stage3 detects email-only document chunks without an attachment header", async (t) => {
@@ -958,17 +1147,17 @@ test("stage3 JSON retries vary the generation after an empty model response", as
     label: "8.b Outdoor Advertising",
     summary: "The committee discussed outdoor advertising.",
     sourceExcerpt: "The committee discussed the city's outdoor advertising agreement.",
-    llmModel: "qwen3.5:9b",
+    llmModel: DEFAULT_TEXT_MODEL,
     ollamaUrl: "http://ollama.test/api/chat",
   });
 
   assert.deepEqual(result, { grounded: true, unsupportedClaims: [], notes: "" });
   assert.equal(calls, 3);
-  assert.equal(requests[0].options.num_predict, 420);
-  assert.equal(requests[1].options.num_predict, 840);
+  assert.equal(requests[0].options.num_predict, 1200);
+  assert.equal(requests[1].options.num_predict, 1600);
   assert.equal(requests[1].options.seed, 2);
   assert.equal(requests[1].options.temperature, 0.1);
-  assert.equal(requests[2].options.num_predict, 840);
+  assert.equal(requests[2].options.num_predict, 1600);
   assert.equal(requests[2].options.seed, 3);
   assert.ok(Math.abs(requests[2].options.temperature - 0.15) < 1e-9);
   assert.match(requests[2].messages[1].content, /smallest complete object/u);
@@ -4391,6 +4580,181 @@ test("stage3 repairs a financial claim rejected by the final downstream audit", 
   assert.match(result.summary, /mixed savings/u);
 });
 
+test("final downstream document repair preserves conditional support and quoted resolution status", async (t) => {
+  let financialAudits = 0;
+  let documentRepairPrompt = "";
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, options) => {
+    const request = JSON.parse(options.body);
+    const system = request.messages[0].content;
+    const prompt = request.messages[1].content;
+    if (/financial-claim verifier/iu.test(system)) {
+      financialAudits += 1;
+      const revise = financialAudits === 1 || financialAudits === 3;
+      return {
+        ok: true,
+        async json() {
+          return { message: { content: JSON.stringify({
+            verdict: revise ? "REVISE" : "PASS",
+            claim_type: "aggregate_benefits",
+            source_support: "qualified",
+            needs_attribution: true,
+            needs_category_qualifier: true,
+            feedback: revise
+              ? "The correspondence reports conditional support and no recorded passage of the quoted resolution."
+              : "The candidate preserves the source's document status and qualifications.",
+          }) } };
+        },
+      };
+    }
+    if (/CANDIDATE_SUMMARY:/u.test(prompt)) {
+      const overstatesSource = prompt.includes("The Town of Caledon submitted comments supporting funding")
+        || prompt.includes("The Township of North Glengarry passed Resolution No. 7");
+      return {
+        ok: true,
+        async json() {
+          return { message: { content: JSON.stringify({
+            grounded: !overstatesSource,
+            "unsupported claims": overstatesSource
+              ? [
+                "The Town's support was conditional on funding and governance measures.",
+                "The source includes Resolution No. 7 text but does not record that the Township passed or adopted it.",
+              ]
+              : [],
+            notes: overstatesSource ? "Preserve the support condition and the quoted resolution's unrecorded disposition." : "The source status and conditions are preserved.",
+          }) } };
+        },
+      };
+    }
+    if (/Document-only grounding repair attempt/iu.test(prompt)) {
+      documentRepairPrompt = prompt;
+      return {
+        ok: true,
+        async json() {
+          return { message: { content: JSON.stringify({
+            summary: "The Caledon correspondence makes support conditional on specified funding and governance measures. The North Glengarry letter includes Resolution No. 7 text opposing proposed expropriation and crossing provisions.",
+            "chapter text": "Conditional comments and quoted resolution text",
+            confidence: 0.9,
+            notes: "",
+          }) } };
+        },
+      };
+    }
+    const summary = /Final financial-claim retry/iu.test(prompt)
+      ? "The Town of Caledon submitted comments supporting funding, technical support, liability protections, and consultation on standards. The Township of North Glengarry passed Resolution No. 7 opposing proposed expropriation and crossing provisions."
+      : /Financial-claim retry/iu.test(prompt)
+        ? "The correspondence reports a $100,000 funding requirement and says support for the proposed measures depends on specified conditions."
+        : "The correspondence reports a $100,000 funding requirement, describes conditional support, and includes resolution text stating opposition to the proposed provisions.";
+    return {
+      ok: true,
+      async json() {
+        return { message: { content: JSON.stringify({
+          summary,
+          "chapter text": "Correspondence comments and resolution",
+          confidence: 0.9,
+          notes: "",
+        }) } };
+      },
+    };
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  const result = await summarizeGroundedUnit({
+    unit: {
+      "unit id": "ground_document_final_status_repair",
+      label: "11.i Correspondence received for information",
+      "source kind": "attachment-backed",
+      "source excerpt": [
+        "Attachment: Municipal correspondence information package",
+        "The correspondence reports a $100,000 provincial funding requirement.",
+        "The Town's comments state that support for the proposed measures is conditional on provincial funding and governance protections.",
+        "The package includes Township Resolution No. 7 text opposing proposed expropriation and crossing provisions; this bounded source does not record a vote or disposition.",
+      ].join("\n"),
+      "source rows": 3,
+      "duration seconds": 0,
+      substantive: true,
+    },
+    focus: "newsworthy factual civic reporting",
+    llmModel: "qwen3.5:9b",
+    ollamaUrl: "http://ollama.invalid/api/chat",
+    semanticGroundingAudit: true,
+  });
+
+  assert.ok(documentRepairPrompt);
+  assert.match(documentRepairPrompt, /If a document makes support.*conditional on specified measures, keep the condition in the same claim/iu);
+  assert.match(documentRepairPrompt, /When correspondence quotes or attaches a numbered resolution.*not evidence that the originating body passed or adopted/iu);
+  assert.match(result.summary, /makes support conditional/u);
+  assert.match(result.summary, /letter includes Resolution No\. 7 text/u);
+  assert.doesNotMatch(result.summary, /passed Resolution No\. 7/iu);
+  assert.equal(financialAudits, 3);
+});
+
+test("static attachment summaries do not infer current meeting action from agenda identity", async (t) => {
+  let generationCalls = 0;
+  let generationPrompt = "";
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, options) => {
+    const request = JSON.parse(options.body);
+    const prompt = request.messages[1].content;
+    if (/CANDIDATE_SUMMARY:/u.test(prompt)) {
+      const overstatesMeetingAction = /Council approved the draft budget documents/u.test(prompt);
+      return {
+        ok: true,
+        async json() {
+          return { message: { content: JSON.stringify({
+            grounded: !overstatesMeetingAction,
+            "unsupported claims": overstatesMeetingAction ? ["The attachment does not record a current meeting approval or discussion."] : [],
+            notes: overstatesMeetingAction ? "The source is a static attachment without a recorded meeting action." : "The candidate describes attachment content only.",
+          }) } };
+        },
+      };
+    }
+
+    generationCalls += 1;
+    if (generationCalls === 1) generationPrompt = prompt;
+    const summary = generationCalls === 1
+      ? "Council approved the draft budget documents after discussing departmental allocations."
+      : "The attachment lists draft budget materials and department-level budget tables.";
+    return {
+      ok: true,
+      async json() {
+        return { message: { content: JSON.stringify({
+          summary,
+          "chapter text": "Draft budget material",
+          confidence: 0.9,
+          notes: "",
+        }) } };
+      },
+    };
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  const result = await summarizeGroundedUnit({
+    unit: {
+      "unit id": "ground_static_attachment_action_boundary",
+      label: "3.a Draft Budget Documents",
+      "source kind": "attachment-backed",
+      "source excerpt": [
+        "Agenda item 3.a: Draft Budget Documents",
+        "Attachment: draft-budget.pdf",
+        "Table of Contents: Summary Budget Analysis; Detail Budget Analysis by Department; Tax Levy Impact; Staffing Requests",
+      ].join("\n"),
+      "source rows": 3,
+      "duration seconds": 0,
+      substantive: true,
+    },
+    focus: "newsworthy factual civic reporting",
+    llmModel: "qwen3.5:9b",
+    ollamaUrl: "http://ollama.invalid/api/chat",
+    semanticGroundingAudit: true,
+  });
+
+  assert.match(generationPrompt, /agenda label or attachment title identifies the material, not a current meeting action/iu);
+  assert.match(generationPrompt, /Assign current meeting actions only from explicit bounded transcript evidence/iu);
+  assert.match(result.summary, /attachment lists draft budget materials/u);
+  assert.doesNotMatch(result.summary, /Council approved/u);
+});
+
 test("stage3 drops a repeated financial framing on the final bounded repair", async (t) => {
   let generationCalls = 0;
   let auditCalls = 0;
@@ -5058,16 +5422,30 @@ test("stage3 scopes a mixed parent span at the next structured document identity
   const result = scopeSourceAtStructuredHandoff(
     {
       label: "12.d Minutes of the Corporate Services Committee meeting held on July 10, 2025",
-      "source excerpt": "The Corporate Services Committee minutes were introduced and the motion carried. Community Services Committee. The July 16 minutes were then reviewed.",
+      "source excerpt": "The Corporate Services Committee minutes were introduced and the motion carried. Community Services Committee meeting held on July 16, 2025. The July 16 minutes were then reviewed.",
     },
     {
       label: "12.e Minutes of the Community Services Committee meeting held on July 16, 2025",
     },
   );
   assert.equal(result.changed, true);
-  assert.equal(result.phrase, "Community Services Committee");
+  assert.equal(result.phrase, "Community Services Committee meeting held on July 16, 2025");
   assert.match(result.source, /Corporate Services Committee minutes/u);
   assert.doesNotMatch(result.source, /July 16/u);
+});
+
+test("stage3 does not cut minutes chronology at a generic reference to another meeting of the same body", () => {
+  const result = scopeSourceAtStructuredHandoff(
+    {
+      label: "4.d Minutes of the Regular Council meeting held on November 30, 2026",
+      "source excerpt": "Council reviewed the November 19 and November 20 minutes of the Special Council. Council then returned to the regular meeting business.",
+    },
+    {
+      label: "4.e Minutes of the Special Council meeting held on December 2, 2026",
+    },
+  );
+  assert.equal(result.changed, false);
+  assert.match(result.source, /returned to the regular meeting business/u);
 });
 
 test("stage3 scopes a correspondence span before an explicit numbered next-item handoff", () => {
@@ -5542,4 +5920,878 @@ test("stage3 preserves qualified support when the same source block contains inf
   assert.match(requestBody.messages[1].content, /same source block contains qualified support/iu);
   assert.match(requestBody.messages[1].content, /never use unconditional past-tense 'supported'/iu);
   assert.match(requestBody.messages[1].content, /said they would support the proposal while requesting more information/iu);
+});
+
+test("stage3 omits conflicting totals from document prose after a quantified source contradiction", async (t) => {
+  const requests = [];
+  let groundingAudits = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, options) => {
+    const request = JSON.parse(options.body);
+    const prompt = request.messages?.[1]?.content || "";
+    requests.push(request);
+    let content;
+    if (/Audit the financial meaning of a civic headline or summary/iu.test(prompt)) {
+      content = {
+        verdict: "PASS",
+        claim_type: "requested_funding_or_cost",
+        source_support: "direct",
+        needs_attribution: false,
+        needs_category_qualifier: false,
+        feedback: "The numeric claim is source-supported for financial-direction review.",
+      };
+    } else if (/Check every concrete claim in CANDIDATE_SUMMARY/iu.test(prompt)) {
+      groundingAudits += 1;
+      content = groundingAudits === 1
+        ? {
+          grounded: false,
+          "unsupported claims": ["The proposal recommends an annual commitment of $35,000 over five years, totaling $175,000."],
+          notes: "Source states the county is asked to contribute $350,000 total ($35,000 annually), not a shared $175,000 total. Candidate incorrectly claims the proposal recommends $175,000 as the shared total.",
+        }
+        : { grounded: true, "unsupported claims": [], notes: "The repaired qualitative summary omits the conflicting totals." };
+    } else if (/Numeric-conflict source-only repair/iu.test(prompt)) {
+      content = {
+        summary: "The document describes a proposed shared sponsorship of a Family Reflection Room at a regional hospice residence.",
+        "chapter text": "Shared sponsorship of a hospice Family Reflection Room",
+        confidence: 0.9,
+        notes: "",
+      };
+    } else {
+      content = {
+        summary: "The proposal recommends an annual commitment of $35,000 over five years, totaling $175,000 toward the shared sponsorship.",
+        "chapter text": "Shared sponsorship: $35,000 annually for five years",
+        confidence: 0.9,
+        notes: "",
+      };
+    }
+    return {
+      ok: true,
+      async json() {
+        return { message: { content: JSON.stringify(content) } };
+      },
+    };
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  const result = await summarizeGroundedUnit({
+    unit: {
+      "unit id": "ground_document_conflicting_totals",
+      label: "2027 Draft Budget",
+      "structured attachment title": "2027 Draft Budget",
+      "source kind": "attachment-backed",
+      "source excerpt": [
+        "Attachment: 2027 Draft Budget.pdf",
+        "Description: Grey County is asked to partner with Bruce County by contributing $350,000 to a shared sponsorship.",
+        "Justification: It is recommended that Grey County commit $35,000 annually over five years, for a total contribution of $175,000, toward the shared sponsorship.",
+      ].join("\n"),
+      "source rows": 3,
+      "duration seconds": 0,
+      substantive: true,
+    },
+    focus: "newsworthy factual civic reporting",
+    llmModel: DEFAULT_TEXT_MODEL,
+    ollamaUrl: "http://ollama.invalid/api/chat",
+    semanticGroundingAudit: true,
+  });
+
+  const repair = requests.find((request) => /Numeric-conflict source-only repair/iu.test(request.messages?.[1]?.content || ""));
+  assert.ok(repair);
+  assert.match(repair.messages[1].content, /DOCUMENT FACT AND RELATIONSHIP SCOPE/iu);
+  assert.match(repair.messages[1].content, /differing totals for the same contribution/iu);
+  assert.doesNotMatch(repair.messages[1].content, /\$350,000|\$35,000|\$175,000/iu);
+  assert.match(result.summary, /proposed shared sponsorship/iu);
+  assert.doesNotMatch(result.summary, /\$|\d/u);
+  assert.equal(groundingAudits, 2);
+});
+
+test("stage3 routes numeric amount conflation to document-safe qualitative repair", async (t) => {
+  const requests = [];
+  let groundingAudits = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, options) => {
+    const request = JSON.parse(options.body);
+    const prompt = request.messages?.[1]?.content || "";
+    requests.push(request);
+    let content;
+    if (/Audit the financial meaning of a civic headline or summary/iu.test(prompt)) {
+      content = {
+        verdict: "PASS",
+        claim_type: "requested_funding_or_cost",
+        source_support: "direct",
+        needs_attribution: false,
+        needs_category_qualifier: false,
+        feedback: "The financial claim is source-supported for direction review.",
+      };
+    } else if (/Check every concrete claim in CANDIDATE_SUMMARY/iu.test(prompt)) {
+      groundingAudits += 1;
+      content = groundingAudits === 1
+        ? {
+          grounded: false,
+          "unsupported claims": ["The candidate conflates numeric amounts from the table and detailed recommendation."],
+          notes: "Candidate claims $0 in table rows and a $35,000 annual contribution. The source separates the summary table from the detailed recommendation, and the description's $350,000 amount differs from the justification's $175,000 total. The candidate conflates the table amount with the recommendation without clarifying the distinction.",
+        }
+        : { grounded: true, "unsupported claims": [], notes: "The qualitative summary omits the conflicting numeric details." };
+    } else if (/Numeric-conflict source-only repair/iu.test(prompt)) {
+      content = {
+        summary: "The document describes a proposed shared sponsorship of a Family Reflection Room at a regional hospice residence.",
+        "chapter text": "Shared sponsorship of a hospice Family Reflection Room",
+        confidence: 0.9,
+        notes: "",
+      };
+    } else {
+      content = {
+        summary: "The document lists the Saugeen Hospice commitment as a budget consideration for 2027 and 2028 with $0 amounts in the table rows. The text recommends a contribution of $35,000 annually over five years toward a shared sponsorship of the Family Reflection Room. The investment would secure joint naming rights and support regional hospice development.",
+        "chapter text": "Saugeen Hospice commitment: $35,000 annually over five years",
+        confidence: 0.9,
+        notes: "",
+      };
+    }
+    return {
+      ok: true,
+      async json() {
+        return { message: { content: JSON.stringify(content) } };
+      },
+    };
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  const result = await summarizeGroundedUnit({
+    unit: {
+      "unit id": "ground_document_amount_conflation",
+      label: "2027 Draft Budget",
+      "structured attachment title": "2027 Draft Budget",
+      "source kind": "attachment-backed",
+      "source excerpt": [
+        "Summary table: Saugeen Hospice 5 Year Commitment: $0 in 2027 and $0 in 2028.",
+        "Description: Grey County is asked to partner with Bruce County in sponsoring the Family Reflection Room at the new Saugeen Hospice Residence by contributing $350,000.",
+        "Justification: It is recommended that Grey County commit $35,000 annually over five years, for a total contribution of $175,000, toward the shared sponsorship.",
+      ].join("\n"),
+      "source rows": 3,
+      "duration seconds": 0,
+      substantive: true,
+    },
+    focus: "newsworthy factual civic reporting",
+    llmModel: DEFAULT_TEXT_MODEL,
+    ollamaUrl: "http://ollama.invalid/api/chat",
+    semanticGroundingAudit: true,
+  });
+
+  const repair = requests.find((request) => /Numeric-conflict source-only repair/iu.test(request.messages?.[1]?.content || ""));
+  assert.ok(repair);
+  assert.match(repair.messages[1].content, /independently supported nonnumeric/iu);
+  assert.doesNotMatch(repair.messages[1].content, /a motion to remove an expenditure/iu);
+  assert.doesNotMatch(repair.messages[1].content, /\$350,000|\$35,000|\$175,000|2027|2028/iu);
+  assert.match(result.summary, /shared sponsorship/iu);
+  assert.doesNotMatch(result.summary, /\$|\d/u);
+  assert.equal(groundingAudits, 2);
+});
+
+test("stage3 preserves a bare carried disposition without inventing a body or truncated correspondence content", async (t) => {
+  const requests = [];
+  let groundingAudits = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, options) => {
+    const request = JSON.parse(options.body);
+    const prompt = request.messages?.[1]?.content || "";
+    const system = request.messages?.[0]?.content || "";
+    requests.push(request);
+    let content;
+    if (/financial-claim verifier/iu.test(system)) {
+      content = { verdict: "PASS", feedback: "No financial claim is present." };
+    } else if (prompt.includes("Check every concrete claim in CANDIDATE_SUMMARY")) {
+      groundingAudits += 1;
+      content = groundingAudits === 1
+        ? {
+          grounded: false,
+          "unsupported claims": [
+            "The source records the resolution as carried but does not identify Council as the deciding body.",
+            "The correspondence excerpt ends before its request is stated, so the claimed amendment request is unsupported.",
+          ],
+          notes: "The source only records 'Carried' without naming which body carried the resolution. The correspondence text is truncated before it confirms the specific request or subject matter.",
+        }
+        : { grounded: true, "unsupported claims": [], notes: "The summary preserves the recorded disposition and omits content beyond the truncated correspondence excerpt." };
+    } else if (prompt.includes("Conservative procedural-transition actor repair attempt")) {
+      content = {
+        summary: "The shoreline protection resolution was carried.",
+        "chapter text": "Shoreline protection resolution carried",
+        confidence: 0.9,
+        notes: "",
+      };
+    } else {
+      content = {
+        summary: "Council carried the shoreline protection resolution. A Lakeshore letter asks the minister to amend the Coastal Protection Act.",
+        "chapter text": "Council carries shoreline resolution and Lakeshore requests an amendment",
+        confidence: 0.9,
+        notes: "",
+      };
+    }
+    return {
+      ok: true,
+      async json() {
+        return { message: { content: JSON.stringify(content) } };
+      },
+    };
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  const result = await summarizeGroundedUnit({
+    unit: {
+      "unit id": "ground_bare_disposition_and_truncated_attachment",
+      label: "Regional correspondence and resolution",
+      "source excerpt": [
+        "Resolution: support the shoreline protection initiative. Disposition: Carried.",
+        "Correspondence from the Town of Lakeshore to the minister: [bounded excerpt ends before the letter body].",
+      ].join("\n"),
+      "source rows": 3,
+      "duration seconds": 45,
+      substantive: true,
+    },
+    focus: "newsworthy factual civic reporting",
+    llmModel: DEFAULT_TEXT_MODEL,
+    ollamaUrl: "http://ollama.invalid/api/chat",
+    semanticGroundingAudit: true,
+  });
+
+  const repair = requests.find((request) => /Conservative procedural-transition actor repair attempt/iu.test(request.messages?.[1]?.content || ""));
+  assert.ok(repair);
+  assert.match(repair.messages[0].content, /bare disposition.*'Carried'.*without naming which body/iu);
+  assert.match(repair.messages[1].content, /correspondence details/iu);
+  assert.match(repair.messages[1].content, /STRUCTURED ACTOR\/ACTION REJECTION: motion disposition: actor council is paired with action carry in the candidate, but not in the bounded source/iu);
+  assert.equal(result.summary, "The shoreline protection resolution was carried.");
+  assert.doesNotMatch(result.summary, /Council|Lakeshore|minister|amend/iu);
+  assert.equal(groundingAudits, 2);
+});
+
+test("stage3 repairs minutes attendance and vote conflicts by phase and explicit tally", async (t) => {
+  const requests = [];
+  let repaired = false;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, options) => {
+    const request = JSON.parse(options.body);
+    const prompt = request.messages?.[1]?.content || "";
+    const system = request.messages?.[0]?.content || "";
+    requests.push(request);
+    let content;
+    if (/financial-claim verifier/iu.test(system)) {
+      content = { verdict: "PASS", feedback: "No financial claim is present." };
+    } else if (prompt.includes("Minutes attendance-and-vote timeline repair")) {
+      repaired = true;
+      content = {
+        summary: "The motion to move into closed session for Council orientation carried with three votes in favour and two opposed. Council returned to open session at 1:58 p.m.; no direction was provided on the six orientation matters.",
+        "chapter text": "The orientation motion carried 3-2; no direction was provided.",
+        confidence: 0.9,
+        notes: "",
+      };
+    } else if (/CANDIDATE_SUMMARY:/u.test(prompt) && /audit|adjudicat|literal/iu.test(system)) {
+      content = repaired
+        ? { grounded: true, "unsupported claims": [], notes: "The source supports the motion, explicit tally, and chronological report-out." }
+        : {
+          grounded: false,
+          "unsupported claims": [
+            "The candidate claims Councillor Carder was absent, but the source lists Carder as present.",
+            "The candidate claims Councillor Hamley was absent, but the source only lists Kukreja and Middlebro' as absent.",
+            "The candidate claims four votes in favour, but the source records three votes in favour.",
+          ],
+          notes: "The roster and phase-specific attendance conflict; the source's written tally is three in favour and two opposed.",
+        };
+    } else {
+      content = {
+        summary: "Councillor Carder and Councillor Hamley were absent. The closed-session motion carried with four votes in favour and one opposed.",
+        "chapter text": "Carder and Hamley absent; motion carried 4-1",
+        confidence: 0.9,
+        notes: "",
+      };
+    }
+    return {
+      ok: true,
+      async json() {
+        return { message: { content: JSON.stringify(content) } };
+      },
+    };
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  const result = await summarizeGroundedUnit({
+    unit: {
+      "unit id": "ground_minutes_timeline",
+      label: "4 Minutes of the Special Council meeting held on April 14, 2025",
+      "source kind": "attachment-backed",
+      substantive: true,
+      "source excerpt": [
+        "MEMBERS PRESENT: Councillor Carder.",
+        "MEMBERS ABSENT/REGRETS: Councillor Hamley, Councillor Kukreja, Councillor Middlebro'.",
+        "Mayor called the meeting to order. All Council members listed above were present except for Councillor Carder.",
+        "Moved by Councillor O'Leary. Seconded by Councillor Robertson.",
+        "THAT Council move into Closed Session to consider six matters regarding Council orientation.",
+        "Prior to a vote on the motion, Deputy Mayor Greig requested a recorded vote.",
+        "The resolution was carried with three (3) votes in favour and two (2) votes opposed.",
+        "Mayor advised that Council returned to the open session at 1:58 p.m. Councillor Carder joined during the Closed Session.",
+        "During the Closed Session, City Council discussed six matters regarding Council orientation, and no direction was provided.",
+      ].join("\n"),
+      "source rows": 8,
+      "duration seconds": 0,
+    },
+    focus: "newsworthy factual civic reporting",
+    llmModel: DEFAULT_TEXT_MODEL,
+    ollamaUrl: "http://ollama.invalid/api/chat",
+    semanticGroundingAudit: true,
+  });
+
+  const repair = requests.find((request) => /Minutes attendance-and-vote timeline repair/iu.test(request.messages?.[1]?.content || ""));
+  assert.ok(repair);
+  assert.match(repair.messages[0].content, /keep each statement scoped to its phase/iu);
+  assert.match(repair.messages[0].content, /explicit written aggregate tally exactly/iu);
+  assert.match(repair.messages[1].content, /Do not calculate a tally from flattened table columns/iu);
+  assert.match(repair.messages[0].content, /omit all individual attendee names and attendance statements/iu);
+  assert.match(repair.messages[0].content, /omit all individual Council member names, attendance roster facts, and attendance statements from both the summary and chapter text/iu);
+  assert.match(repair.messages[0].content, /Do not choose between conflicting audit readings/iu);
+  assert.match(repair.messages[0].content, /omit every named voter and vote assignment/iu);
+  assert.match(repair.messages[1].content, /If the audit disputes the request's exact timing, omit the request and its actor\/timing entirely/iu);
+  assert.match(result.summary, /three votes in favour and two opposed/iu);
+  assert.doesNotMatch(result.summary, /Carder|Hamley|four votes/iu);
+});
+
+test("all minutes grounding audits apply attendance-phase and flattened-vote rules without document-only mode", async (t) => {
+  const requests = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, options) => {
+    const request = JSON.parse(options.body);
+    requests.push(request);
+    return {
+      ok: true,
+      async json() {
+        return { message: { content: JSON.stringify({
+          grounded: true,
+          "unsupported claims": [],
+          notes: "",
+          claims: [],
+        }) } };
+      },
+    };
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  const sourceExcerpt = [
+    "MEMBERS PRESENT: Councillor Carder.",
+    "MEMBERS ABSENT/REGRETS: Councillor Hamley.",
+    "Mayor called the meeting to order. All Council members listed above were present except for Councillor Carder.",
+    "Moved by Councillor O'Leary. Seconded by Councillor Robertson.",
+    "THAT Council move into Closed Session.",
+    "Prior to a vote on the motion, Deputy Mayor Greig requested a recorded vote.",
+    "Councillor Carder joined during the Closed Session.",
+    "The resolution was carried with three (3) votes in favour and two (2) votes opposed.",
+  ].join("\n");
+  const options = {
+    label: "Minutes of the Special Council meeting held on December 2, 2026",
+    summary: "The motion carried with three votes in favour and two opposed.",
+    sourceExcerpt,
+    llmModel: DEFAULT_TEXT_MODEL,
+    ollamaUrl: "http://ollama.invalid/api/chat",
+    documentSourceOnly: false,
+  };
+
+  await auditGroundedSummaryLlm(options);
+  await adjudicateGroundedSummaryLlm(options);
+  await confirmLiteralGroundingLlm(options);
+  await verifyCandidateClaimsWithLiteralEvidenceLlm(options);
+
+  assert.equal(requests.length, 4);
+  for (const request of requests) {
+    const prompt = request.messages?.[1]?.content || "";
+    assert.match(prompt, /A roster heading does not override a nearby call-to-order exception/iu);
+    assert.match(prompt, /all listed members or staff were present except a named person/iu);
+    assert.match(prompt, /motion was introduced, the request followed, and the vote came later/iu);
+    assert.match(prompt, /explicit narrative tally paired with a motion is the authoritative aggregate count/iu);
+    assert.match(prompt, /do not recount X marks from flattened PDF table text/iu);
+  }
+});
+
+test("minutes chronology tie-breaker accepts phase-qualified attendance and faithful motion paraphrase", async (t) => {
+  const requests = [];
+  let tieBreakerUsed = false;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, options) => {
+    const request = JSON.parse(options.body);
+    const prompt = request.messages?.[1]?.content || "";
+    const system = request.messages?.[0]?.content || "";
+    requests.push(request);
+    let content;
+    if (/financial-claim verifier/iu.test(system)) {
+      content = { verdict: "PASS", feedback: "No financial claim is present." };
+    } else if (/Resolve a disputed grounding check for meeting minutes/iu.test(system)) {
+      tieBreakerUsed = true;
+      content = { grounded: true, "unsupported claims": [], notes: "Attendance statements are phase-scoped and the motion wording is equivalent." };
+    } else if (/CANDIDATE_SUMMARY:/u.test(prompt) && /audit|adjudicat|literal/iu.test(system)) {
+      content = {
+        grounded: false,
+        "unsupported claims": [
+          "Carder was absent at call to order although he appears under MEMBERS PRESENT.",
+          "Greig was absent upon return although he appears under MEMBERS PRESENT.",
+          "Enter closed session differs from move into closed session.",
+        ],
+        notes: "The audit did not apply the minutes' phase-specific exceptions or motion wording.",
+      };
+    } else if (/chapter headline/iu.test(system)) {
+      content = { title: "Closed Session Motion Carried" };
+    } else {
+      content = {
+        summary: "Carder was absent at call to order and joined during closed session. After the motion was introduced, a recorded vote was requested before the vote that moved Council into closed session, and the motion carried 3-2. Deputy Mayor Greig was absent upon return to open session.",
+        "chapter text": "The motion to enter closed session carried 3-2.",
+        confidence: 0.9,
+        notes: "",
+      };
+    }
+    return {
+      ok: true,
+      async json() {
+        return { message: { content: JSON.stringify(content) } };
+      },
+    };
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  const result = await summarizeGroundedUnit({
+    unit: {
+      "unit id": "ground_minutes_phase_tie_breaker",
+      label: "Minutes of the Special Council meeting held on December 2, 2026",
+      substantive: true,
+      "source excerpt": [
+        "MEMBERS PRESENT: Councillor Carder; Deputy Mayor Greig.",
+        "Mayor Thomas called the meeting to order.",
+        "All Council members listed above were present except for Councillor Carder.",
+        "Moved by Councillor O'Leary. Seconded by Councillor Robertson.",
+        "THAT Council now moved into Closed Session.",
+        "Prior to a vote on the motion, Deputy Mayor Greig requested a recorded vote.",
+        "The resolution was carried with three (3) votes in favour and two (2) votes opposed.",
+        "Mayor Thomas advised that Council returned to the open session. All members listed above were present except for Deputy Mayor Greig. Councillor Carder joined during the Closed Session.",
+      ].join("\n"),
+      "source rows": 7,
+      "duration seconds": 0,
+    },
+    focus: "newsworthy factual civic reporting",
+    llmModel: DEFAULT_TEXT_MODEL,
+    ollamaUrl: "http://ollama.invalid/api/chat",
+    semanticGroundingAudit: true,
+  });
+
+  assert.equal(tieBreakerUsed, true);
+  const tieBreaker = requests.find((request) => /Resolve a disputed grounding check for meeting minutes/iu.test(request.messages?.[0]?.content || ""));
+  assert.ok(tieBreaker);
+  assert.match(tieBreaker.messages[1].content, /A later report-out exception defines attendance upon return to open session/iu);
+  assert.match(tieBreaker.messages[1].content, /motion was introduced, the request followed, and the vote came later/iu);
+  assert.match(tieBreaker.messages[1].content, /A request made before a motion to move into closed session is voted on is before the closed-session transition/iu);
+  assert.match(tieBreaker.messages[1].content, /motion to enter closed session/iu);
+  assert.match(tieBreaker.messages[1].content, /immediately following bare disposition 'Carried'/iu);
+  assert.match(result.summary, /Carder was absent at call to order/iu);
+});
+
+test("stage3 repairs a collective by-law disposition without transferring report-out direction", async (t) => {
+  const requests = [];
+  let repaired = false;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, options) => {
+    const request = JSON.parse(options.body);
+    const prompt = request.messages?.[1]?.content || "";
+    const system = request.messages?.[0]?.content || "";
+    requests.push(request);
+    let content;
+    if (/financial-claim verifier/iu.test(system)) {
+      content = { verdict: "PASS", feedback: "No financial claim is present." };
+    } else if (/Minutes report-out and collective-disposition repair/iu.test(prompt)) {
+      repaired = true;
+      content = {
+        summary: "The closed-session report-out recorded direction to staff on board and committee appointments. Councillors Kukreja and Middlebro' moved and seconded one motion to pass By-laws 2026-125 through 2026-128, which carried.",
+        "chapter text": "One carried motion passed four listed by-laws",
+        confidence: 0.9,
+        notes: "",
+      };
+    } else if (/CANDIDATE_SUMMARY:/u.test(prompt) && /audit|adjudicat|literal/iu.test(system)) {
+      content = repaired
+        ? { grounded: true, "unsupported claims": [], notes: "The report-out bullet and collective motion support the repaired wording." }
+        : {
+          grounded: false,
+          "unsupported claims": [
+            "The source does not state direction was provided to staff.",
+            "The source lists four separate by-laws and one collective motion; the candidate attributes individual dispositions to each by-law instead of the collective motion.",
+          ],
+          notes: "The report-out bullet records direction, and the single carried motion names all four by-laws.",
+        };
+    } else {
+      content = {
+        summary: "The minutes say direction was provided to staff on board appointments. By-law No. 2026-125 passed to confirm proceedings; By-law No. 2026-126 passed to appoint an acting Mayor; By-law No. 2026-127 passed to update the Deputy Clerk role; By-law No. 2026-128 passed to appoint an Integrity Commissioner. One motion to pass all four by-laws carried.",
+        "chapter text": "Four by-laws passed under one motion",
+        confidence: 0.9,
+        notes: "",
+      };
+    }
+    return {
+      ok: true,
+      async json() {
+        return { message: { content: JSON.stringify(content) } };
+      },
+    };
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  const result = await summarizeGroundedUnit({
+    unit: {
+      "unit id": "ground_minutes_collective_bylaws",
+      label: "4.d Minutes of the Regular Council meeting held on November 30, 2026",
+      "source kind": "attachment-backed",
+      substantive: true,
+      "source excerpt": [
+        "During the Closed Session, City Council discussed one matter regarding board and committee public appointments, and direction was provided to staff.",
+        "21.a By-law No. 2026-125: confirm the proceedings.",
+        "21.b By-law No. 2026-126: appoint a member to act in place of the Mayor.",
+        "21.c By-law No. 2026-127: amend the Appointed Officers By-law regarding a Deputy Clerk.",
+        "21.d By-law No. 2026-128: appoint an Integrity Commissioner.",
+        "Moved by Councillor Kukreja. Seconded by Councillor Middlebro'.",
+        "THAT By-law Numbers 2026-125, 2026-126, 2026-127, and 2026-128 be passed and enacted.",
+        "Carried.",
+      ].join("\n"),
+      "source rows": 8,
+      "duration seconds": 0,
+    },
+    focus: "newsworthy factual civic reporting",
+    llmModel: DEFAULT_TEXT_MODEL,
+    ollamaUrl: "http://ollama.invalid/api/chat",
+    semanticGroundingAudit: true,
+  });
+
+  const repair = requests.find((request) => /Minutes report-out and collective-disposition repair/iu.test(request.messages?.[1]?.content || ""));
+  assert.ok(repair);
+  assert.match(repair.messages[0].content, /one motion names multiple by-law numbers/iu);
+  assert.match(repair.messages[0].content, /Keep each closed-session report-out bullet attached to its own matter/iu);
+  const generation = requests.find((request) => /AGENDA_LABEL: 4\.d Minutes of the Regular Council meeting/iu.test(request.messages?.[1]?.content || ""));
+  assert.ok(generation);
+  assert.match(generation.messages[1].content, /one carried motion covering the full named list/iu);
+  assert.equal(repaired, true);
+  assert.match(result.summary, /direction to staff/iu);
+  assert.match(result.summary, /one motion to pass By-laws 2026-125 through 2026-128/iu);
+  assert.doesNotMatch(result.summary, /By-law No\. 2026-125 passed to|By-law No\. 2026-126 passed to/iu);
+});
+
+test("minutes actor repair keeps a carried motion separate from its board appointment subject", async (t) => {
+  const requests = [];
+  let repaired = false;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, options) => {
+    const request = JSON.parse(options.body);
+    const prompt = request.messages?.[1]?.content || "";
+    const system = request.messages?.[0]?.content || "";
+    requests.push(request);
+    let content;
+    if (/financial-claim verifier/iu.test(system)) {
+      content = { verdict: "PASS", feedback: "No financial claim is present." };
+    } else if (/Minutes attendance-and-vote timeline repair/iu.test(prompt)) {
+      repaired = true;
+      content = {
+        summary: "The closed-session report-out recorded direction to staff on board appointments. A motion to pass the four listed by-laws, moved by Councillor Kukreja and seconded by Councillor Middlebro', carried.",
+        "chapter text": "Closed-session report-out and by-law motion",
+        confidence: 0.9,
+        notes: "",
+      };
+    } else if (/Document-only grounding repair attempt/iu.test(prompt)) {
+      repaired = true;
+      content = {
+        summary: "The closed-session report-out recorded direction to staff on board appointments. A motion to pass the four listed by-laws, moved by Councillor Kukreja and seconded by Councillor Middlebro', carried.",
+        "chapter text": "Closed-session report-out and by-law motion",
+        confidence: 0.9,
+        notes: "",
+      };
+    } else if (/Resolve a disputed grounding check for meeting minutes/iu.test(system)) {
+      content = { grounded: false, "unsupported claims": ["The source does not pair the Board with approval."], notes: "The motion outcome belongs to the moved motion." };
+    } else if (/CANDIDATE_SUMMARY:/u.test(prompt) && /audit|adjudicat|literal/iu.test(system)) {
+      content = repaired
+        ? { grounded: true, "unsupported claims": [], notes: "The report-out direction and carried motion are source-grounded." }
+        : { grounded: false, "unsupported claims": ["The candidate assigns approval to the Board."], notes: "The source records one carried motion." };
+    } else {
+      content = {
+        summary: "The Board approved four by-laws appointing members to boards and committees.",
+        "chapter text": "Board approves appointments",
+        confidence: 0.9,
+        notes: "",
+      };
+    }
+    return {
+      ok: true,
+      async json() {
+        return { message: { content: JSON.stringify(content) } };
+      },
+    };
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  const result = await summarizeGroundedUnit({
+      unit: {
+      "unit id": "ground_minutes_board_actor",
+      label: "4.d Minutes of the Regular Council meeting held on November 30, 2026",
+      "agenda item": "4.d",
+      "source kind": "attachment-backed",
+      substantive: true,
+      "source excerpt": [
+        "During the Closed Session, City Council discussed one matter respecting board and committee public appointments, and direction was provided to staff.",
+        "Moved by Councillor Kukreja. Seconded by Councillor Middlebro'.",
+        "THAT By-law Numbers 2026-125, 2026-126, 2026-127, and 2026-128 be passed and enacted.",
+        "Carried.",
+      ].join("\n"),
+      "source rows": 12,
+      "duration seconds": 240,
+    },
+    isChild: true,
+    focus: "newsworthy factual civic reporting",
+    llmModel: DEFAULT_TEXT_MODEL,
+    ollamaUrl: "http://ollama.invalid/api/chat",
+    semanticGroundingAudit: true,
+  });
+
+  const repair = requests.find((request) => /Minutes attendance-and-vote timeline repair/iu.test(request.messages?.[1]?.content || ""));
+  assert.ok(repair);
+  assert.match(repair.messages[1].content, /AGENDA_LABEL: 4\.d\b/iu);
+  assert.match(repair.messages[1].content, /STRUCTURED_ITEM_IDENTITY: 4\.d Minutes of the Regular Council meeting/iu);
+  assert.match(repair.messages[0].content, /HARD MINUTES-ACTOR REPAIR/iu);
+  assert.match(repair.messages[1].content, /Do not use the topic body as an approving actor/iu);
+  assert.equal(repaired, true);
+  assert.match(result.summary, /report-out recorded direction to staff/iu);
+  assert.match(result.summary, /motion to pass the four listed by-laws.*carried/iu);
+  assert.doesNotMatch(result.summary, /The Board approved/iu);
+});
+
+test("parent minutes keep adoption in the carried motion instead of assigning it to Council", async (t) => {
+  const requests = [];
+  let repaired = false;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, options) => {
+    const request = JSON.parse(options.body);
+    const prompt = request.messages?.[1]?.content || "";
+    const system = request.messages?.[0]?.content || "";
+    requests.push(request);
+    let content;
+    if (/financial-claim verifier/iu.test(system)) {
+      content = { verdict: "PASS", feedback: "No financial claim is present." };
+    } else if (/Minutes attendance-and-vote timeline repair/iu.test(prompt)) {
+      repaired = true;
+      content = {
+        summary: "A motion to adopt the listed minutes as printed carried.",
+        "chapter text": "A motion to adopt the listed minutes carried",
+        confidence: 0.9,
+        notes: "",
+      };
+    } else if (/CANDIDATE_SUMMARY:/u.test(prompt) && /audit|adjudicat|literal/iu.test(system)) {
+      content = repaired
+        ? { grounded: true, "unsupported claims": [], notes: "The carried motion retains its adoption subject." }
+        : {
+          grounded: false,
+          "unsupported claims": ["The candidate assigns adoption to Council instead of the recorded motion."],
+          notes: "The source records a motion to adopt followed by Carried.",
+        };
+    } else {
+      content = {
+        summary: "Council adopted the listed minutes as printed.",
+        "chapter text": "Council adopts listed minutes",
+        confidence: 0.9,
+        notes: "",
+      };
+    }
+    return {
+      ok: true,
+      async json() {
+        return { message: { content: JSON.stringify(content) } };
+      },
+    };
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  const result = await summarizeGroundedUnit({
+    unit: {
+      "unit id": "ground_parent_minutes_adoption_motion",
+      label: "4.d Minutes of the Regular Council meeting held on November 30, 2026",
+      "agenda item": "4.d",
+      "source kind": "attachment-backed",
+      substantive: true,
+      "source excerpt": [
+        "R-261130-001",
+        "Moved by Councillor Kukreja",
+        "Seconded by Councillor Middlebro'",
+        "THAT the minutes of the following meetings be adopted as printed:",
+        "1. Regular Council meeting held on September 28, 2026;",
+        "2. Special Council meeting held on November 19, 2026; and",
+        "3. Special Council meeting held on November 20, 2026.",
+        "Carried.",
+      ].join("\n"),
+      "source rows": 8,
+      "duration seconds": 0,
+    },
+    focus: "newsworthy factual civic reporting",
+    llmModel: DEFAULT_TEXT_MODEL,
+    ollamaUrl: "http://ollama.invalid/api/chat",
+    semanticGroundingAudit: true,
+  });
+
+  const repair = requests.find((request) => /Minutes attendance-and-vote timeline repair/iu.test(request.messages?.[1]?.content || ""));
+  assert.ok(repair);
+  assert.match(repair.messages[1].content, /keep the explicit motion as the grammatical subject/iu);
+  assert.equal(repaired, true);
+  assert.match(result.summary, /motion to adopt the listed minutes as printed carried/iu);
+  assert.doesNotMatch(result.summary, /Council adopted/iu);
+});
+
+test("minutes timeline repair removes unanimity when the source records only a carried motion", async (t) => {
+  const requests = [];
+  let repaired = false;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, options) => {
+    const request = JSON.parse(options.body);
+    const prompt = request.messages?.[1]?.content || "";
+    const system = request.messages?.[0]?.content || "";
+    requests.push(request);
+    let content;
+    if (/financial-claim verifier/iu.test(system)) {
+      content = { verdict: "PASS", feedback: "No financial claim is present." };
+    } else if (/Minutes attendance-and-vote timeline repair/iu.test(prompt)) {
+      repaired = true;
+      content = {
+        summary: "A motion to adopt the listed minutes as printed carried.",
+        "chapter text": "A motion to adopt the listed minutes carried",
+        confidence: 0.9,
+        notes: "",
+      };
+    } else if (/CANDIDATE_SUMMARY:/u.test(prompt) && /audit|adjudicat|literal/iu.test(system)) {
+      content = repaired
+        ? { grounded: true, "unsupported claims": [], notes: "The source records a carried motion without its vote strength." }
+        : {
+          grounded: false,
+          "unsupported claims": ["The candidate claims unanimous support without a source-stated unanimity or complete tally."],
+          notes: "The source records the motion as carried but provides no vote tally.",
+        };
+    } else {
+      content = {
+        summary: "A motion to adopt the listed minutes as printed carried unanimously.",
+        "chapter text": "The motion carried unanimously",
+        confidence: 0.9,
+        notes: "",
+      };
+    }
+    return {
+      ok: true,
+      async json() {
+        return { message: { content: JSON.stringify(content) } };
+      },
+    };
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  const result = await summarizeGroundedUnit({
+    unit: {
+      "unit id": "ground_parent_minutes_vote_strength",
+      label: "4.d Minutes of the Regular Council meeting held on November 30, 2026",
+      "agenda item": "4.d",
+      "source kind": "attachment-backed",
+      substantive: true,
+      "source excerpt": [
+        "R-261130-001",
+        "Moved by Councillor Kukreja",
+        "Seconded by Councillor Middlebro'",
+        "THAT the minutes of the following meetings be adopted as printed:",
+        "1. Regular Council meeting held on September 28, 2026;",
+        "2. Special Council meeting held on November 19, 2026; and",
+        "3. Special Council meeting held on November 20, 2026.",
+        "Carried.",
+      ].join("\n"),
+      "source rows": 8,
+      "duration seconds": 0,
+    },
+    focus: "newsworthy factual civic reporting",
+    llmModel: DEFAULT_TEXT_MODEL,
+    ollamaUrl: "http://ollama.invalid/api/chat",
+    semanticGroundingAudit: true,
+  });
+
+  const repair = requests.find((request) => /Minutes attendance-and-vote timeline repair/iu.test(request.messages?.[1]?.content || ""));
+  assert.ok(repair);
+  assert.match(repair.messages[0].content, /HARD MINUTES-VOTE-STRENGTH REPAIR/iu);
+  assert.match(repair.messages[0].content, /VOTE-STRENGTH FIDELITY/iu);
+  assert.equal(repaired, true);
+  assert.match(result.summary, /motion to adopt the listed minutes as printed carried/iu);
+  assert.doesNotMatch(result.summary, /unanim(?:ous|ously)/iu);
+});
+
+test("document audits route compatible qualifiers and omitted details through fresh source repair", async (t) => {
+  const requests = [];
+  let repaired = false;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, options) => {
+    const request = JSON.parse(options.body);
+    const prompt = request.messages?.[1]?.content || "";
+    const system = request.messages?.[0]?.content || "";
+    requests.push(request);
+    let content;
+    if (/financial-claim verifier/iu.test(system)) {
+      content = { verdict: "PASS", feedback: "No financial claim is present." };
+    } else if (/Document-only grounding repair attempt/iu.test(prompt)) {
+      repaired = true;
+      content = {
+        summary: "The terms require annual levy review at the start of the year, a yearly membership record that names each member's municipality in agendas and minutes, and meetings expected bi-monthly or at the Chair's call under a proposed annual schedule.",
+        "chapter text": "Annual levy review, membership record, and meeting schedule",
+        confidence: 0.9,
+        notes: "",
+      };
+    } else if (/Check every concrete claim in CANDIDATE_SUMMARY/iu.test(prompt)) {
+      content = repaired
+        ? { grounded: true, "unsupported claims": [], notes: "The repaired qualifiers and membership detail match the bounded source." }
+        : {
+          grounded: false,
+          "unsupported claims": [
+            "The candidate says the levy is reviewed at the beginning of the calendar year; the source says it is reviewed on an annual basis at the beginning of the year, so the wording is slightly imprecise.",
+            "The candidate's membership-record summary omits that agendas and minutes reflect the municipality represented; this is a minor detail.",
+          ],
+          notes: "The source supports the candidate's meeting-schedule wording and yearly membership-record claim.",
+        };
+    } else {
+      content = {
+        summary: "The committee reviews its levy at the beginning of the calendar year. A yearly membership record is established and updated from time to time. Meetings are expected bi-monthly or at the call of the Chair, with a proposed schedule set annually.",
+        "chapter text": "Committee levy and meeting schedule",
+        confidence: 0.9,
+        notes: "",
+      };
+    }
+    return {
+      ok: true,
+      async json() {
+        return { message: { content: JSON.stringify(content) } };
+      },
+    };
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  const result = await summarizeGroundedUnit({
+    unit: {
+      "unit id": "ground_document_qualifier_omission",
+      label: "9.b Correspondence from the Multi-Municipal Energy Working Group",
+      "structured attachment title": "Multi-Municipal Energy Working Group Terms of Reference",
+      "source kind": "attachment-backed",
+      substantive: true,
+      "source excerpt": [
+        "The Committee will review and levy this amount on an annual basis, at the beginning of the calendar year.",
+        "A yearly record of membership will be established by the Recording Secretary and the agendas and minutes will reflect the name of the appointed member's municipality represented.",
+        "This record of membership shall be updated from time to time as required.",
+        "It is expected that the Committee will meet on a bi-monthly basis, or at the call of the Chair.",
+        "The Committee will establish a proposed meeting schedule on an annual basis at the beginning of the year.",
+      ].join("\n"),
+      "source rows": 15,
+      "duration seconds": 600,
+    },
+    focus: "clear, neutral, human-readable reporting",
+    llmModel: DEFAULT_TEXT_MODEL,
+    ollamaUrl: "http://ollama.invalid/api/chat",
+    semanticGroundingAudit: true,
+  });
+
+  const repair = requests.find((request) => /Document-only grounding repair attempt/iu.test(request.messages?.[1]?.content || ""));
+  assert.ok(repair);
+  assert.match(repair.messages[1].content, /an omitted source detail is a coverage issue, not a false claim/iu);
+  assert.match(repair.messages[1].content, /annual basis, at the beginning of the calendar year/iu);
+  assert.equal(repaired, true);
+  assert.match(result.summary, /annual levy review/iu);
+  assert.match(result.summary, /municipality in agendas and minutes/iu);
 });

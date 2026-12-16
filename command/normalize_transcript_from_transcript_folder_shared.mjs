@@ -414,7 +414,17 @@ function envFlag(name, fallback = false) {
   return fallback;
 }
 
-async function askNormalize({ chunk, rosterText, termMapText, index, total, ollamaUrl, model }) {
+async function askNormalize({
+  chunk,
+  rosterText,
+  termMapText,
+  index,
+  total,
+  ollamaUrl,
+  model,
+  coverageRepair = false,
+  previousOutputWords = 0,
+}) {
   const prompt = [
     "Clean this transcript chunk with minimal edits.",
     "",
@@ -432,6 +442,12 @@ async function askNormalize({ chunk, rosterText, termMapText, index, total, olla
     "Output requirements:",
     "- Output only corrected transcript text.",
     "- Preserve paragraph breaks.",
+    coverageRepair
+      ? [
+        "COVERAGE REPAIR: the previous response was rejected because it omitted too much of this source chunk.",
+        `The previous response contained approximately ${Math.max(0, Number(previousOutputWords) || 0)} words. This source chunk is a transcript, not a summary: restore every spoken sentence, clause, number, and procedural exchange from the source below while making only the allowed spelling/name/Canadian-English corrections. Keep the output close to the source length and do not shorten, condense, reorganize, or summarize it.`,
+      ].join("\n")
+      : "",
     "",
     `Chunk ${index} of ${total}`,
     "",
@@ -533,6 +549,14 @@ export async function runNormalizeShared(writer, argv = []) {
   const requireLlmNormalize = envFlag("PYA_NORMALIZE_REQUIRE_LLM", false);
   const maxFailedChunksRaw = Number(process.env.PYA_NORMALIZE_MAX_FAILED_CHUNKS || 2);
   const maxFailedChunks = Number.isFinite(maxFailedChunksRaw) && maxFailedChunksRaw >= 0 ? Math.floor(maxFailedChunksRaw) : 2;
+  const minChunkCoverageRaw = Number(process.env.PYA_NORMALIZE_MIN_CHUNK_COVERAGE_RATIO || 0.7);
+  const minChunkCoverage = Number.isFinite(minChunkCoverageRaw) && minChunkCoverageRaw > 0 && minChunkCoverageRaw <= 1
+    ? minChunkCoverageRaw
+    : 0.7;
+  const coverageRepairAttemptsRaw = Number(process.env.PYA_NORMALIZE_COVERAGE_REPAIR_ATTEMPTS || 2);
+  const coverageRepairAttempts = Number.isFinite(coverageRepairAttemptsRaw) && coverageRepairAttemptsRaw >= 0
+    ? Math.floor(coverageRepairAttemptsRaw)
+    : 2;
 
   process.stdout.write(`[normalize-transcript] source: ${plainPath}\n`);
   process.stdout.write(`[normalize-transcript] roster: ${rosterPath || "(none)"}\n`);
@@ -572,18 +596,59 @@ export async function runNormalizeShared(writer, argv = []) {
         cleaned = runChunks[i];
       }
     }
-    const finalChunk = normalizeCanadianEnglish(
+    let finalChunk = normalizeCanadianEnglish(
       applyDeterministicNormalization(cleaned || runChunks[i], profile, normalizationTerms),
     );
     out.push(finalChunk);
     const sourceWords = transcriptWordCount(runChunks[i]);
-    const outputWords = transcriptWordCount(finalChunk);
+    let outputWords = transcriptWordCount(finalChunk);
+    let coverageRepairs = 0;
+    while (sourceWords > 0
+      && outputWords / sourceWords < minChunkCoverage
+      && coverageRepairs < coverageRepairAttempts) {
+      coverageRepairs += 1;
+      try {
+        const repaired = await askNormalize({
+          chunk: sourceChunk,
+          rosterText,
+          termMapText,
+          index: i + 1,
+          total: runChunks.length,
+          ollamaUrl,
+          model,
+          coverageRepair: true,
+          previousOutputWords: outputWords,
+        });
+        finalChunk = normalizeCanadianEnglish(
+          applyDeterministicNormalization(repaired || runChunks[i], profile, normalizationTerms),
+        );
+        outputWords = transcriptWordCount(finalChunk);
+        process.stdout.write(`[normalize-transcript] coverage repair chunk ${i + 1}/${runChunks.length} attempt ${coverageRepairs}/${coverageRepairAttempts} ratio ${(outputWords / sourceWords).toFixed(3)}\n`);
+      } catch (err) {
+        process.stderr.write(`[normalize-transcript] warn coverage repair chunk ${i + 1}/${runChunks.length} failed: ${String(err?.message || err)}\n`);
+        break;
+      }
+    }
+    // A normalization pass must never shorten the transcript. If the model
+    // still compresses a chunk after the bounded repair attempts, retain the
+    // deterministically corrected source chunk rather than publishing a
+    // lossy transcript. This is transcript preservation, not prose fallback.
+    let coverageSourceFallback = false;
+    if (sourceWords > 0 && outputWords / sourceWords < minChunkCoverage) {
+      finalChunk = normalizeCanadianEnglish(sourceChunk);
+      outputWords = transcriptWordCount(finalChunk);
+      coverageSourceFallback = true;
+      process.stdout.write(`[normalize-transcript] coverage source preservation chunk ${i + 1}/${runChunks.length} ratio ${(outputWords / sourceWords).toFixed(3)}\n`);
+    }
+    out[out.length - 1] = finalChunk;
     chunkCoverage.push({
       index: i + 1,
       source_words: sourceWords,
       output_words: outputWords,
       ratio: sourceWords ? Number((outputWords / sourceWords).toFixed(4)) : 1,
       fallback: fallbackChunks.some((entry) => entry.index === i + 1),
+      coverage_repairs: coverageRepairs,
+      coverage_source_fallback: coverageSourceFallback,
     });
   }
 
@@ -595,10 +660,6 @@ export async function runNormalizeShared(writer, argv = []) {
   const minCoverage = Number.isFinite(minCoverageRaw) && minCoverageRaw > 0 && minCoverageRaw <= 1
     ? minCoverageRaw
     : 0.8;
-  const minChunkCoverageRaw = Number(process.env.PYA_NORMALIZE_MIN_CHUNK_COVERAGE_RATIO || 0.7);
-  const minChunkCoverage = Number.isFinite(minChunkCoverageRaw) && minChunkCoverageRaw > 0 && minChunkCoverageRaw <= 1
-    ? minChunkCoverageRaw
-    : 0.7;
   const incompleteRun = runChunks.length !== chunks.length;
   const incompleteChunk = chunkCoverage.some((entry) => entry.ratio < minChunkCoverage);
   const coveragePass = !incompleteRun && !incompleteChunk && coverageRatio >= minCoverage;

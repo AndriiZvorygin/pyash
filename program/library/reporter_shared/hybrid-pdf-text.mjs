@@ -18,6 +18,15 @@ function isImageOnlyPageText(value = "") {
   return normalize(value).toUpperCase() === "[[IMAGE ONLY PAGE]]";
 }
 
+const IMAGE_ONLY_PAGE_CLASSIFICATION_PROMPT = [
+  "Classify the visual role of this entire municipal report page, not its words.",
+  "Return exactly one marker: [[IMAGE ONLY PAGE]], [[SUBSTANTIVE DOCUMENT PAGE]], or [[UNCERTAIN PAGE]].",
+  "Use [[IMAGE ONLY PAGE]] only for a decorative photograph, image collage, section divider, illustration, logo/banner, or other visual page with no substantive report information.",
+  "A short section heading, logo, room label, or incidental sign does not make a photograph-only page substantive.",
+  "Use [[SUBSTANTIVE DOCUMENT PAGE]] if the page contains substantive report text, a table, chart data, findings, recommendations, budget information, or other document content.",
+  "Use [[UNCERTAIN PAGE]] if the page cannot be classified confidently. Do not transcribe, summarize, or explain the page.",
+].join(" ");
+
 export function isPaginationOnlyPageText(value = "", page = 0, totalPages = 0) {
   const text = normalize(value);
   if (!text || !Number.isInteger(page) || page < 1) return false;
@@ -32,19 +41,112 @@ export function isPaginationOnlyPageText(value = "", page = 0, totalPages = 0) {
     ));
 }
 
+function decodeXmlText(value = "") {
+  return String(value || "")
+    .replace(/&lt;/gu, "<")
+    .replace(/&gt;/gu, ">")
+    .replace(/&quot;/gu, '"')
+    .replace(/&apos;/gu, "'")
+    .replace(/&amp;/gu, "&")
+    .replace(/&#(\d+);/gu, (_match, decimal) => String.fromCodePoint(Number(decimal)))
+    .replace(/&#x([\da-f]+);/giu, (_match, hex) => String.fromCodePoint(Number.parseInt(hex, 16)));
+}
+
+function xmlAttribute(attributes = "", name = "") {
+  const escapedName = String(name || "").replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const match = String(attributes || "").match(new RegExp(`\\b${escapedName}\\s*=\\s*([\"'])(.*?)\\1`, "iu"));
+  if (!match) return NaN;
+  const value = Number(match[2]);
+  return Number.isFinite(value) ? value : NaN;
+}
+
+export function formatPdfTableLayoutEvidence(bboxXml = "", { pageNumber = 0 } = {}) {
+  const rows = [];
+  for (const match of String(bboxXml || "").matchAll(/<word\b([^>]*)>([\s\S]*?)<\/word>/giu)) {
+    const [, attributes, rawText] = match;
+    const text = decodeXmlText(rawText).replace(/\s+/gu, " ").trim();
+    const xMin = xmlAttribute(attributes, "xMin");
+    const xMax = xmlAttribute(attributes, "xMax");
+    const yMin = xmlAttribute(attributes, "yMin");
+    const yMax = xmlAttribute(attributes, "yMax");
+    if (!text || !Number.isFinite(xMin) || !Number.isFinite(xMax) || !Number.isFinite(yMin) || !Number.isFinite(yMax)) continue;
+    const x = (xMin + xMax) / 2;
+    const y = (yMin + yMax) / 2;
+    let row = rows.find((candidate) => Math.abs(candidate.y - y) <= 1.5);
+    if (!row) {
+      row = { y, words: [] };
+      rows.push(row);
+    }
+    row.words.push({ x, text });
+  }
+  if (!rows.length) return "";
+  const formattedRows = rows
+    .sort((a, b) => a.y - b.y)
+    .map((row) => row.words
+      .sort((a, b) => a.x - b.x)
+      .map((word) => `x=${word.x.toFixed(1)} ${JSON.stringify(word.text)}`)
+      .join(" | "))
+    .filter(Boolean);
+  return [`PDF table layout evidence (page ${Number(pageNumber) || "unknown"}):`, ...formattedRows].join("\n");
+}
+
+export function isPdfTableLikeText(value = "") {
+  const lines = String(value || "").split(/\r?\n/u).map((line) => line.trimEnd()).filter((line) => line.trim());
+  const spacedColumnLines = lines.filter((line) => (line.match(/\S(?: {2,}|\t+)\S/gu) || []).length >= 2);
+  return spacedColumnLines.length >= 2 && lines.length >= 2;
+}
+
+export function hybridPdfRetryDelayMs({ attempt = 1, previousError = "" } = {}) {
+  const index = Math.max(1, Number.parseInt(String(attempt), 10) || 1);
+  if (index <= 1) return 0;
+  const base = Math.max(250, Number.parseInt(String(process.env.PDF_OCR_QWEN_RETRY_DELAY_MS || "1500"), 10) || 1500);
+  const transient = /fetch failed|network|socket|timeout|timed out|econnreset|enotfound|eai_again|status\s+(?:408|429|5\d\d)/iu.test(String(previousError || ""));
+  if (!transient) return base;
+  return Math.min(30_000, base * (2 ** (index - 2)));
+}
+
+function readPdfTableLayoutEvidence(pdfPath, pageNumber) {
+  const result = spawnSync("pdftotext", [
+    "-f", String(pageNumber), "-l", String(pageNumber), "-bbox-layout", pdfPath, "-",
+  ], { encoding: "utf8", timeout: 60_000, maxBuffer: 16 * 1024 * 1024 });
+  if (result.status !== 0) return "";
+  return formatPdfTableLayoutEvidence(result.stdout, { pageNumber });
+}
+
+function addPdfTableLayoutEvidenceToPage(pdfPath, pageNumber, pageText) {
+  const text = String(pageText || "").trim();
+  if (!text || text.toLowerCase().includes("pdf table layout evidence") || !isPdfTableLikeText(text)) return text;
+  const evidence = readPdfTableLayoutEvidence(pdfPath, pageNumber);
+  return evidence ? `${text}\n\n${evidence}` : text;
+}
+
+export function enrichCachedPdfTextWithTableLayoutEvidence(pdfPath, cachedText = "") {
+  const pages = String(cachedText || "").split("\f");
+  const enriched = pages.map((page, index) => addPdfTableLayoutEvidenceToPage(pdfPath, index + 1, page));
+  return enriched.join("\f").trim();
+}
+
 function pageCount(pdfPath) {
   const result = spawnSync("pdfinfo", [pdfPath], { encoding: "utf8", timeout: 30_000 });
   if (result.status !== 0) return 0;
   return Number.parseInt(String(result.stdout || "").match(/^Pages:\s+(\d+)/mu)?.[1] || "0", 10) || 0;
 }
 
+export function extractNativePageText(pdfPath, page, { run = spawnSync, attempts = 2 } = {}) {
+  const args = ["-f", String(page), "-l", String(page), "-layout", pdfPath, "-"];
+  const maxAttempts = Math.max(1, Number.parseInt(String(attempts), 10) || 1);
+  let result;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    result = run("pdftotext", args, { encoding: "utf8", timeout: 60_000 });
+    if (result.status === 0) return String(result.stdout || "").replace(/\f/gu, "").trim();
+    const timedOut = /timeout|timed out/iu.test(String(result.error?.message || ""));
+    if (attempt >= maxAttempts || result.signal !== "SIGTERM" || !timedOut) break;
+  }
+  throw new Error(`pdftotext page ${page} failed with exit ${result.status ?? "null"}${result.signal ? ` signal=${result.signal}` : ""}`);
+}
+
 function nativePageText(pdfPath, page) {
-  const result = spawnSync("pdftotext", ["-f", String(page), "-l", String(page), "-layout", pdfPath, "-"], {
-    encoding: "utf8",
-    timeout: 60_000,
-  });
-  if (result.status !== 0) throw new Error(`pdftotext page ${page} failed with exit ${result.status}`);
-  return String(result.stdout || "").replace(/\f/gu, "").trim();
+  return extractNativePageText(pdfPath, page);
 }
 
 function renderedPageIsBlank(pdfPath, page) {
@@ -84,6 +186,42 @@ function renderedPageIsBlank(pdfPath, page) {
   }
 }
 
+function renderPdfPageImageBase64(pdfPath, page) {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "reporter-pdf-vision-"));
+  const imageStem = path.join(tempDir, `page-${page}`);
+  const imagePath = `${imageStem}.png`;
+  try {
+    const rendered = spawnSync("pdftoppm", [
+      "-f", String(page), "-l", String(page), "-singlefile", "-scale-to-x", "2200", "-scale-to-y", "-1", "-png", pdfPath, imageStem,
+    ], { encoding: "utf8", timeout: 120_000 });
+    if (rendered.status !== 0 || !fs.existsSync(imagePath)) {
+      throw new Error(`pdftoppm page ${page} failed with exit ${rendered.status}`);
+    }
+    return fs.readFileSync(imagePath).toString("base64");
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+export async function classifyPhotoOnlyPdfPage({ pdfPath, page, ollamaHost, timeoutMs }) {
+  const image = renderPdfPageImageBase64(pdfPath, page);
+  const host = String(ollamaHost || process.env.OLLAMA_HOST || "http://mriczo:11434").replace(/\/+$/u, "");
+  const response = await requestManagedOllamaChat({
+    ollamaUrl: host,
+    managerUrl: process.env.PYA_GPU_HOUSEKEEPER_URL || "",
+    think: false,
+    keepAlive: 300,
+    options: { num_predict: 100, temperature: 0 },
+    messages: [{
+      role: "user",
+      content: IMAGE_ONLY_PAGE_CLASSIFICATION_PROMPT,
+      images: [image],
+    }],
+    timeoutMs,
+  });
+  return String(response?.message?.content || response?.response || "").trim();
+}
+
 async function qwenTranscribePage({ pdfPath, page, ollamaHost, timeoutMs, attempt = 1 }) {
   const fixture = String(process.env.PDF_OCR_QWEN_FIXTURE || "");
   if (fixture) {
@@ -95,19 +233,9 @@ async function qwenTranscribePage({ pdfPath, page, ollamaHost, timeoutMs, attemp
     return String(responses ? responses[attempt - 1] ?? responses.at(-1) ?? "" : pageFixture).trim();
   }
 
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "reporter-pdf-ocr-"));
-  const imageStem = path.join(tempDir, `page-${page}`);
-  const imagePath = `${imageStem}.png`;
-  try {
-    const rendered = spawnSync("pdftoppm", [
-      "-f", String(page), "-l", String(page), "-singlefile", "-scale-to-x", "2200", "-scale-to-y", "-1", "-png", pdfPath, imageStem,
-    ], { encoding: "utf8", timeout: 120_000 });
-    if (rendered.status !== 0 || !fs.existsSync(imagePath)) {
-      throw new Error(`pdftoppm page ${page} failed with exit ${rendered.status}`);
-    }
-    const image = fs.readFileSync(imagePath).toString("base64");
-    const host = String(ollamaHost || process.env.OLLAMA_HOST || "http://mriczo:11434").replace(/\/+$/u, "");
-    const response = await requestManagedOllamaChat({
+  const image = renderPdfPageImageBase64(pdfPath, page);
+  const host = String(ollamaHost || process.env.OLLAMA_HOST || "http://mriczo:11434").replace(/\/+$/u, "");
+  const response = await requestManagedOllamaChat({
       ollamaUrl: host,
       managerUrl: process.env.PYA_GPU_HOUSEKEEPER_URL || "",
       think: false,
@@ -131,11 +259,8 @@ async function qwenTranscribePage({ pdfPath, page, ollamaHost, timeoutMs, attemp
           images: [image],
         }],
       timeoutMs,
-    });
-    return String(response?.message?.content || response?.response || "").trim();
-  } finally {
-    fs.rmSync(tempDir, { recursive: true, force: true });
-  }
+  });
+  return String(response?.message?.content || response?.response || "").trim();
 }
 
 /**
@@ -152,8 +277,15 @@ export async function extractHybridPdfText({
   timeoutMs = 300_000,
   minimumNativeWords = 8,
   allowImageOnly = false,
+  pageCountFn = pageCount,
+  nativePageTextFn = nativePageText,
+  renderedPageIsBlankFn = renderedPageIsBlank,
+  transcribePageFn = qwenTranscribePage,
+  classifyImageOnlyPageFn = classifyPhotoOnlyPdfPage,
+  transcriptionAttempts = Number.parseInt(String(process.env.PDF_OCR_QWEN_ATTEMPTS || "6"), 10) || 6,
+  retryDelayFn = hybridPdfRetryDelayMs,
 } = {}) {
-  const totalPages = pageCount(pdfPath);
+  const totalPages = pageCountFn(pdfPath);
   if (!totalPages) throw new Error(`could not determine PDF page count for ${pdfPath}`);
 
   const pages = [];
@@ -162,12 +294,13 @@ export async function extractHybridPdfText({
   const paginationOnlyPages = [];
   const imageOnlyPages = [];
   const verifiedShortNativePages = [];
-  const verifiedShortOcrPages = [];
   const unusableScannedPages = [];
+  const pageNumbers = [];
   for (let page = 1; page <= totalPages; page += 1) {
-    const nativeText = nativePageText(pdfPath, page);
+    const nativeText = nativePageTextFn(pdfPath, page);
     if (wordCount(nativeText) >= minimumNativeWords) {
       pages.push(nativeText);
+      pageNumbers.push(page);
       continue;
     }
     if (isPaginationOnlyPageText(nativeText, page, totalPages)) {
@@ -178,7 +311,7 @@ export async function extractHybridPdfText({
     // blank pages (for example, a scan-only page whose pixels are supplied by
     // the fixture). Let those fixtures exercise the retry/validation path;
     // production blank pages still avoid an unnecessary model call.
-    if (renderedPageIsBlank(pdfPath, page) && !process.env.PDF_OCR_QWEN_FIXTURE) {
+    if (renderedPageIsBlankFn(pdfPath, page) && !process.env.PDF_OCR_QWEN_FIXTURE) {
       blankPages.push(page);
       continue;
     }
@@ -187,23 +320,14 @@ export async function extractHybridPdfText({
     let shortNativeAgreements = 0;
     let shortNativeCandidate = "";
     let shortNativeVerifiedText = "";
-    let shortOcrAgreements = 0;
-    let shortOcrCandidate = "";
-    let shortOcrVerifiedText = "";
-    const maxAttempts = Math.max(
-      3,
-      Number.parseInt(String(process.env.PDF_OCR_QWEN_ATTEMPTS || "6"), 10) || 6,
-    );
+    const maxAttempts = Math.max(3, Number.parseInt(String(transcriptionAttempts), 10) || 6);
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-      if (attempt > 1 && !process.env.PDF_OCR_QWEN_FIXTURE) {
-        const retryDelayMs = Math.max(
-          250,
-          Number.parseInt(String(process.env.PDF_OCR_QWEN_RETRY_DELAY_MS || "1500"), 10) || 1500,
-        );
+      const retryDelayMs = retryDelayFn({ attempt, previousError: lastError });
+      if (retryDelayMs > 0 && !process.env.PDF_OCR_QWEN_FIXTURE) {
         await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
       }
       try {
-        transcribed = await qwenTranscribePage({ pdfPath, page, ollamaHost, timeoutMs, attempt });
+        transcribed = await transcribePageFn({ pdfPath, page, ollamaHost, timeoutMs, attempt });
         if (normalize(transcribed) === "[[BLANK PAGE]]") break;
         if (isImageOnlyPageText(transcribed)) {
           imageOnlyPages.push(page);
@@ -225,15 +349,6 @@ export async function extractHybridPdfText({
           }
         }
         if (agreesWithNative) shortNativeCandidate = normalizedTranscribed;
-        const normalizedShort = normalize(transcribed).toLowerCase();
-        if (wordCount(transcribed) >= 2 && normalizedShort === shortOcrCandidate) {
-          shortOcrAgreements += 1;
-          if (shortOcrAgreements >= 2) {
-            shortOcrVerifiedText = transcribed;
-            break;
-          }
-        }
-        if (wordCount(transcribed) >= 2) shortOcrCandidate = normalizedShort;
         lastError = "empty or shorter than four words";
       } catch (error) {
         lastError = String(error?.message || error);
@@ -247,15 +362,21 @@ export async function extractHybridPdfText({
     if (imageOnlyPages.includes(page)) continue;
     if (shortNativeAgreements >= 2) {
       pages.push(shortNativeVerifiedText || nativeText);
+      pageNumbers.push(page);
       verifiedShortNativePages.push(page);
       continue;
     }
-    if (shortOcrAgreements >= 2) {
-      pages.push(shortOcrVerifiedText);
-      verifiedShortOcrPages.push(page);
-      continue;
-    }
     if (wordCount(transcribed) < 4) {
+      try {
+        const classification = await classifyImageOnlyPageFn({ pdfPath, page, ollamaHost, timeoutMs });
+        if (isImageOnlyPageText(classification)) {
+          imageOnlyPages.push(page);
+          continue;
+        }
+      } catch (error) {
+        const detail = String(error?.message || error).trim();
+        if (detail) lastError = `${lastError}; photo-only classification failed: ${detail}`;
+      }
       const reason = `configured text model returned no usable transcription for scanned PDF page ${page} of ${totalPages}`
         + (lastError ? ` after ${maxAttempts} attempts (${lastError})` : ` after ${maxAttempts} attempts`);
       if (!allowImageOnly) throw new Error(reason);
@@ -263,13 +384,17 @@ export async function extractHybridPdfText({
       continue;
     }
     pages.push(transcribed);
+    pageNumbers.push(page);
     ocrPages.push(page);
   }
 
   if (unusableScannedPages.length && pages.length) {
     throw new Error(unusableScannedPages[0].reason);
   }
-  const text = pages.join("\n\n\f\n\n").trim();
+  const enrichedPages = pages.map((pageText, index) => (
+    addPdfTableLayoutEvidenceToPage(pdfPath, pageNumbers[index], pageText)
+  ));
+  const text = enrichedPages.join("\n\n\f\n\n").trim();
   if (textPath) fs.writeFileSync(textPath, text ? `${text}\n` : "", "utf8");
   return {
     text,
@@ -279,7 +404,6 @@ export async function extractHybridPdfText({
     paginationOnlyPages,
     imageOnlyPages,
     verifiedShortNativePages,
-    verifiedShortOcrPages,
     unusableScannedPages,
     model: ocrPages.length ? resolveTextModel() : "native_text",
   };

@@ -5,6 +5,7 @@ import {
   buildFinancialClaimAuditPrompt,
   containsFinancialClaimText,
   parseFinancialClaimAudit,
+  auditFinancialClaim,
 } from "../program/library/reporter_shared/financial-claim-audit.mjs";
 
 test("financial claim detection is generic and recognizes aggregate monetary wording", () => {
@@ -74,4 +75,27 @@ test("financial audit prompt preserves requested-cost direction separately from 
   assert.match(prompt, /requested_funding_or_cost/u);
   assert.match(prompt, /repair or project cost.*not savings or reductions/iu);
   assert.match(prompt, /does not turn a requested cost into a saving/iu);
+});
+
+test("financial audit retries transient malformed model output", async () => {
+  let calls = 0;
+  const result = await auditFinancialClaim({
+    ask: async () => {
+      calls += 1;
+      if (calls < 3) return "";
+      return JSON.stringify({
+        verdict: "PASS",
+        claim_type: "aggregate_benefits",
+        source_support: "qualified",
+        needs_attribution: true,
+        needs_category_qualifier: true,
+        feedback: "Qualified source wording is preserved.",
+      });
+    },
+    sourceText: "The report cites combined savings and revenue.",
+    candidateText: "The report cites combined savings and revenue.",
+  });
+  assert.equal(calls, 3);
+  assert.equal(result.valid, true);
+  assert.equal(result.verdict, "PASS");
 });

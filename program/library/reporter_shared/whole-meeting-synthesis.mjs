@@ -56,6 +56,78 @@ const BANNED_RECAP_PHRASES = [
   "complex landscape",
 ];
 
+const MONTHS = new Map([
+  ["january", 1], ["february", 2], ["march", 3], ["april", 4],
+  ["may", 5], ["june", 6], ["july", 7], ["august", 8],
+  ["september", 9], ["october", 10], ["november", 11], ["december", 12],
+]);
+
+function parseExplicitDate(value = "") {
+  const text = String(value || "");
+  const candidates = [];
+  for (const match of text.matchAll(/\b(20\d{2})[-/](\d{1,2})[-/](\d{1,2})\b/gu)) {
+    candidates.push([Number(match[1]), Number(match[2]), Number(match[3])]);
+  }
+  for (const match of text.matchAll(/\b(\d{1,2})\/(\d{1,2})\/(20\d{2})\b/gu)) {
+    candidates.push([Number(match[3]), Number(match[1]), Number(match[2])]);
+  }
+  for (const match of text.matchAll(/\b(january|february|march|april|may|june|july|august|september|october|november|december)\s+(\d{1,2})(?:st|nd|rd|th)?[,]?\s+(20\d{2})\b/giu)) {
+    candidates.push([Number(match[3]), MONTHS.get(match[1].toLowerCase()), Number(match[2])]);
+  }
+  for (const [year, month, day] of candidates) {
+    const date = new Date(Date.UTC(year, month - 1, day));
+    if (date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day) return date;
+  }
+  return null;
+}
+
+function itemIdentityText(item = {}) {
+  const labels = (Array.isArray(item?.attachments) ? item.attachments : [])
+    .map((attachment) => String(attachment?.label || "").trim());
+  return [item?.title, ...labels].map((value) => String(value || "").trim()).filter(Boolean).join(" ");
+}
+
+export function filterUpcomingDatedPriorMinutesItems(topItems = [], displayItems = [], meetingDate = "", { upcoming = false } = {}) {
+  const items = Array.isArray(topItems) ? topItems : [];
+  if (!upcoming) return items;
+  const cutoff = parseExplicitDate(meetingDate);
+  if (!cutoff) return items;
+  const displayByCode = new Map((Array.isArray(displayItems) ? displayItems : [])
+    .map((item) => [String(item?.item || "").trim().toLowerCase(), item]));
+  return items.filter((item) => {
+    const display = displayByCode.get(String(item?.item || "").trim().toLowerCase()) || {};
+    const identity = itemIdentityText({
+      ...display,
+      ...item,
+      attachments: Array.isArray(item?.attachments) && item.attachments.length
+        ? item.attachments
+        : display?.attachments,
+    });
+    if (!/\bminutes?\b/iu.test(identity)) return true;
+    const dated = parseExplicitDate(identity);
+    return !dated || dated >= cutoff;
+  });
+}
+
+export function stripUpcomingProceedingsConfirmationBylawAttachmentText(sourceText = "", attachmentLabels = [], { upcoming = false } = {}) {
+  const source = String(sourceText || "");
+  if (!upcoming || !source.trim()) return source;
+  const labels = new Set((Array.isArray(attachmentLabels) ? attachmentLabels : [])
+    .map((label) => String(label || "").trim().toLocaleLowerCase("en-CA"))
+    .filter(Boolean));
+  if (!labels.size) return source;
+  return source.split(/\n\n---\n\n/u).map((block, index) => {
+    if (index === 0) return block;
+    const title = String(block.match(/^Attachment:\s*([^\r\n]+)/iu)?.[1] || "").trim();
+    if (!title || !labels.has(title.toLocaleLowerCase("en-CA"))) return block;
+    const isProceedingsConfirmationBylaw = /\bby[-\s]?law\b[\s\S]{0,500}\bconfirm(?:ation|ing)?\s+(?:the\s+)?proceedings\b/iu.test(`${title}\n${block}`)
+      || /\bconfirm(?:ation|ing)?\s+of\s+proceedings\b[\s\S]{0,500}\bby[-\s]?law\b/iu.test(`${title}\n${block}`);
+    if (!isProceedingsConfirmationBylaw) return block;
+    const bodyStart = block.indexOf("\n\n");
+    return bodyStart >= 0 ? block.slice(0, bodyStart) : block;
+  }).join("\n\n---\n\n");
+}
+
 function usage() {
   return [
     "Usage: node command/summarize_whole_meeting_from_agenda_summary.mjs <transcript_dir> [prefix] [focus]",
@@ -166,7 +238,18 @@ export async function requestOllamaChat(messages, {
         fetchImpl,
         timeoutMs: OLLAMA_TIMEOUT_MS,
       });
-      return String(json?.message?.content || json?.response || "").trim();
+      const content = String(json?.message?.content || json?.response || "").trim();
+      // Managed workers can occasionally return a successful HTTP response
+      // with an empty assistant message while the model is still warming or
+      // the queue is recovering.  Treat that exactly like a retryable
+      // transport failure; callers must never interpret an empty completion
+      // as a valid summary.
+      if (!content) {
+        const emptyResponse = new Error("empty assistant response from managed Ollama");
+        emptyResponse.retryable = true;
+        throw emptyResponse;
+      }
+      return content;
     } catch (error) {
       lastError = error;
       if (!ollamaErrorRetryable(error) || attempt >= attempts) break;
@@ -625,6 +708,7 @@ function buildChunkSummaryPrompt({
     "- Source-faithful and concrete.",
     "- No invented facts.",
     `- Refer to the meeting's governing body as "${bodyLabel || "the governing body"}"; do not substitute Council, county council, or another body label.`,
+    "- The meeting date, governing body, jurisdiction, focus, and chunk metadata above are routing context only. Do not state them as facts unless the same detail appears verbatim in SOURCE_SECTION_SUMMARIES.",
     "- Preserve an action by a subordinate committee or board only when that acting body and action are explicit in the source.",
     "- Do not name individual councillors, motion movers, or seconders. Describe the committee, staff, presenter, report, or correspondence instead.",
     "- Do not add a person's name merely to make a sentence sound specific. A presenter or correspondence author's name is allowed only when it appears verbatim in the source and is essential to understanding the topic.",
@@ -645,6 +729,32 @@ function buildChunkSummaryPrompt({
       ]
       : []),
     "",
+    "SOURCE_SECTION_SUMMARIES:",
+    chunkSource,
+  ].join("\n");
+}
+
+function buildFreshChunkRetryPrompt({
+  chunkId,
+  sectionStartIndex,
+  sectionEndIndex,
+  coveredHeadings,
+  chunkSource,
+  bodyLabel,
+} = {}) {
+  const headings = (Array.isArray(coveredHeadings) ? coveredHeadings : []).map((h) => `- ${h}`).join("\n");
+  return [
+    "Write a fresh, source-grounded local-news chunk summary from the supplied section summaries.",
+    "Return one bullet for each covered heading, in the exact order, with the exact heading followed by a colon.",
+    "Use one or two factual sentences for substantive headings and one short clause for procedural headings.",
+    "Use only SOURCE_SECTION_SUMMARIES as evidence. Do not copy or repair any earlier draft.",
+    "Do not mention the meeting date, jurisdiction, governing body, or focus unless that exact detail appears in SOURCE_SECTION_SUMMARIES.",
+    "Do not invent names, locations, causes, approvals, vote outcomes, or relationships; preserve proposal-versus-decision status.",
+    `If a body label is needed, use only "${bodyLabel || "the governing body"}" and only when the source supports it.`,
+    `Chunk id: ${chunkId}`,
+    `Covered sections: ${sectionStartIndex} to ${sectionEndIndex}`,
+    "Covered headings:",
+    headings || "- (none)",
     "SOURCE_SECTION_SUMMARIES:",
     chunkSource,
   ].join("\n");
@@ -938,12 +1048,16 @@ function buildFinalReviewAdjudicationPrompt({
 function parseScore(review) {
   const lines = String(review || "").split(/\r?\n/u).map((x) => x.trim()).filter(Boolean);
   const joined = lines.join("\n");
-  const labeled = joined.match(/FINAL(?:_|\s+|-)?SCORE\s*:\s*([01](?:\.\d+)?)/iu);
+  const labeled = joined.match(/(?:FINAL(?:_|\s+|-)?SCORE|SCORE|RATING|FAITHFULNESS)\s*(?:IS\s*)?(?::|=|-)?\s*([01](?:\.\d+)?)/iu);
   if (labeled) {
     const n = Number(labeled[1]);
     if (Number.isFinite(n) && n >= 0 && n <= 1) return n;
   }
   return 0;
+}
+
+function hasParseableScore(review) {
+  return /(?:FINAL(?:_|\s+|-)?SCORE|SCORE|RATING|FAITHFULNESS)\s*(?:IS\s*)?(?::|=|-)?\s*[01](?:\.\d+)?/iu.test(String(review || ""));
 }
 
 export async function adjudicateChunkReview({
@@ -1000,14 +1114,22 @@ export async function adjudicateFinalReviews({
 
 function parseJsonObject(text = "") {
   const value = String(text || "").replace(/^```(?:json)?\s*/iu, "").replace(/\s*```$/u, "").trim();
-  const start = value.indexOf("{");
-  const end = value.lastIndexOf("}");
-  if (start < 0 || end < start) return null;
-  try {
-    return JSON.parse(value.slice(start, end + 1));
-  } catch {
-    return null;
+  const candidates = [];
+  const objectStart = value.indexOf("{");
+  const objectEnd = value.lastIndexOf("}");
+  if (objectStart >= 0 && objectEnd >= objectStart) candidates.push(value.slice(objectStart, objectEnd + 1));
+  const arrayStart = value.indexOf("[");
+  const arrayEnd = value.lastIndexOf("]");
+  if (arrayStart >= 0 && arrayEnd >= arrayStart) candidates.push(value.slice(arrayStart, arrayEnd + 1));
+  for (const candidate of candidates) {
+    try {
+      return JSON.parse(candidate);
+    } catch {
+      // Try the next bounded JSON value; the model may have prefixed a short
+      // explanation or returned an array instead of the requested wrapper.
+    }
   }
+  return null;
 }
 
 function agendaCoverageSourceId(item = {}) {
@@ -1051,21 +1173,38 @@ export async function buildFinalAgendaCoveragePlan({ priorityItems = [], ask }) 
     const sourceId = agendaCoverageSourceId(item);
     const sourceText = String(item?.summary || "").trim();
     if (!sourceText) continue;
-    const checklistRaw = await ask(
-      [
-        {
-          role: "system",
-          content: "You extract source-grounded substantive topics for civic recap coverage. Return strict JSON only.",
-        },
-        { role: "user", content: buildAgendaCoverageChecklistPrompt(sourceId, sourceText) },
-      ],
-      { numPredict: Math.max(700, Math.min(1800, Math.ceil(sourceText.length / 12))) },
-    );
-    const checklist = parseJsonObject(checklistRaw);
-    const rawTopics = Array.isArray(checklist?.topics) ? checklist.topics : [];
+    const checklistMessages = [
+      {
+        role: "system",
+        content: "You extract source-grounded substantive topics for civic recap coverage. Return strict JSON only.",
+      },
+      { role: "user", content: buildAgendaCoverageChecklistPrompt(sourceId, sourceText) },
+    ];
+    let checklistRaw = "";
+    let checklist = null;
+    for (let checklistAttempt = 1; checklistAttempt <= 5; checklistAttempt += 1) {
+      const messages = checklistAttempt === 1
+        ? checklistMessages
+        : [
+          checklistMessages[0],
+          {
+            role: "user",
+            content: `${checklistMessages[1].content}\n\nRETRY: Return exactly one JSON object now. This source is a ranked substantive agenda item, so topics must contain at least one independently reportable development; do not return an empty topics array.`,
+          },
+        ];
+      checklistRaw = await ask(messages, {
+        numPredict: Math.max(700, Math.min(1800, Math.ceil(sourceText.length / 12))),
+      });
+      checklist = parseJsonObject(checklistRaw);
+      if (checklist && Array.isArray(checklist.topics) && checklist.topics.length) break;
+    }
+    const rawTopics = Array.isArray(checklist) ? checklist : (Array.isArray(checklist?.topics) ? checklist.topics : []);
     const topics = normalizeAgendaCoverageTopicRows(rawTopics);
     if (topics.length !== rawTopics.length) {
       throw new Error(`meeting summary retryable: agenda coverage checklist for ${sourceId} contains a topic without source detail`);
+    }
+    if (!topics.length) {
+      throw new Error(`meeting summary retryable: agenda coverage checklist for ${sourceId} did not return a substantive topic`);
     }
     plan.push({
       "source id": sourceId,
@@ -1300,7 +1439,7 @@ function buildChronologySupplementPrompt({ chunk = {}, agendaBullets = "", audit
   ].filter(Boolean).join("\n");
 }
 
-export async function buildChronologyCoverageBulletGroups({ chunks = [], chronologyRows = [], agendaBullets = "", ask } = {}) {
+export async function buildChronologyCoverageBulletGroups({ chunks = [], chronologyRows = [], agendaBullets = "", ask, allowEmpty = false } = {}) {
   const missingIds = new Set((Array.isArray(chronologyRows) ? chronologyRows : [])
     .filter((row) => row?.has_substantive_topic === true && row?.covered !== true)
     .map((row) => String(row?.["source id"] || "").trim())
@@ -1343,10 +1482,10 @@ export async function buildChronologyCoverageBulletGroups({ chunks = [], chronol
         ? `Rewrite completed-meeting claims for an upcoming preview: ${temporalDefects.join(", ")}. Attribute only explicit historical actions to the earlier minutes or report.`
         : "Return one or more non-empty topic_bullets for the substantive material in this chunk.";
     }
-    if (!bullets.length) {
+    if (!bullets.length && !allowEmpty) {
       throw new Error(`meeting summary retryable: chronology bullet generation incomplete for ${sourceId}`);
     }
-    groups.push({ "source id": sourceId, bullets });
+    if (bullets.length) groups.push({ "source id": sourceId, bullets });
   }
   return groups;
 }
@@ -1386,21 +1525,37 @@ export async function buildFinalSummaryFrame({
 } = {}) {
   let feedback = "";
   let lastValidation = "no response";
-  for (let attempt = 1; attempt <= 3; attempt += 1) {
-    const raw = await ask(
-      [
-        { role: "system", content: "Write a restrained, source-grounded civic news frame. Return strict JSON only." },
-        { role: "user", content: buildFinalSummaryFramePrompt({
-          chunkSource,
-          agendaCoveragePlan,
-          coverageBulletBank,
-          bodyLabel,
-          jurisdiction,
-          feedback,
-        }) },
-      ],
-      { numPredict: 700 },
-    );
+  const maxFrameAttempts = Math.max(3, MAX_ATTEMPTS);
+  for (let attempt = 1; attempt <= maxFrameAttempts; attempt += 1) {
+    const prompt = attempt === 1
+      ? buildFinalSummaryFramePrompt({
+        chunkSource,
+        agendaCoveragePlan,
+        coverageBulletBank,
+        bodyLabel,
+        jurisdiction,
+        feedback,
+      })
+      : [
+        "Return a fresh strict JSON civic-news frame from the verified agenda topics below.",
+        "Use exactly this shape: {\"opening_paragraph\":\"two or three concise sentences\",\"why_it_matters\":[\"direct impact\",\"direct impact\"],\"watch_next\":[\"explicit follow-up or no explicit follow-up was recorded\"]}.",
+        "Use only the numbered agenda topics and coverage bullets as evidence. Do not mention the date, jurisdiction, or governing body unless they appear in those sources. Do not add names, figures, causes, effects, or outcomes.",
+        "This meeting has happened; preserve proposal-versus-decision status exactly.",
+        formatAgendaCoveragePlan(agendaCoveragePlan) || "(none)",
+        String(coverageBulletBank || "(none)"),
+        feedback ? `RETRY_FEEDBACK: ${feedback}` : "",
+      ].filter(Boolean).join("\n\n");
+    const frameMessages = [
+      { role: "system", content: "Write a restrained, source-grounded civic news frame. Return strict JSON only." },
+      { role: "user", content: prompt },
+    ];
+    let raw = "";
+    // A blank model response is a transient failure, not a valid frame. Retry
+    // the same bounded prompt before consuming the next repair strategy.
+    for (let responseAttempt = 1; responseAttempt <= 3; responseAttempt += 1) {
+      raw = await ask(frameMessages, { numPredict: 700 });
+      if (parseJsonObject(raw)) break;
+    }
     const parsed = parseJsonObject(raw);
     const readStringField = (keys) => {
       for (const key of keys) {
@@ -1465,11 +1620,14 @@ export function estimateWholeMeetingSummaryBudget({ chunks = [], agendaCoverageP
   const topicCount = (Array.isArray(agendaCoveragePlan) ? agendaCoveragePlan : [])
     .reduce((total, row) => total + normalizeAgendaCoverageTopics(row?.topics).length, 0);
   const chunkCount = Array.isArray(chunks) ? chunks.length : 0;
-  const wordBudget = Math.max(700, 250 + (topicCount * 44) + (chunkCount * 18));
+  // The recap must carry every independently reportable agenda topic and the
+  // early/middle/late chronology phases. The smaller target routinely hit the
+  // model output ceiling and left final bullets truncated.
+  const wordBudget = Math.max(1100, 320 + (topicCount * 62) + (chunkCount * 30));
   return {
     topicCount,
     wordBudget,
-    numPredict: Math.max(1200, Math.ceil(wordBudget * 2)),
+    numPredict: Math.max(2400, Math.ceil(wordBudget * 2.4)),
   };
 }
 
@@ -1510,18 +1668,32 @@ export async function auditFinalChunkCoverage({
         topicRows = normalizeAgendaCoverageTopicRows(planned.topics);
         rawRows.push({ "source id": sourceId, "topic checklist": planned.raw || "reused compiled checklist" });
       } else {
-        const checklistRaw = await ask(
-          [
-            {
-              role: "system",
-              content: "You extract source-grounded substantive topics for civic recap coverage. Return strict JSON only.",
-            },
-            { role: "user", content: buildAgendaCoverageChecklistPrompt(sourceId, sourceText) },
-          ],
-          { numPredict: Math.max(700, Math.min(1800, Math.ceil(sourceText.length / 12))) },
-        );
-        const checklist = parseJsonObject(checklistRaw);
-        const rawTopics = Array.isArray(checklist?.topics) ? checklist.topics : [];
+        const checklistMessages = [
+          {
+            role: "system",
+            content: "You extract source-grounded substantive topics for civic recap coverage. Return strict JSON only.",
+          },
+          { role: "user", content: buildAgendaCoverageChecklistPrompt(sourceId, sourceText) },
+        ];
+        let checklistRaw = "";
+        let checklist = null;
+        for (let checklistAttempt = 1; checklistAttempt <= 5; checklistAttempt += 1) {
+          const retryMessages = checklistAttempt === 1
+            ? checklistMessages
+            : [
+              checklistMessages[0],
+              {
+                role: "user",
+                content: `${checklistMessages[1].content}\n\nRETRY: Return one JSON object now. If SOURCE_SUMMARY contains any deputation, report, motion, decision, public contribution, or other substantive development, topics must contain at least one item; never return an empty topics array for substantive source text.`,
+              },
+            ];
+          checklistRaw = await ask(retryMessages, {
+            numPredict: Math.max(700, Math.min(1800, Math.ceil(sourceText.length / 12))),
+          });
+          checklist = parseJsonObject(checklistRaw);
+          if (checklist && Array.isArray(checklist.topics)) break;
+        }
+        const rawTopics = Array.isArray(checklist) ? checklist : (Array.isArray(checklist?.topics) ? checklist.topics : []);
         topicRows = normalizeAgendaCoverageTopicRows(rawTopics);
         rawRows.push({ "source id": sourceId, "topic checklist": checklistRaw });
         if (topicRows.length !== rawTopics.length) {
@@ -1592,21 +1764,33 @@ export async function auditFinalChunkCoverage({
       summaryMd,
       priorAudit ? `\nPRIOR_AUDIT:\n${priorAudit}` : "",
     ].filter(Boolean).join("\n");
-    const raw = await ask(
-      [
-        {
-          role: "system",
-          content: "You classify one chronology source for substantive reportable content and, only if present, audit its coverage in a recap. Return strict JSON only.",
-        },
-        {
-          role: "user",
-          content: buildPrompt(),
-        },
-      ],
-      { numPredict: 220 },
-    );
+    const chronologyMessages = [
+      {
+        role: "system",
+        content: "You classify one chronology source for substantive reportable content and, only if present, audit its coverage in a recap. Return strict JSON only.",
+      },
+      {
+        role: "user",
+        content: buildPrompt(),
+      },
+    ];
+    let raw = "";
+    let parsed = null;
+    for (let chronologyAttempt = 1; chronologyAttempt <= 5; chronologyAttempt += 1) {
+      const retryMessages = chronologyAttempt === 1
+        ? chronologyMessages
+        : [
+          chronologyMessages[0],
+          {
+            role: "user",
+            content: `${chronologyMessages[1].content}\n\nRETRY: Return exactly one JSON object with boolean has_substantive_topic and covered fields. Do not return prose, markdown, or an empty response.`,
+          },
+        ];
+      raw = await ask(retryMessages, { numPredict: 220 });
+      parsed = parseJsonObject(raw);
+      if (parsed && typeof parsed.has_substantive_topic === "boolean" && typeof parsed.covered === "boolean") break;
+    }
     rawRows.push({ "source id": sourceId, raw });
-    let parsed = parseJsonObject(raw);
     if (parsed?.has_substantive_topic === false) {
       chronologyRows.push({ "source id": sourceId, has_substantive_topic: false, covered: true, evidence: String(parsed?.evidence || "").trim() });
       continue;
@@ -1721,28 +1905,32 @@ export async function rewriteChunkWithoutForbiddenActors({
   const blocked = [...new Set((Array.isArray(forbiddenNames) ? forbiddenNames : []).map((value) => String(value || "").trim()).filter(Boolean))];
   const draft = String(candidate || "").trim();
   if (!draft || !blocked.length) return draft;
-  return ask(
-    [
-      {
-        role: "system",
-        content: "You are a constrained civic-copy editor. Return only the rewritten summary text, with no analysis or code fences.",
-      },
-      {
-        role: "user",
-        content: [
-          "Rewrite this already source-grounded chunk summary only to remove forbidden named council actors.",
-          "Preserve the required heading bullets, topics, facts, amounts, dates, status, and tense. Do not add facts or change outcomes.",
-          `Governing body: ${bodyLabel || "the supplied governing body"}`,
-          `Required headings: ${(Array.isArray(coveredHeadings) ? coveredHeadings : []).join(" | ") || "(none)"}`,
-          `ABSOLUTE OUTPUT BLOCKLIST: ${blocked.join(" | ")}`,
-          "Do not repeat, quote, or partially repeat any blocklisted string. Use generic references such as the chair, the board, staff, the presenter, or the report. Do not use any personal names in the rewritten text.",
-          "Return the complete replacement summary text and nothing else.",
-          `CANDIDATE SUMMARY:\n${draft}`,
-        ].join("\n\n"),
-      },
-    ],
-    { numPredict: 700 },
-  );
+  const messages = [
+    {
+      role: "system",
+      content: "You are a constrained civic-copy editor. Return only the rewritten summary text, with no analysis or code fences.",
+    },
+    {
+      role: "user",
+      content: [
+        "Rewrite this already source-grounded chunk summary only to remove forbidden named council actors.",
+        "Preserve the required heading bullets, topics, facts, amounts, dates, status, and tense. Do not add facts or change outcomes.",
+        `Governing body: ${bodyLabel || "the supplied governing body"}`,
+        `Required headings: ${(Array.isArray(coveredHeadings) ? coveredHeadings : []).join(" | ") || "(none)"}`,
+        `ABSOLUTE OUTPUT BLOCKLIST: ${blocked.join(" | ")}`,
+        "Do not repeat, quote, or partially repeat any blocklisted string. Use generic references such as the chair, the board, staff, the presenter, or the report. Do not use any personal names in the rewritten text.",
+        "Return the complete replacement summary text and nothing else.",
+        `CANDIDATE SUMMARY:\n${draft}`,
+      ].join("\n\n"),
+    },
+  ];
+  let last = "";
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const rewritten = String(await ask(messages, { numPredict: 700 }) || "").trim();
+    last = rewritten;
+    if (rewritten && namedCouncilActorDefects(rewritten, coveredHeadings).length === 0) return rewritten;
+  }
+  return last;
 }
 
 async function synthesizeChunkSummaries({
@@ -1764,31 +1952,55 @@ async function synthesizeChunkSummaries({
     let chunkFeedback = "";
     const accumulatedForbiddenNames = new Set();
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+      const retryFromSourceOnly = attempt > 1;
+      const chunkPrompt = retryFromSourceOnly
+        ? buildFreshChunkRetryPrompt({
+          chunkId: u["chunk id"],
+          sectionStartIndex: u["section start index"],
+          sectionEndIndex: u["section end index"],
+          coveredHeadings: u["covered headings"],
+          chunkSource: u.source,
+          bodyLabel,
+        })
+        : buildChunkSummaryPrompt({
+          chunkId: u["chunk id"],
+          sectionStartIndex: u["section start index"],
+          sectionEndIndex: u["section end index"],
+          coveredHeadings: u["covered headings"],
+          chunkSource: u.source,
+          focus,
+          meetingDateIso,
+          meetingDateLong,
+          bodyLabel,
+          jurisdiction,
+        });
       const summaryText = await ask(
         [
           { role: "system", content: "You are a strict local-news summarizer. Stay source-faithful." },
           {
             role: "user",
             content: [
-              buildChunkSummaryPrompt({
-                chunkId: u["chunk id"],
-                sectionStartIndex: u["section start index"],
-                sectionEndIndex: u["section end index"],
-                coveredHeadings: u["covered headings"],
-                chunkSource: u.source,
-                focus,
-                meetingDateIso,
-                meetingDateLong,
-                bodyLabel,
-                jurisdiction,
-              }),
-              chunkFeedback ? `\nRETRY_FEEDBACK:\n${chunkFeedback}` : "",
+              chunkPrompt,
+              retryFromSourceOnly
+                ? "\nSOURCE_ONLY_RETRY: Ignore all previous drafts and write the complete replacement from the source above."
+                : "",
+              chunkFeedback && !retryFromSourceOnly ? `\nRETRY_FEEDBACK:\n${chunkFeedback}` : "",
             ].join("\n"),
           },
         ],
         { numPredict: 700 },
       );
       let candidate = String(summaryText || "").trim();
+      // A successful-looking response can still be an opening fragment when
+      // the model stops early.  Treat that as retryable rather than allowing a
+      // tiny fragment to become the canonical source for the whole-meeting
+      // summary.  The bound scales with the supplied source and is only a
+      // completeness check; it never manufactures prose.
+      const minimumCandidateChars = Math.min(
+        520,
+        Math.max(160, Math.ceil(String(u.source || "").length * 0.12)),
+      );
+      const undersizedCandidate = candidate.length < minimumCandidateChars;
       let forbiddenNames = namedCouncilActorDefects(candidate, u["covered headings"]);
       if (attempt >= 3 && forbiddenNames.length) {
         const repaired = await rewriteChunkWithoutForbiddenActors({
@@ -1809,21 +2021,25 @@ async function synthesizeChunkSummaries({
       const wrongBody = governingBodyDefects(candidate, bodyLabel, u.source);
       let semanticReview = "";
       let semanticScore = 0;
-      if (candidate && forbiddenNames.length === 0 && wrongBody.length === 0) {
-        semanticReview = await ask(
-          [
-            { role: "system", content: "You are a strict semantic verifier for civic source summaries." },
-            {
-              role: "user",
-              content: buildChunkScorePrompt({
-                chunkSource: u.source,
-                chunkSummary: candidate,
-                bodyLabel,
-              }),
-            },
-          ],
-          { numPredict: 260 },
-        );
+      if (candidate && !undersizedCandidate && forbiddenNames.length === 0 && wrongBody.length === 0) {
+        const verifierMessages = [
+          { role: "system", content: "You are a strict semantic verifier for civic source summaries." },
+          {
+            role: "user",
+            content: buildChunkScorePrompt({
+              chunkSource: u.source,
+              chunkSummary: candidate,
+              bodyLabel,
+            }),
+          },
+        ];
+        // Empty verifier responses are transport/model transients, not a
+        // semantic score. Retry the same bounded verification before spending
+        // another full generation attempt.
+        for (let verifierAttempt = 1; verifierAttempt <= 4; verifierAttempt += 1) {
+          semanticReview = await ask(verifierMessages, { numPredict: 260 });
+          if (hasParseableScore(semanticReview)) break;
+        }
         semanticScore = parseScore(semanticReview);
         if (semanticScore < PASS_THRESHOLD) {
           const adjudication = await adjudicateChunkReview({
@@ -1848,9 +2064,12 @@ async function synthesizeChunkSummaries({
         semanticReview,
         attempt,
       });
+      if (undersizedCandidate) {
+        chunkFeedback = `${chunkFeedback} The candidate is only ${candidate.length} characters; rewrite the complete chunk and cover every supplied heading and substantive event (minimum ${minimumCandidateChars} characters).`;
+      }
       log(
         `[meeting-summary][chunk] rejected ${u["chunk id"]} attempt=${attempt} `
-        + `empty=${candidate ? "no" : "yes"} actor_defects=${forbiddenNames.length} `
+        + `empty=${candidate ? "no" : "yes"} undersized=${undersizedCandidate ? "yes" : "no"} actor_defects=${forbiddenNames.length} `
         + `body_defects=${wrongBody.length} semantic_score=${semanticScore.toFixed(3)} `
         + `actor_feedback=${forbiddenNames.join(" | ") || "(none)"} `
         + `body_feedback=${wrongBody.join(" | ") || "(none)"} `
@@ -1924,7 +2143,15 @@ async function synthesizeFinalMeetingSummary({
   const numericGroundingSource = buildFinalNumericGroundingSource(
     chunkSource,
     priorityItems,
-    [meetingDateIso, meetingDateLong],
+    [
+      meetingDateIso,
+      meetingDateLong,
+      // Coverage topic details and their validated bullet bank are themselves
+      // source-grounded LLM outputs. Include them so numeric fidelity checks
+      // do not reject a faithful normalization of a supplied number.
+      formatAgendaCoveragePlan(agendaCoveragePlan),
+      coverageBulletBank,
+    ],
   );
 
   const frame = await buildFinalSummaryFrame({
@@ -1937,8 +2164,31 @@ async function synthesizeFinalMeetingSummary({
     ask,
   });
   let agendaBullets = coverageBulletGroups.flatMap((group) => group.bullets.map((row) => row.bullet));
-  let chronologyBulletGroups = [];
-  let structuredDraft = formatStructuredWholeMeetingSummary({ frame, agendaBullets });
+  // Generate bounded chronology supplements for every chunk before the first
+  // coverage audit. This keeps early, middle, and late substantive material in
+  // the structured recap even when a one-shot coverage classifier returns an
+  // empty or malformed response. Each supplement is still LLM-written from
+  // its literal chunk summary; routine-only chunks simply produce no bullet.
+  const allChronologyRows = (Array.isArray(chunksArtifact?.chunks) ? chunksArtifact.chunks : [])
+    .map((chunk) => ({
+      "source id": String(chunk?.["chunk id"] || "").trim(),
+      has_substantive_topic: true,
+      covered: false,
+      evidence: "",
+    }))
+    .filter((row) => row["source id"]);
+  let chronologyBulletGroups = await buildChronologyCoverageBulletGroups({
+    chunks: chunksArtifact?.chunks || [],
+    chronologyRows: allChronologyRows,
+    agendaBullets: agendaBullets.join("\n"),
+    ask,
+    allowEmpty: true,
+  });
+  let structuredDraft = formatStructuredWholeMeetingSummary({
+    frame,
+    agendaBullets,
+    chronologyBullets: chronologyBulletGroups.flatMap((group) => group.bullets),
+  });
   let structuredCoverageAudit = await auditFinalChunkCoverage({
     chunks: chunksArtifact?.chunks || [],
     priorityItems,

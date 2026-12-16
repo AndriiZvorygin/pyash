@@ -1,6 +1,20 @@
 import fs from "node:fs";
 import path from "node:path";
 
+function isEnabled(value) {
+  return /^(1|true|yes)$/iu.test(String(value || ""));
+}
+
+export function forceAgendaPreviewRebuild(env = process.env) {
+  return [
+    env?.GREY_AGENDA_FORCE_REBUILD,
+    env?.GREY_AGENDA_FORCE_WHOLE_SUMMARY,
+    env?.GREY_PIPELINE_FORCE_WHOLE_SUMMARY,
+    env?.GREY_PIPELINE_FORCE_POST,
+    env?.PIPELINE_FORCE_POST,
+  ].some(isEnabled);
+}
+
 function readNonEmptyFile(filePath) {
   try {
     return fs.existsSync(filePath) && String(fs.readFileSync(filePath, "utf8") || "").trim();
@@ -66,4 +80,30 @@ export function hasWholeAgendaSummaryCheckpoint(summaryPath, agendaSections = []
     "## Why It Matters",
     "## Watch Next",
   ].every((heading) => summary.includes(heading));
+}
+
+export function shouldReuseWholeAgendaSummaryCheckpoint(summaryPath, agendaSections = [], {
+  force = false,
+  sourcePaths = [],
+} = {}) {
+  if (force || !hasWholeAgendaSummaryCheckpoint(summaryPath, agendaSections)) return false;
+  let summaryStat;
+  try {
+    summaryStat = fs.statSync(summaryPath);
+    if (!summaryStat.isFile()) return false;
+  } catch {
+    return false;
+  }
+
+  for (const sourcePath of [...new Set((Array.isArray(sourcePaths) ? sourcePaths : [])
+    .map((value) => String(value || "").trim())
+    .filter(Boolean))]) {
+    try {
+      const sourceStat = fs.statSync(sourcePath);
+      if (!sourceStat.isFile() || summaryStat.mtimeMs < sourceStat.mtimeMs) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }

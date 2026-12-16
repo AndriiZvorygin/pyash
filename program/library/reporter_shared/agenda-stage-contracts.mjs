@@ -444,30 +444,81 @@ export function validateAgendaSummaryStrict(sectionGrounding = {}, summary = {})
       throw new Error(`stage3 defective: chapter count mismatch for section=${i + 1} expected=0 actual=${chapters.length}`);
     }
     const expectedById = new Map(expectedChapters.map((chapter) => [String(chapter?.["chapter id"] || ""), chapter]));
-    const generatedBaseCounts = new Map();
+    const expectedIndexById = new Map(expectedChapters.map((chapter, index) => [String(chapter?.["chapter id"] || ""), index]));
+    const coveredExpectedIds = new Set();
+    let lastCoveredExpectedIndex = -1;
     for (let ci = 0; ci < chapters.length; ci += 1) {
       const ch = chapters[ci] || {};
       assertNoSnakeCaseKeys(ch, `stage3 chapter ${i + 1}.${ci + 1}`);
       const chapterId = String(ch["chapter id"] || "");
       const baseId = chapterId.replace(/_part_\d+$/u, "");
       const expected = expectedById.get(chapterId) || expectedById.get(baseId) || {};
+      const sourceChapterIds = Array.isArray(ch["source chapter ids"])
+        ? ch["source chapter ids"].map((id) => String(id || "").trim()).filter(Boolean)
+        : [];
       if (String(ch["parent unit id"] || "") !== unitId) {
         throw new Error(`stage3 defective: chapter parent mismatch at section=${i + 1} chapter=${ci + 1}`);
       }
-      if (!generatedChildlessSplit && (!expected["chapter id"] || (chapterId !== String(expected["chapter id"] || "") && !/^.+_part_\d+$/u.test(chapterId)))) {
-        throw new Error(`stage3 defective: chapter id mismatch at section=${i + 1} chapter=${ci + 1}`);
+      if (sourceChapterIds.length) {
+        if (generatedChildlessSplit || !expectedChapters.length) {
+          throw new Error(`stage3 defective: unexpected source chapter lineage at section=${i + 1} chapter=${ci + 1}`);
+        }
+        if (new Set(sourceChapterIds).size !== sourceChapterIds.length) {
+          throw new Error(`stage3 defective: duplicate grouped chapter source ids at section=${i + 1} chapter=${ci + 1}`);
+        }
+        const sourceIndices = sourceChapterIds.map((id) => expectedIndexById.get(id));
+        if (sourceIndices.some((index) => index === undefined)) {
+          throw new Error(`stage3 defective: unknown grouped chapter source id at section=${i + 1} chapter=${ci + 1}`);
+        }
+        if (sourceIndices.some((index, sourceIndex) => sourceIndex > 0 && index !== sourceIndices[sourceIndex - 1] + 1)) {
+          throw new Error(`stage3 defective: grouped chapter source ids must be contiguous at section=${i + 1} chapter=${ci + 1}`);
+        }
+        const firstIndex = sourceIndices[0];
+        if (firstIndex !== lastCoveredExpectedIndex + 1 && firstIndex !== lastCoveredExpectedIndex) {
+          throw new Error(`stage3 defective: grouped chapter source coverage is discontinuous at section=${i + 1} chapter=${ci + 1}`);
+        }
+        for (let sourceIndex = 0; sourceIndex < sourceChapterIds.length; sourceIndex += 1) {
+          const sourceId = sourceChapterIds[sourceIndex];
+          if (coveredExpectedIds.has(sourceId)) {
+            if (sourceIndex !== 0 || sourceIndices[sourceIndex] !== lastCoveredExpectedIndex) {
+              throw new Error(`stage3 defective: grouped chapter source ids overlap at section=${i + 1} chapter=${ci + 1}`);
+            }
+            continue;
+          }
+          coveredExpectedIds.add(sourceId);
+        }
+        lastCoveredExpectedIndex = Math.max(lastCoveredExpectedIndex, sourceIndices.at(-1));
+      } else if (!generatedChildlessSplit) {
+        if (!expected["chapter id"] || (chapterId !== String(expected["chapter id"] || "") && !/^.+_part_\d+$/u.test(chapterId))) {
+          throw new Error(`stage3 defective: chapter id mismatch at section=${i + 1} chapter=${ci + 1}`);
+        }
+        if (chapterId.endsWith(baseId) && !expectedById.has(chapterId) && !expectedById.has(baseId)) {
+          throw new Error(`stage3 defective: unknown split chapter id at section=${i + 1} chapter=${ci + 1}`);
+        }
+        const expectedIndex = expectedIndexById.get(baseId);
+        if (expectedIndex !== undefined) {
+          if (chapterId !== baseId) {
+            if (expectedIndex === lastCoveredExpectedIndex + 1) {
+              lastCoveredExpectedIndex = expectedIndex;
+            } else if (expectedIndex !== lastCoveredExpectedIndex) {
+              throw new Error(`stage3 defective: split chapter order mismatch at section=${i + 1} chapter=${ci + 1}`);
+            }
+          } else {
+            if (expectedIndex !== lastCoveredExpectedIndex + 1) {
+              throw new Error(`stage3 defective: chapter source coverage is discontinuous at section=${i + 1} chapter=${ci + 1}`);
+            }
+            lastCoveredExpectedIndex = expectedIndex;
+          }
+          coveredExpectedIds.add(baseId);
+        }
       }
-      if (!generatedChildlessSplit && chapterId.endsWith(baseId) && !expectedById.has(chapterId) && !expectedById.has(baseId)) {
-        throw new Error(`stage3 defective: unknown split chapter id at section=${i + 1} chapter=${ci + 1}`);
-      }
-      generatedBaseCounts.set(baseId, Number(generatedBaseCounts.get(baseId) || 0) + 1);
       if (!String(ch.title || "").trim()) {
         throw new Error(`stage3 defective: empty chapter title at section=${i + 1} chapter=${ci + 1}`);
       }
     }
     for (const expected of expectedChapters) {
       const expectedId = String(expected?.["chapter id"] || "");
-      if (!generatedBaseCounts.has(expectedId)) {
+      if (!coveredExpectedIds.has(expectedId)) {
         throw new Error(`stage3 defective: missing chapter for section=${i + 1} chapter=${expectedId}`);
       }
     }

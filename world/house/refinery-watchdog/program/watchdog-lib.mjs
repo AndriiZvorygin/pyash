@@ -60,7 +60,12 @@ export const REPORTERS = Object.freeze({
 export function nightlyReporterInvocation(reporter, recoveryMeetingRef = "", recoveryPostRef = "") {
   const meetingRef = String(recoveryMeetingRef || "").trim();
   if (!meetingRef) {
-    return { cmd: reporter.runScript, args: ["--refresh"], cwd: reporter.house };
+    return {
+      cmd: reporter.runScript,
+      args: ["--refresh"],
+      cwd: reporter.house,
+      env: { REPORTER_SHARED_PIPELINE_LOCK: "0" },
+    };
   }
   if (!reporter.recoveryScript) {
     throw new Error(`reporter ${reporter.key} does not support a pinned recovery meeting`);
@@ -79,7 +84,10 @@ export function nightlyReporterInvocation(reporter, recoveryMeetingRef = "", rec
         : {}),
       ...(reporter.communityName ? { MEETING_PUBLISH_COMMUNITY_NAME: reporter.communityName } : {}),
       ...(String(recoveryPostRef || "").trim()
-        ? { MEETING_PUBLISH_POST_REF: String(recoveryPostRef).trim() }
+        ? {
+          MEETING_PUBLISH_POST_REF: String(recoveryPostRef).trim(),
+          AGENDA_PUBLISH_POST_REF: String(recoveryPostRef).trim(),
+        }
         : {}),
     },
   };
@@ -217,9 +225,14 @@ export function isLockHeld(lockPath) {
   return result.status !== 0;
 }
 
-export function reexecWithLock({ lockPath, marker, scriptPath, args = process.argv.slice(2) }) {
+export function reexecLockArgs({ lockPath, scriptPath, args = process.argv.slice(2), waitForLock = false }) {
+  const command = [process.execPath, scriptPath, ...args];
+  return waitForLock ? [lockPath, ...command] : ["-n", "-E", "75", lockPath, ...command];
+}
+
+export function reexecWithLock({ lockPath, marker, scriptPath, args = process.argv.slice(2), waitForLock = false }) {
   if (process.env[marker] === "1") return null;
-  const result = spawnSync("flock", ["-n", "-E", "75", lockPath, process.execPath, scriptPath, ...args], {
+  const result = spawnSync("flock", reexecLockArgs({ lockPath, scriptPath, args, waitForLock }), {
     cwd: PYASH_ROOT,
     env: { ...process.env, [marker]: "1" },
     stdio: "inherit",

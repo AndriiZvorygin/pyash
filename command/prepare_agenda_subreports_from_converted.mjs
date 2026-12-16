@@ -11,6 +11,7 @@ import {
 const COMMAND_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PYASH_ROOT = path.resolve(COMMAND_DIR, "..");
 const RUN_BIN = path.join(PYASH_ROOT, "run");
+export const AGENDA_SUBREPORT_EXTRACTION_TIMEOUT_MS = 30 * 60 * 1000;
 
 function usage() {
   return [
@@ -27,7 +28,26 @@ function isPdfFile(filePath) {
   }
 }
 
-function runWithStreaming({ cmd, args, cwd = PYASH_ROOT, timeoutMs = 10 * 60 * 1000, label = "stage" }) {
+export function resolveCanonicalEscribeExtractor({
+  pruneScript,
+  agendaHtmlPath,
+  preferredExtractor = "",
+  exists = fs.existsSync,
+} = {}) {
+  const htmlPath = String(agendaHtmlPath || "").trim();
+  if (!htmlPath || !exists(path.resolve(htmlPath))) return "";
+
+  const configuredExtractor = String(preferredExtractor || "").trim();
+  if (configuredExtractor && exists(path.resolve(configuredExtractor))) return path.resolve(configuredExtractor);
+
+  const localExtractor = path.join(path.dirname(path.resolve(pruneScript || "")), "extract-escribe-agenda-items.mjs");
+  if (exists(localExtractor)) return localExtractor;
+
+  const sharedExtractor = path.join(PYASH_ROOT, "program/library/reporter_shared/escribe-agenda-items.mjs");
+  return exists(sharedExtractor) ? sharedExtractor : "";
+}
+
+export function runWithStreaming({ cmd, args, cwd = PYASH_ROOT, timeoutMs = 10 * 60 * 1000, label = "stage" }) {
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, {
       cwd,
@@ -36,6 +56,8 @@ function runWithStreaming({ cmd, args, cwd = PYASH_ROOT, timeoutMs = 10 * 60 * 1
     });
     let stdout = "";
     let stderr = "";
+    const effectiveTimeoutMs = Math.max(10_000, Number(timeoutMs) || 10_000);
+    let timedOut = false;
 
     child.stdout.on("data", (chunk) => {
       const text = String(chunk || "");
@@ -48,15 +70,21 @@ function runWithStreaming({ cmd, args, cwd = PYASH_ROOT, timeoutMs = 10 * 60 * 1
       process.stderr.write(text);
     });
 
-    const timer = setTimeout(() => child.kill("SIGKILL"), Math.max(10_000, Number(timeoutMs) || 10_000));
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, effectiveTimeoutMs);
     child.on("error", (err) => {
       clearTimeout(timer);
       reject(err);
     });
     child.on("close", (code, signal) => {
       clearTimeout(timer);
-      if (code === 0) return resolve({ stdout, stderr });
-      reject(new Error(`${label} failed (code=${code ?? "null"} signal=${signal ?? ""})\n${stderr || stdout}`.trim()));
+      if (code === 0 && !timedOut) return resolve({ stdout, stderr });
+      const reason = timedOut
+        ? `${label} timed out after ${effectiveTimeoutMs}ms`
+        : `${label} failed (code=${code ?? "null"} signal=${signal ?? ""})`;
+      reject(new Error(`${reason}\n${stderr || stdout}`.trim()));
     });
   });
 }
@@ -132,16 +160,17 @@ async function main() {
     process.stdout.write("[agenda-subreports] using structured eScribe HTML without a usable package PDF\n");
   }
 
-  const canonicalExtractor = String(
-    process.env.AGENDA_CANONICAL_EXTRACTOR
-    || path.join(path.dirname(pruneScript), "extract-escribe-agenda-items.mjs"),
-  );
-  if (agendaHtmlPath && fs.existsSync(agendaHtmlPath) && fs.existsSync(canonicalExtractor)) {
+  const canonicalExtractor = resolveCanonicalEscribeExtractor({
+    pruneScript,
+    agendaHtmlPath,
+    preferredExtractor: process.env.AGENDA_CANONICAL_EXTRACTOR,
+  });
+  if (canonicalExtractor) {
     await runWithStreaming({
       cmd: "node",
       args: [canonicalExtractor, prunedPath, subreportDir, subreportIndexPath, agendaHtmlPath, meetingUrl, agendaMdPath],
       cwd: PYASH_ROOT,
-      timeoutMs: 20 * 60 * 1000,
+      timeoutMs: AGENDA_SUBREPORT_EXTRACTION_TIMEOUT_MS,
       label: "extract-canonical-escribe-items",
     });
   } else {
@@ -150,13 +179,15 @@ async function main() {
       cmd: RUN_BIN,
       args: [extractSubreportsPya, prunedPath, subreportDir, subreportIndexPath, agendaHtmlPath, meetingUrl, agendaMdPath],
       cwd: PYASH_ROOT,
-      timeoutMs: 10 * 60 * 1000,
+      timeoutMs: AGENDA_SUBREPORT_EXTRACTION_TIMEOUT_MS,
       label: "extract-subreports",
     });
   }
 }
 
-main().catch((err) => {
-  process.stderr.write(`${String(err?.stack || err?.message || err)}\n`);
-  process.exit(1);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err) => {
+    process.stderr.write(`${String(err?.stack || err?.message || err)}\n`);
+    process.exit(1);
+  });
+}

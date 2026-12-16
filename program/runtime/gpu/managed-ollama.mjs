@@ -15,6 +15,9 @@ export { DEFAULT_TEXT_MODEL } from "./text-model.mjs";
 export const DEFAULT_GPU_HOUSEKEEPER_URL = resolveDefaultGpuHousekeeperUrl();
 
 const DEFAULT_FETCH = globalThis.fetch;
+// Exported for callers that need to distinguish an injected transport (tests
+// and embedded runners) from the production global fetch implementation.
+export { DEFAULT_FETCH };
 const MANAGER_TRANSPORT_RETRY_DELAYS_MS = [250, 500, 1000, 2000, 4000];
 
 function isTransientTransportFailure(error) {
@@ -560,6 +563,19 @@ async function requestManagedStrataChat({
   dischargeAllowed = true,
   signal,
 } = {}) {
+  const normalizedFormat = format && typeof format === "object"
+    ? (["text", "json_object", "json_schema"].includes(text(format.type).toLowerCase())
+      ? format
+      : {
+        type: "json_schema",
+        json_schema: {
+          name: "pyash_response",
+          schema: format,
+        },
+      })
+    : (text(format).toLowerCase() === "json"
+      ? { type: "json_object" }
+      : (text(format).toLowerCase() === "text" ? { type: "text" } : null));
   const payloadOptions = options && typeof options === "object" ? options : {};
   const payload = {
     model: text(model),
@@ -574,11 +590,7 @@ async function requestManagedStrataChat({
       : Number.isFinite(Number(payloadOptions.max_tokens))
         ? { max_tokens: Number(payloadOptions.max_tokens) }
         : {}),
-    ...(format && typeof format === "object"
-      ? { response_format: format }
-      : text(format).toLowerCase() === "json"
-        ? { response_format: { type: "json_object" } }
-        : {}),
+    ...(normalizedFormat ? { response_format: normalizedFormat } : {}),
   };
   const result = await submitManagedGpuJob({
     runtimeName: "strata",

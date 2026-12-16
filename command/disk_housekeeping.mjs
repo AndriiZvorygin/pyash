@@ -16,6 +16,7 @@ const POLICY_KEYS = [
   "disk housekeeping video max age days",
   "disk housekeeping part max age days",
   "disk housekeeping temporary max age days",
+  "disk housekeeping published meeting media max age days",
   "disk housekeeping fresh cache max bytes",
   "disk warning free gb",
   "disk minimum free gb",
@@ -33,6 +34,7 @@ function usage() {
     '  su name disk warning free gb ob text "10" ya',
     '  su name disk minimum free gb ob text "10" ya',
     '  su name disk housekeeping temporary max age days ob text "1" ya',
+    '  su name disk housekeeping published meeting media max age days ob text "30" ya',
   ].join("\n");
 }
 
@@ -115,6 +117,7 @@ function loadPolicy() {
   const videoMaxAgeDays = parseNumber(values["disk housekeeping video max age days"]);
   const partMaxAgeDays = parseNumber(values["disk housekeeping part max age days"]);
   const temporaryMaxAgeDays = parseNumber(values["disk housekeeping temporary max age days"]);
+  const publishedMeetingMediaMaxAgeDays = parseNumber(values["disk housekeeping published meeting media max age days"]);
   const freshCacheMaxBytes = parseNumber(values["disk housekeeping fresh cache max bytes"]);
   const warningFreeGb = parseNumber(values["disk warning free gb"]);
   const minimumFreeGb = parseNumber(values["disk minimum free gb"]);
@@ -130,6 +133,9 @@ function loadPolicy() {
     videoMaxAgeDays: videoMaxAgeDays !== null && videoMaxAgeDays >= 0 ? videoMaxAgeDays : null,
     partMaxAgeDays: partMaxAgeDays !== null && partMaxAgeDays >= 0 ? partMaxAgeDays : null,
     temporaryMaxAgeDays: temporaryMaxAgeDays !== null && temporaryMaxAgeDays >= 0 ? temporaryMaxAgeDays : null,
+    publishedMeetingMediaMaxAgeDays: publishedMeetingMediaMaxAgeDays !== null && publishedMeetingMediaMaxAgeDays >= 0
+      ? publishedMeetingMediaMaxAgeDays
+      : null,
     freshCacheMaxBytes: freshCacheMaxBytes !== null && freshCacheMaxBytes >= 0 ? freshCacheMaxBytes : null,
     warningFreeGb: warningFreeGb !== null && warningFreeGb >= 0 ? warningFreeGb : null,
     minimumFreeGb: minimumFreeGb !== null && minimumFreeGb >= 0 ? minimumFreeGb : null,
@@ -215,6 +221,50 @@ function directoryBytes(dirPath) {
   return bytes;
 }
 
+function publishedMeetingMediaFileInfo(filePath) {
+  const normalized = path.normalize(filePath);
+  const match = normalized.match(
+    /(?:^|[/\\])meetings[/\\](\d{4}-\d{2}-\d{2})_[^/\\]+[/\\]transcript[/\\](meeting-(?:audio|video)\.[^/\\]+)$/iu,
+  );
+  if (!match) return null;
+  const transcriptDir = path.dirname(normalized);
+  const markers = [
+    ...fs.readdirSync(transcriptDir, { withFileTypes: true }).filter((entry) => (
+      entry.isFile() && /\.lemmy-post\.meeting-publish\.response(?:\.attempt-\d+)?\.json$/iu.test(entry.name)
+    )),
+  ];
+  for (const marker of markers) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(path.join(transcriptDir, marker.name), "utf8"));
+      if (parsed?.ok === true && String(parsed?.post_url || parsed?.transcript_url || "").trim()) {
+        return { meetingDate: match[1], marker: marker.name };
+      }
+    } catch {
+      // A malformed marker is never evidence that a recording was published.
+    }
+  }
+  return null;
+}
+
+function cleanupPublishedMeetingMedia({ roots, maxAgeDays }) {
+  if (maxAgeDays === null) return { count: 0, bytes: 0 };
+  const cutoff = new Date(cutoffMs(maxAgeDays)).toISOString().slice(0, 10);
+  let count = 0;
+  let bytes = 0;
+  for (const root of roots) {
+    walkFiles(root, (filePath) => {
+      const info = publishedMeetingMediaFileInfo(filePath);
+      if (!info || info.meetingDate >= cutoff) return;
+      const removed = removeFile(filePath);
+      if (removed > 0) {
+        count += 1;
+        bytes += removed;
+      }
+    });
+  }
+  return { count, bytes };
+}
+
 /** Remove only stale direct children created by reporter temporary stages. */
 export function cleanupStaleTemporaryDirectories({ roots = [], maxAgeDays = null, nowMs = Date.now() } = {}) {
   if (maxAgeDays === null) return { count: 0, bytes: 0 };
@@ -297,9 +347,13 @@ function runHousekeeping({ policy, mount }) {
     roots: policy.roots,
     maxAgeDays: policy.temporaryMaxAgeDays,
   });
+  const publishedMeetingMedia = cleanupPublishedMeetingMedia({
+    roots: policy.roots,
+    maxAgeDays: policy.publishedMeetingMediaMaxAgeDays,
+  });
   const fresh = cleanupFreshCache(policy.freshCacheRoots, policy.freshCacheMaxBytes);
   const afterFree = diskFreeBytes(mount);
-  return { beforeFree, afterFree, video, partial, temporary, fresh };
+  return { beforeFree, afterFree, video, partial, temporary, publishedMeetingMedia, fresh };
 }
 
 function main() {
@@ -343,6 +397,7 @@ function main() {
     process.stdout.write(
       `[disk-housekeeping] active=${result.active ? "yes" : "no"} free=${formatGb(result.free_bytes)}GiB`
       + (cleanup ? ` video_deleted=${cleanup.video.count}/${cleanup.video.bytes} partial_deleted=${cleanup.partial.count}/${cleanup.partial.bytes} temporary_deleted=${cleanup.temporary.count}/${cleanup.temporary.bytes}` : "")
+      + (cleanup ? ` published_media_deleted=${cleanup.publishedMeetingMedia.count}/${cleanup.publishedMeetingMedia.bytes}` : "")
       + "\n",
     );
   }

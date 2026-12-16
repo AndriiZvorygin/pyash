@@ -439,6 +439,47 @@ test("the repository default qwen4 model uses Strata without a house-local runti
   assert.equal(calls[0].body.jobSpec.payload.model, "qwen4");
 });
 
+test("Strata converts Ollama JSON schemas to the supported JSON schema response format", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pyash-strata-json-format-"));
+  const runtimePath = path.join(dir, "runtime.pya");
+  await fs.writeFile(runtimePath, 'su name backend ob text "strata command mind" ya\n', "utf8");
+  const schema = {
+    type: "object",
+    properties: { summary: { type: "string" } },
+    required: ["summary"],
+    additionalProperties: false,
+  };
+  const calls = [];
+  const fetchImpl = async (url, options = {}) => {
+    calls.push({ url, body: options.body ? JSON.parse(options.body) : null });
+    if (url.endsWith("/submit")) return response({ remoteJobId: "strata-json-format-job" });
+    return response({
+      status: "success",
+      result: { choices: [{ message: { role: "assistant", content: "{\\\"summary\\\":\\\"grounded\\\"}" } }] },
+    });
+  };
+
+  await requestManagedOllamaChat({
+    runtimePath,
+    env: {},
+    managerUrl: "http://test-housekeeper:18886",
+    messages: [{ role: "user", content: "Return the summary." }],
+    format: schema,
+    fetchImpl,
+    pollIntervalMs: 1,
+  });
+
+  assert.equal(calls[0].body.profileName, DEFAULT_TEXT_MODEL);
+  assert.deepEqual(calls[0].body.jobSpec.payload.response_format, {
+    type: "json_schema",
+    json_schema: {
+      name: "pyash_response",
+      schema,
+    },
+  });
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
 test("housekeeper URL comes from explicit configuration instead of provider host inference", async () => {
   const configRoot = await fs.mkdtemp(path.join(os.tmpdir(), "pyash-gpu-housekeeper-config-"));
   const configPath = path.join(configRoot, "configure", "default.pya");
