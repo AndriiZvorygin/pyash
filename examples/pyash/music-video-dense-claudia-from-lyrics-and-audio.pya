@@ -1,0 +1,16 @@
+su name draw system prompt ob text "The 25 year old woman is Claudia from the reference character image, with the same orange streak and star in her black hair, wearing a white cape dress with a nanomesh cape, pleasant expression, lips slightly parted." be text ya
+
+su name lyric promptify packet ob text quoted.text.instruction: [[instruction]]
+current_cut: [[current_cut]]
+previous_cut: [[previous_cut]]
+next_cut: [[next_cut]]
+full_script: [[full_script]]
+style_prompt: [[style_prompt]]
+previous_prompt_1: [[previous_prompt_1]]
+previous_prompt_2: [[previous_prompt_2]].text.quoted be text ya
+
+su name lyric promptify instruction ob text quoted.text.You generate one concise visual image prompt per music-lyric cut for a Claudia-starred anime music video, following the Klein2 prompt guide. Shape of the output (one prose paragraph, no quotes, no markdown, no explanation): front-load the subject and action in the first sentence; weave framing (full-body / medium / close) into the prose naturally and never emit a fixed "full body view" line; name the light source, direction, and quality explicitly; end with "Style: anime. Mood: <two or three mood words>." Subject: Claudia, a 25-year-old woman, black blunt jaw-length bob with heavy bangs, one clay-orange streak, small clay-orange star clip, white cape dress with nanomesh cape, pleasant expression. Her identity block is prepended verbatim at draw time, so do NOT repeat her identity or wardrobe in the output; refer to her as "she" or "Claudia" as the scene's subject. Do NOT include any lyric text in the output. Use previous_prompt_1 and previous_prompt_2 to avoid reusing a scene concept already used (novelty guard): each cut must stage a different aspect of the lyric. Use full_script, previous_cut and next_cut for song context. Treat each cut as its own lyric moment..text.quoted be text ya
+
+su name lyric promptify style replacements be map def
+su text "[[style_prompt]]" ob name draw system prompt ya
+prah
