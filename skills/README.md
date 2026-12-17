@@ -1,5 +1,18 @@
 # Repo Skills
 
+## Housekeeper maintenance
+
+Start with [fleet status](housekeeper-status/SKILL.md). Choose one operation:
+[restart](housekeeper-restart/SKILL.md), [deploy](housekeeper-deploy/SKILL.md),
+[disable a Strata model](housekeeper-disable-model/SKILL.md),
+[switch or verify a model](housekeeper-switch-model/SKILL.md),
+[review parallelism](housekeeper-configure-parallelism/SKILL.md), or
+[add a host](housekeeper-add-host/SKILL.md). For deeper diagnostics use
+[GPU management](pyash-gpu-management/SKILL.md). To evaluate the instructions
+without executing generated commands, see the [maintenance benchmark](../documentation/agent/benchmark.md).
+
+## Other tasks
+
 - `pyash-refinery-runner` — refinery execution, ratify/resume, newspaper debugging.
 - `pyash-translation-maintenance` — translation pairs/templates/anchors; routes sweep operations to the dev-vocab operations guide.
 - `pyash-vocab-tooling` — entry point for vocabulary work; follow the dev-vocab operations guide for the full agent workflow.
