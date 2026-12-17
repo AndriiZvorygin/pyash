@@ -32,6 +32,11 @@ class HousekeeperServerConfigTests(unittest.TestCase):
     source = installer.read_text()
     self.assertIn('install -m 644 "$SOURCE_KUBERNETES_RUNTIME" "$INSTALL_DIR/kubernetes_runtime.py"', source)
     self.assertIn('install -m 644 "$SOURCE_PYAC_WIRE" "$INSTALL_DIR/pyac_wire.py"', source)
+    self.assertIn('install -m 644 "$ROOT_DIR/service/housekeeper_policy/"*.py "$INSTALL_DIR/housekeeper_policy/"', source)
+
+  def test_docker_image_includes_policy_package(self):
+    dockerfile = pathlib.Path(__file__).parents[1] / "Dockerfile"
+    self.assertIn("COPY container/gpu-housekeeper/service/housekeeper_policy/ /service/housekeeper_policy/", dockerfile.read_text())
 
   def test_server_defaults_to_port_18886_and_allows_explicit_override(self):
     self.assertEqual(server.parse_server_args([]).port, 18886)

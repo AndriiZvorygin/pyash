@@ -36,6 +36,27 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from urllib.request import Request, urlopen
 import kubernetes_runtime
 import pyac_wire
+from housekeeper_policy import normalize_text
+from housekeeper_policy.models import (
+  normalize_model_aliases,
+  host_strata_model_aliases,
+  strata_model_aliases,
+  host_pinned_pool_alias,
+  host_strata_model_target,
+  resolve_strata_model,
+  job_with_resolved_model,
+  is_logical_qwen4_pool_job
+)
+from housekeeper_policy.metrics import (
+  MAX_DECODE_TOKENS_PER_SECOND,
+  valid_decode_sample,
+  ollama_generation_metrics,
+  chat_generation_metrics
+)
+from housekeeper_policy.routing import (
+  MIN_ROUTE_THROUGHPUT_SAMPLES,
+  select_fastest_route_candidate
+)
 
 _JOBS: Dict[str, Dict[str, Any]] = {}
 _JOB_CANCEL_EVENTS: Dict[str, threading.Event] = {}
@@ -372,7 +393,6 @@ ROUTING_CONFIG_ROOT = "gpu housekeeper routing configuration"
 SESSION_AFFINITY_STATE_ROOT = "gpu housekeeper session affinity state"
 DEFAULT_SOFT_QUEUE_CAP = 500
 METRIC_OBSERVATION_RETENTION = 500
-MIN_ROUTE_THROUGHPUT_SAMPLES = 3
 DEFAULT_LLAMACPP_MODEL_ID = "jakeatx/Swift-Qwen4-35B-A3B-ATX-24GB-4.6bpw-GGUF"
 LEGACY_LLAMACPP_MODEL_IDS = {"jakeatx-coding"}
 
@@ -446,12 +466,6 @@ DEFAULT_RUNTIME_REGISTRY = {
 
 def utc_now_iso() -> str:
   return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-
-
-def normalize_text(value: Any) -> str:
-  if value is None:
-    return ""
-  return str(value).strip()
 
 
 def pya_loading_dir() -> Path:
@@ -872,15 +886,6 @@ def record_model_loading(
   return record
 
 
-# Routing accepts single-sequence decode samples, not aggregate or prefill rates.
-MAX_DECODE_TOKENS_PER_SECOND = 10_000
-
-
-def valid_decode_sample(tokens: int, seconds: float) -> bool:
-  return (tokens > 0 and math.isfinite(seconds) and seconds > 0
-          and tokens <= seconds * MAX_DECODE_TOKENS_PER_SECOND)
-
-
 def model_call_estimates(observations: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
   grouped: Dict[tuple, List[Dict[str, Any]]] = {}
   records = observations if isinstance(observations, list) else runtime_call_observations()
@@ -954,27 +959,6 @@ def job_call_identity(job: Dict[str, Any]) -> Dict[str, str]:
   }
 
 
-def normalize_model_aliases(value: Any) -> Dict[str, str]:
-  """Normalize per-runtime logical model names to exact provider model IDs."""
-  if isinstance(value, str):
-    try:
-      value = json.loads(value or "{}")
-    except (TypeError, json.JSONDecodeError) as err:
-      raise RuntimeError("GPU_HOUSEKEEPER_STRATA_MODEL_ALIASES must be a JSON object") from err
-  if value is None:
-    return {}
-  if not isinstance(value, dict):
-    raise RuntimeError("Strata modelAliases must be a JSON object mapping aliases to exact model IDs")
-  aliases: Dict[str, str] = {}
-  for raw_alias, raw_model in value.items():
-    alias = normalize_text(raw_alias).lower()
-    model = normalize_text(raw_model)
-    if not alias or not model:
-      raise RuntimeError("Strata modelAliases requires non-empty alias and model ID strings")
-    aliases[alias] = model
-  return aliases
-
-
 def strata_model_is_disabled(model_id: Any) -> bool:
   disabled = {
     normalize_text(item).lower()
@@ -1010,109 +994,6 @@ def qwen4_host_alias_report() -> Dict[str, str]:
   for peer_host_id in configured_peers():
     host_models.append({"hostId": peer_host_id, "model": peer_qwen4_models().get(normalize_text(peer_host_id).lower(), "")})
   return host_strata_model_aliases("qwen4", host_models)
-
-
-def host_strata_model_aliases(pool_name: str, host_models: List[Dict[str, Any]]) -> Dict[str, str]:
-  """Name each enrolled host's Qwen4 variant `<pool>-<host>` for explicit placement."""
-  pool = normalize_text(pool_name).lower()
-  aliases: Dict[str, str] = {}
-  for item in host_models:
-    if not isinstance(item, dict):
-      continue
-    host_id = normalize_text(item.get("hostId")).lower()
-    model = normalize_text(item.get("model"))
-    if not host_id or not model or not model.lower().startswith(f"{pool}-"):
-      continue
-    aliases[f"{pool}-{host_id}"] = model
-  return aliases
-
-
-def strata_model_aliases(
-  runtime_entry: Dict[str, Any], runtime_status: Optional[Dict[str, Any]] = None
-) -> Dict[str, str]:
-  aliases = normalize_model_aliases(runtime_entry.get("modelAliases"))
-  configured = normalize_text((runtime_status or {}).get("model"))
-  if configured.lower() == "qwen4" or configured.lower().startswith("qwen4-"):
-    aliases.setdefault("qwen4", configured)
-  return aliases
-
-
-def host_pinned_pool_alias(name: str) -> str:
-  """`<host>` from a `qwen4-<host>` pin, or "" for the pool name and exact model IDs."""
-  text = normalize_text(name).lower()
-  if not text.startswith("qwen4-") or re.search(r"\d", text[6:]):
-    # Provider IDs such as `qwen4-35b-a3b-compact` carry a quantization suffix.
-    return ""
-  return text[6:].replace("-", ".")
-
-
-def host_strata_model_target(job: Dict[str, Any]) -> Optional[str]:
-  """Return the host named by a `qwen4-<host>` request, or None for pool/exact requests."""
-  if normalize_text(job.get("runtimeName")).lower() != "strata":
-    return None
-  if any(normalize_text(name).lower() == "qwen4" for name in (
-    job.get("modelAlias"), job.get("modelRoutingName")
-  )):
-    return None
-  job_spec = job.get("jobSpec") if isinstance(job.get("jobSpec"), dict) else {}
-  payload = job_spec.get("payload") if isinstance(job_spec.get("payload"), dict) else {}
-  hosts = [host_pinned_pool_alias(job.get("profileName")), host_pinned_pool_alias(payload.get("model"))]
-  pinned = {host for host in hosts if host}
-  # Ambiguous pins (a profile naming one host and a payload model naming another)
-  # keep the normal pool path instead of guessing.
-  return pinned.pop() if len(pinned) == 1 else None
-
-
-def resolve_strata_model(
-  profile_name: str,
-  payload_model: str,
-  runtime_entry: Dict[str, Any],
-  runtime_status: Optional[Dict[str, Any]] = None
-) -> tuple[str, str]:
-  """Resolve a logical Strata profile on this host and reject mismatched exact IDs."""
-  profile = normalize_text(profile_name)
-  requested = normalize_text(payload_model) or profile
-  aliases = strata_model_aliases(runtime_entry, runtime_status)
-  alias = ""
-  if profile.lower() in aliases and (not normalize_text(payload_model) or requested.lower() == profile.lower()):
-    alias = profile.lower()
-  elif requested.lower() in aliases:
-    alias = requested.lower()
-  elif host_pinned_pool_alias(profile) or host_pinned_pool_alias(requested):
-    # `qwen4-<host>` names a host; the router forwards there. Whichever host
-    # executes resolves the pin to its own variant, because `aliases["qwen4"]`
-    # is this host's Qwen4 model.
-    alias = "qwen4"
-  if alias:
-    resolved = aliases[alias]
-    configured = normalize_text((runtime_status or {}).get("model"))
-    if configured and configured != resolved:
-      return "", f"Strata alias {alias} maps to {resolved}, but this host is configured for {configured}"
-    return resolved, ""
-  configured = normalize_text((runtime_status or {}).get("model"))
-  if requested and configured and requested != configured:
-    return "", f"Strata model is not available on this host: requested {requested}, configured {configured}"
-  return requested, ""
-
-
-def job_with_resolved_model(job: Dict[str, Any], model_name: str) -> Dict[str, Any]:
-  """Create a provider-facing envelope using the chosen host's exact model ID."""
-  resolved = normalize_text(model_name)
-  if not resolved:
-    return dict(job)
-  result = dict(job)
-  result["profileName"] = resolved
-  result["resolvedModel"] = resolved
-  job_spec = job.get("jobSpec")
-  if isinstance(job_spec, dict):
-    result_spec = dict(job_spec)
-    payload = job_spec.get("payload")
-    if isinstance(payload, dict):
-      result_payload = dict(payload)
-      result_payload["model"] = resolved
-      result_spec["payload"] = result_payload
-    result["jobSpec"] = result_spec
-  return result
 
 
 def routing_config() -> Dict[str, Any]:
@@ -1169,61 +1050,6 @@ def housekeeper_latency_metrics() -> Dict[str, Any]:
       "lastObservedAt": max((item.get("observedAt", 0) for item in observations if item.get("event") == event), default=0)
     }
   return result
-
-
-def ollama_generation_metrics(result: Any) -> Dict[str, Any]:
-  if not isinstance(result, dict):
-    return {}
-  try:
-    output_tokens = int(result.get("eval_count"))
-    eval_duration_ns = float(result.get("eval_duration"))
-  except (TypeError, ValueError, OverflowError):
-    return {}
-  generation_seconds = eval_duration_ns / 1_000_000_000
-  if not valid_decode_sample(output_tokens, generation_seconds):
-    return {}
-  metrics = {
-    "output_tokens": output_tokens,
-    "generation_seconds": generation_seconds,
-    "tokens_per_second": output_tokens / generation_seconds
-  }
-  try:
-    prompt_tokens = max(0, int(result.get("prompt_eval_count") or 0))
-    if prompt_tokens:
-      metrics["prompt_tokens"] = prompt_tokens
-  except (TypeError, ValueError):
-    pass
-  return metrics
-
-
-def chat_generation_metrics(result: Any) -> Dict[str, Any]:
-  if not isinstance(result, dict):
-    return {}
-  usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
-  details = usage.get("prompt_tokens_details")
-  if not isinstance(details, dict):
-    details = usage.get("input_tokens_details")
-  if not isinstance(details, dict):
-    details = {}
-  try:
-    prompt_tokens = max(0, int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0))
-    output_tokens = max(0, int(usage.get("completion_tokens") or usage.get("output_tokens") or 0))
-    cached_tokens = max(0, int(
-      details.get("cached_tokens")
-      or details.get("cache_read_tokens")
-      or usage.get("cache_read_input_tokens")
-      or usage.get("cached_input_tokens")
-      or 0
-    ))
-  except (TypeError, ValueError):
-    return {}
-  if not prompt_tokens and not output_tokens and not cached_tokens:
-    return {}
-  return {
-    "prompt_tokens": prompt_tokens,
-    "cached_prompt_tokens": min(prompt_tokens, cached_tokens),
-    "output_tokens": output_tokens
-  }
 
 
 def record_runtime_call(
@@ -3361,74 +3187,6 @@ def peer_route_candidate(
       "reason": "peer capacity is unavailable"
     }
   return max(candidates, key=lambda item: (bool(item.get("immediate")), int(item.get("score") or 0), item.get("deviceId") == "gpu0"))
-
-
-def select_fastest_route_candidate(
-  candidates: List[Dict[str, Any]],
-  host_id: str
-) -> tuple[Dict[str, Any], str]:
-  """Prefer measured speed, then matching benchmark priors, then host rank."""
-  measured = len(candidates) > 1 and all(
-    int(item.get("throughputSampleCount") or 0) >= MIN_ROUTE_THROUGHPUT_SAMPLES
-    and isinstance(item.get("measuredTokensPerSecond"), (int, float))
-    and float(item["measuredTokensPerSecond"]) > 0
-    for item in candidates
-  )
-  if measured:
-    return max(candidates, key=lambda item: (
-      float(item["measuredTokensPerSecond"]), int(item.get("score") or 0),
-      item.get("hostId") == host_id, item.get("deviceId") == "gpu0"
-    )), "measured-throughput"
-
-  benchmark = len(candidates) > 1 and all(
-    isinstance(item.get("benchmarkTokensPerSecond"), (int, float))
-    and float(item["benchmarkTokensPerSecond"]) > 0
-    for item in candidates
-  )
-  if benchmark:
-    return max(candidates, key=lambda item: (
-      float(item["benchmarkTokensPerSecond"]), int(item.get("score") or 0),
-      item.get("hostId") == host_id, item.get("deviceId") == "gpu0"
-    )), "benchmark-throughput-prior"
-
-  priorities = [int(item.get("routePriority") or 0) for item in candidates]
-  if len(candidates) > 1 and max(priorities, default=0) != min(priorities, default=0):
-    return max(candidates, key=lambda item: (
-      int(item.get("routePriority") or 0), int(item.get("score") or 0),
-      item.get("hostId") == host_id, item.get("deviceId") == "gpu0"
-    )), "configured-host-priority"
-
-  best_score = max(int(item.get("score") or 0) for item in candidates)
-  equally_viable = [item for item in candidates if int(item.get("score") or 0) == best_score]
-  call_comparable = len(equally_viable) > 1 and all(
-    isinstance(item.get("estimatedCallSeconds"), (int, float))
-    for item in equally_viable
-  )
-  load_comparable = len(equally_viable) > 1 and all(
-    item.get("warm") is True or isinstance(item.get("estimatedLoadSeconds"), (int, float))
-    for item in equally_viable
-  )
-  if call_comparable:
-    return min(equally_viable, key=lambda item: (
-      float(item["estimatedCallSeconds"]), item.get("hostId") != host_id
-    )), "call-duration"
-  if load_comparable:
-    return min(equally_viable, key=lambda item: (
-      float(item.get("estimatedLoadSeconds") or 0), item.get("hostId") != host_id
-    )), "model-load-time"
-  return next((item for item in equally_viable if item.get("hostId") == host_id), equally_viable[0]), "capacity-score"
-
-
-def is_logical_qwen4_pool_job(job: Dict[str, Any]) -> bool:
-  # `qwen4` is the only cross-host logical alias: it is not a provider model or
-  # quantization, and each host resolves it to its own exact Strata model ID.
-  if normalize_text(job.get("runtimeName")).lower() != "strata":
-    return False
-  names = [job.get("modelAlias"), job.get("modelRoutingName"), job.get("profileName")]
-  job_spec = job.get("jobSpec") if isinstance(job.get("jobSpec"), dict) else {}
-  payload = job_spec.get("payload") if isinstance(job_spec.get("payload"), dict) else {}
-  names.append(payload.get("model"))
-  return any(normalize_text(name).lower() == "qwen4" for name in names)
 
 
 def qwen4_route_reservation_count(host_id: str, now: Optional[float] = None) -> int:
