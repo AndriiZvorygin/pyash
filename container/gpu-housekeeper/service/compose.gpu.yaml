@@ -1,13 +1,14 @@
 services:
   llamampere-qwen4:
     container_name: llamampere-qwen4
+    profiles: [managed-runtimes]
     image: liberit/gpu-housekeeper:latest
     entrypoint: ["/opt/llamampere/llama-server"]
     command:
       - --model
       - /models/qwen4-swift/Swift-Qwen4-35B-A3B-ATX-24GB-4.6bpw.gguf
       - --alias
-      - qwen4
+      - jakeatx-coding
       - --ple
       - /models/qwen4-swift/qwen4_ple_q8_0.gguf
       - --mmproj
@@ -70,9 +71,6 @@ services:
       - default
       - ollama
       - comfyui
-    depends_on:
-      llamampere-qwen4:
-        condition: service_started
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python3", "-c", "import json,urllib.request; response=urllib.request.urlopen('http://127.0.0.1:18886/health', timeout=4); assert json.load(response).get('ready') is True"]
@@ -103,8 +101,8 @@ services:
       - GPU_HOUSEKEEPER_ACCEPT_FORWARDED=${GPU_HOUSEKEEPER_ACCEPT_FORWARDED:-true}
       - GPU_HOUSEKEEPER_RUNTIME_REGISTRY=${GPU_HOUSEKEEPER_RUNTIME_REGISTRY:-}
       - GPU_HOUSEKEEPER_STRATA_MODEL_ALIASES=${GPU_HOUSEKEEPER_STRATA_MODEL_ALIASES:-}
-      - GPU_HOUSEKEEPER_QWEN4_RUNTIME=${GPU_HOUSEKEEPER_QWEN4_RUNTIME:-}
       - GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_URL=${GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_URL:-}
+      - GPU_HOUSEKEEPER_LLAMACPP_MODEL_ID=${GPU_HOUSEKEEPER_LLAMACPP_MODEL_ID:-jakeatx-coding}
       - GPU_HOUSEKEEPER_LLAMACPP_API_KEY=${GPU_HOUSEKEEPER_LLAMACPP_API_KEY:-}
       - GPU_HOUSEKEEPER_OPENAI_API_KEY=${GPU_HOUSEKEEPER_OPENAI_API_KEY:-}
       - GPU_HOUSEKEEPER_LLAMACPP_CONTAINER=${GPU_HOUSEKEEPER_LLAMACPP_CONTAINER:-}
@@ -112,7 +110,7 @@ services:
       - GPU_HOUSEKEEPER_LLAMACPP_ARGS=${GPU_HOUSEKEEPER_LLAMACPP_ARGS:-[]}
       - GPU_HOUSEKEEPER_LLAMACPP_VRAM_REQUIRED_MB=${GPU_HOUSEKEEPER_LLAMACPP_VRAM_REQUIRED_MB:-}
       - GPU_HOUSEKEEPER_LLAMACPP_DEVICE_ID=${GPU_HOUSEKEEPER_LLAMACPP_DEVICE_ID:-gpu0}
-      - GPU_HOUSEKEEPER_LLAMACPP_READY_TIMEOUT_SEC=${GPU_HOUSEKEEPER_LLAMACPP_READY_TIMEOUT_SEC:-300}
+      - GPU_HOUSEKEEPER_LLAMACPP_READY_TIMEOUT_SEC=${GPU_HOUSEKEEPER_LLAMACPP_READY_TIMEOUT_SEC:-60}
       - GPU_HOUSEKEEPER_LLAMACPP_HELPER_IMAGE=${GPU_HOUSEKEEPER_LLAMACPP_HELPER_IMAGE:-liberit/gpu-housekeeper:latest}
       - GPU_HOUSEKEEPER_QWEN4_FAST_RUNTIME_URL=${GPU_HOUSEKEEPER_QWEN4_FAST_RUNTIME_URL:-}
       - GPU_HOUSEKEEPER_QWEN4_FAST_CONTAINER=${GPU_HOUSEKEEPER_QWEN4_FAST_CONTAINER:-}

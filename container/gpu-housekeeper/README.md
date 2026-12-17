@@ -545,18 +545,21 @@ the BF16 vision projector is mounted to preserve image/video support.
 
 When a local `llama.cpp` runtime is registered, Housekeeper exposes the
 `/v1/models` and `/v1/chat/completions` endpoints on port `18886`, serving model
-ID `qwen4`. Each chat request is submitted as a managed local
+ID `jakeatx-coding`. That ID is intentionally distinct from the generic
+multi-host `qwen4` pool. Each coding request is submitted as a managed local
 `llama.cpp-chat` job and waits for its queued result. `stream: true` returns
-OpenAI SSE events. This façade uses the Housekeeper queue and admission gate; it
-is not the multi-host Strata `qwen4` pool. The LlamAmpere runtime is temporarily
-disabled while replacing weights; use Strata until it is re-enabled.
+OpenAI SSE events. The LlamAmpere container is in the `managed-runtimes`
+Compose profile; Housekeeper starts and stops it on demand through its runtime
+actions, so generic Qwen4 work can continue to use Strata without loading both
+models at once.
 
 For a DSH custom model provider, use base URL `http://mriczo:18886/v1`, protocol
-**OpenAI Chat Completions**, and model ID `qwen4`. In **Settings → Models → Add
-model provider → Custom model API**, a lowercase provider ID such as
-`mriczo-qwen4` is suitable. If `GPU_HOUSEKEEPER_OPENAI_API_KEY` is configured,
-enter that bearer key; otherwise the endpoint is unauthenticated. Restrict
-port `18886` to a trusted network in either case.
+**OpenAI Chat Completions**, provider ID `mriczo-llamampere`, and model ID
+`jakeatx-coding`. The local DSH profile includes this custom provider as a
+selectable coding model; it does not replace the generic Qwen4 pool or change
+the global model default. If `GPU_HOUSEKEEPER_OPENAI_API_KEY` is configured,
+send that bearer key; otherwise the endpoint is unauthenticated. Restrict port
+`18886` to a trusted network in either case.
 
 On Apple Silicon, `command/install-macos.sh` accepts the same settings. Pass
 `GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_URL` with `GPU_HOUSEKEEPER_LLAMACPP_COMMAND`

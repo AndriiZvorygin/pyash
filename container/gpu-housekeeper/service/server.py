@@ -1464,11 +1464,16 @@ def openai_api_authorized(handler: BaseHTTPRequestHandler) -> bool:
   )
 
 
+def openai_model_id(runtime_registry: Dict[str, Dict[str, Any]]) -> str:
+  runtime_entry = runtime_registry.get("llama.cpp") or {}
+  return normalize_text(runtime_entry.get("openaiModelId")) or "jakeatx-coding"
+
+
 def openai_model_catalog(runtime_registry: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
   models = []
   if "llama.cpp" in runtime_registry:
     models.append({
-      "id": "qwen4",
+      "id": openai_model_id(runtime_registry),
       "object": "model",
       "created": 0,
       "owned_by": "gpu-housekeeper"
@@ -4569,31 +4574,6 @@ def submit_job(
     }
 
   runtime_lower = runtime_name.lower()
-  qwen4_runtime = normalize_text(os.environ.get("GPU_HOUSEKEEPER_QWEN4_RUNTIME")).lower()
-  requested_model = ""
-  if isinstance(job_spec, dict) and isinstance(job_spec.get("payload"), dict):
-    requested_model = normalize_text(job_spec["payload"].get("model")).lower()
-  local_host = normalize_text(host_id or getattr(Handler, "host_id", "")).lower()
-  qwen4_profile_names = {"qwen4", f"qwen4-{local_host}"} if local_host else {"qwen4"}
-  is_local_qwen4 = (
-    runtime_lower == "strata"
-    and qwen4_runtime == "llama.cpp"
-    and target_host_id in {"", local_host}
-    and (profile_name.lower() in qwen4_profile_names or requested_model == "qwen4")
-  )
-  if is_local_qwen4 and isinstance(job_spec, dict):
-    strata_payload = job_spec.get("payload")
-    if normalize_text(job_spec.get("kind")).lower() == "strata-chat" and isinstance(strata_payload, dict):
-      job_spec = {
-        **job_spec,
-        "kind": "llama.cpp-chat",
-        "payload": {**strata_payload, "model": "qwen4"}
-      }
-      runtime_name = "llama.cpp"
-      runtime_lower = "llama.cpp"
-      profile_name = "qwen4"
-      payload = {**payload, "runtimeName": runtime_name, "profileName": profile_name, "jobSpec": job_spec}
-      payload.pop("modelRoutingName", None)
   if runtime_lower == "ollama":
     if not isinstance(job_spec, dict):
       return {
@@ -10323,6 +10303,7 @@ def load_runtime_registry() -> Dict[str, Dict[str, Any]]:
         "runtimeActionTimeoutSec": runtime_action_timeout_sec,
         "runtimeReadyTimeoutSec": runtime_ready_timeout_sec,
         "runtimeUrl": runtime_url,
+        "openaiModelId": normalize_text(item.get("openaiModelId")),
         "kubernetesApiUrl": normalize_text(item.get("kubernetesApiUrl")),
         "kubernetesTokenFile": normalize_text(item.get("kubernetesTokenFile")),
         "kubernetesCaFile": normalize_text(item.get("kubernetesCaFile")),
@@ -10437,6 +10418,11 @@ def load_runtime_registry() -> Dict[str, Dict[str, Any]]:
       normalize_text(os.environ.get("GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_URL"))
       or normalize_text(llama_cpp.get("runtimeUrl"))
     )
+    llama_cpp["openaiModelId"] = (
+      normalize_text(os.environ.get("GPU_HOUSEKEEPER_LLAMACPP_MODEL_ID"))
+      or normalize_text(llama_cpp.get("openaiModelId"))
+      or "jakeatx-coding"
+    )
     llama_cpp["activityProbe"] = "llama.cpp-housekeeper"
     try:
       configured_floor = os.environ.get("GPU_HOUSEKEEPER_LLAMACPP_VRAM_REQUIRED_MB")
@@ -10444,9 +10430,9 @@ def load_runtime_registry() -> Dict[str, Dict[str, Any]]:
     except (TypeError, ValueError):
       llama_cpp["minimumVramRequiredMb"] = 0
     try:
-      llama_cpp["runtimeReadyTimeoutSec"] = max(1, int(os.environ.get("GPU_HOUSEKEEPER_LLAMACPP_READY_TIMEOUT_SEC") or llama_cpp.get("runtimeReadyTimeoutSec") or 300))
+      llama_cpp["runtimeReadyTimeoutSec"] = min(60, max(1, int(os.environ.get("GPU_HOUSEKEEPER_LLAMACPP_READY_TIMEOUT_SEC") or llama_cpp.get("runtimeReadyTimeoutSec") or 60)))
     except (TypeError, ValueError):
-      llama_cpp["runtimeReadyTimeoutSec"] = 300
+      llama_cpp["runtimeReadyTimeoutSec"] = 60
     llama_cpp["deviceId"] = (
       normalize_text(os.environ.get("GPU_HOUSEKEEPER_LLAMACPP_DEVICE_ID"))
       or normalize_text(llama_cpp.get("deviceId"))
@@ -11161,7 +11147,7 @@ class Handler(BaseHTTPRequestHandler):
       outgoing["id"] = completion_id
       outgoing["object"] = "chat.completion.chunk"
       outgoing["created"] = created
-      outgoing["model"] = "qwen4"
+      outgoing["model"] = openai_model_id(self.runtime_registry)
       return self.write_openai_sse(outgoing)
 
     if not write_chunk({
@@ -11224,7 +11210,8 @@ class Handler(BaseHTTPRequestHandler):
 
     payload = read_json_body(self)
     model = normalize_text(payload.get("model"))
-    if model != "qwen4":
+    model_id = openai_model_id(self.runtime_registry)
+    if model != model_id:
       json_response(self, 404, openai_error_payload(f"Model not found: {model or '(missing)'}", "invalid_request_error", "model_not_found"))
       return
     if not isinstance(payload.get("messages"), list) or not payload["messages"]:
@@ -11234,12 +11221,12 @@ class Handler(BaseHTTPRequestHandler):
       json_response(self, 400, openai_error_payload("stream must be a boolean"))
       return
     if "llama.cpp" not in self.runtime_registry:
-      json_response(self, 503, openai_error_payload("Qwen4 runtime is not configured", "server_error", "runtime_unavailable"))
+      json_response(self, 503, openai_error_payload("JakeATX coding runtime is not configured", "server_error", "runtime_unavailable"))
       return
 
     stream = payload.get("stream") is True
     request_payload = dict(payload)
-    request_payload["model"] = "qwen4"
+    request_payload["model"] = model_id
     request_payload["stream"] = stream
     runtime_entry = self.runtime_registry.get("llama.cpp") or {}
     try:
@@ -11258,7 +11245,7 @@ class Handler(BaseHTTPRequestHandler):
     job_payload = {
       "handleId": f"openai-{uuid.uuid4().hex}",
       "runtimeName": "llama.cpp",
-      "profileName": "qwen4",
+      "profileName": model_id,
       "targetHostId": self.host_id,
       "jobSpec": job_spec
     }
@@ -11287,7 +11274,7 @@ class Handler(BaseHTTPRequestHandler):
       if state in {"success", "fail", "cancelled"}:
         if state == "success" and isinstance(status.get("result"), dict):
           result = dict(status["result"])
-          result["model"] = "qwen4"
+          result["model"] = model_id
           json_response(self, 200, result)
         else:
           error = status.get("error") if isinstance(status.get("error"), dict) else {}

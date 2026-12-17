@@ -63,18 +63,17 @@ For another complete text-duty source example, see
 
 When enabled on Mriczo, LlamAmpere runs in its own `llamampere-qwen4` container.
 Its API is private to the Compose network; agents must submit work to GPU
-Housekeeper and must not call the runtime endpoint directly. The replacement
-artifact is JakeATX's clean stock Swift Qwen4 ATX 24 GB 4.6 bpw build, based on
-UkisAI's `Swift-Qwen4-35B-A3B`. It uses the shared Qwen4 PLE table; the BF16
-`mmproj` companion is mounted for image/video requests. While this runtime is
-disabled for weight replacement, local Qwen4 requests route to Strata. To target
-the local Swift runtime once re-enabled, submit an explicit `llama.cpp-chat` job
-with alias `qwen4`:
+Housekeeper and must not call the runtime endpoint directly. The model is
+JakeATX's clean stock Swift Qwen4 ATX 24 GB 4.6 bpw build, based on UkisAI's
+`Swift-Qwen4-35B-A3B`. It uses the shared Qwen4 PLE table; the BF16 `mmproj`
+companion is mounted for image/video requests. The generic `qwen4` pool remains
+on Strata for data processing; coding requests target the local model explicitly
+with ID `jakeatx-coding`:
 
 ```pyash
-su name "qwen4" ob text "{\"runtimeName\":\"llama.cpp\",\"profileName\":\"qwen4\",\"kind\":\"llama.cpp-chat\",\"payload\":{\"model\":\"qwen4\",\"messages\":[{\"role\":\"user\",\"content\":\"Explain the requested topic.\"}],\"stream\":false}}" vyah start future be gpu mind do
+su name "jakeatx-coding" ob text "{\"runtimeName\":\"llama.cpp\",\"profileName\":\"jakeatx-coding\",\"kind\":\"llama.cpp-chat\",\"payload\":{\"model\":\"jakeatx-coding\",\"messages\":[{\"role\":\"user\",\"content\":\"Explain the requested topic.\"}],\"stream\":false}}" vyah start future be gpu mind do
 
-accordingto text "qwen4" during num 1800000 vyah await be gpu do
+accordingto text "jakeatx-coding" during num 1800000 vyah await be gpu do
 ```
 
 Point the worker at Mriczo's Housekeeper (`PYA_GPU_HOUSEKEEPER_URL=http://mriczo:18886`)
@@ -84,25 +83,26 @@ admission, durable queueing, and runtime health control.
 
 ## OpenAI-compatible client access
 
-Once the local `llama.cpp` runtime is enabled, OpenAI-compatible clients can use
-Housekeeper's `/v1` façade instead of calling the runtime container. Set the base
-URL to `http://mriczo:18886/v1`, use model ID `qwen4`, and send chat requests to
-`/chat/completions`. Housekeeper converts each request into a managed
+OpenAI-compatible clients can use Housekeeper's `/v1` façade instead of calling
+the runtime container. Set the base URL to `http://mriczo:18886/v1`, use model
+ID `jakeatx-coding`, and send chat requests to `/chat/completions`. Housekeeper
+converts each request into a managed
 `llama.cpp-chat` job, waits for the queue result, and supports SSE responses
 when `stream` is `true`. The runtime's port `8082` remains unpublished on the
 host.
 
 If `GPU_HOUSEKEEPER_OPENAI_API_KEY` is configured, send it as a bearer token.
 When it is unset, this endpoint is unauthenticated like the other Housekeeper
-routes; keep port `18886` restricted to a trusted network. During the replacement
-window the OpenAI façade is not available because the LlamAmpere runtime is
-disabled.
+routes; keep port `18886` restricted to a trusted network. Housekeeper starts
+and stops LlamAmpere on demand, so generic Qwen4 work continues on the Strata
+pool when no coding request targets JakeATX.
 
 To add it to DSH, open **Settings → Models → Add model provider → Custom model
-API**, set provider ID `mriczo-qwen4`, base URL `http://mriczo:18886/v1`, and API
-protocol **OpenAI Chat Completions**, then add model ID `qwen4`. Enter the bearer
-key only if the Housekeeper key is configured. The model then appears in DSH's
-ordinary model picker.
+API**, set provider ID `mriczo-llamampere`, base URL `http://mriczo:18886/v1`,
+and API protocol **OpenAI Chat Completions**, then add model ID
+`jakeatx-coding`. The active DSH web profile now includes this provider, so
+coding sessions can select JakeATX without changing the generic `qwen4` pool or
+global default. Enter the bearer key only if the Housekeeper key is configured.
 
 ## Multi-host Qwen4 pool
 
