@@ -1,0 +1,9 @@
+#!/usr/bin/env node
+import { admin } from "./command/housekeeper_admin.mjs";
+
+try {
+  process.exitCode = await admin(process.argv.slice(2));
+} catch (error) {
+  console.error(`housekeeper: ${error.message.split("\n")[0]}`);
+  process.exitCode = 1;
+}

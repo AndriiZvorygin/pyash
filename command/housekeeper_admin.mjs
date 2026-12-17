@@ -1,0 +1,138 @@
+import { execFile } from "node:child_process";
+import { readFile, rename, writeFile } from "node:fs/promises";
+import { hostname } from "node:os";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { main as status } from "./housekeeper_status.mjs";
+
+const exec = promisify(execFile);
+const root = fileURLToPath(new URL("../container/gpu-housekeeper/", import.meta.url));
+const disabled = "GPU_HOUSEKEEPER_STRATA_DISABLED_MODELS";
+const warm = "GPU_HOUSEKEEPER_STRATA_KEEP_WARM";
+const usage = "usage: ./housekeeper status | restart | deploy | model disable|load|verify MODEL";
+
+const local = {
+  host: hostname().toLowerCase(),
+  file: `${root}service/.env`,
+  async request(path, body) {
+    const headers = { "Content-Type": "application/json" };
+    const key = process.env.GPU_HOUSEKEEPER_OPENAI_API_KEY;
+    if (key && path.startsWith("/v1/")) headers.Authorization = `Bearer ${key}`;
+    const response = await fetch(`http://127.0.0.1:18886${path}`, {
+      method: body ? "POST" : "GET", body: JSON.stringify(body), headers,
+      redirect: "error", signal: AbortSignal.timeout(body ? 60_000 : 5000),
+    });
+    if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`);
+    return response.json();
+  },
+  async restart() {
+    // soft-restart drains before calling begin.sh (compose up --build).
+    const { stdout } = await exec(`${root}command/soft-restart.sh`, [], {
+      env: { PATH: process.env.PATH, HOME: process.env.HOME, DOCKER_CONTEXT: "default",
+        GPU_HOUSEKEEPER_DRAIN_TIMEOUT_SEC: "60" },
+    });
+    console.log(stdout.trim());
+  },
+  async blocked(model) {
+    const { stdout } = await exec("docker", ["--context", "default", "exec", "gpu-housekeeper",
+      "printenv", disabled, warm], { timeout: 5000 });
+    const [ids, keepWarm] = stdout.split("\n");
+    return ids.split(",").map((id) => id.trim()).includes(model) && keepWarm === "false";
+  },
+};
+
+function blockConfig(text, model) {
+  const lines = text.trimEnd().split("\n");
+  for (const key of [disabled, warm]) {
+    const hits = lines.filter((line) => new RegExp(`^\\s*(?:export\\s+)?${key}\\b`).test(line));
+    if (hits.length > 1 || (hits.length && !hits[0].startsWith(`${key}=`))) throw new Error(`ambiguous ${key}`);
+    const value = hits[0]?.slice(key.length + 1) ?? "";
+    if (!/^[\w./:, -]*$/.test(value)) throw new Error(`unsupported ${key} syntax`);
+    const ids = value.split(",").map((id) => id.trim()).filter(Boolean);
+    const index = hits.length ? lines.indexOf(hits[0]) : lines.length;
+    lines[index] = `${key}=${key === warm ? "false" : [...new Set([...ids, model])].join(",")}`;
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+async function inspect(io, mutate) {
+  if (!["mriczo", "swac"].includes(io.host)) throw new Error("unsupported local host");
+  const [health, state] = await Promise.all([io.request("/health"), io.request("/snapshot")]);
+  if (health.status !== "ok" || health.ready !== true) throw new Error("local Housekeeper is not ready");
+  if (state.hostId !== io.host) throw new Error("local Housekeeper host mismatch");
+  if (mutate) {
+    const queue = await io.request("/queue");
+    if (state.executionSlotBusy !== false || queue.localRunningCount !== 0 || queue.localQueuedCount !== 0
+      || queue.dispatchPaused !== false || queue.acceptingJobs !== true || !Array.isArray(queue.jobs)
+      || queue.jobs.some((job) => job.forwarded !== true || !job.executionHostId || job.executionHostId === io.host)) {
+      throw new Error("local queue active, paused or unknown");
+    }
+  }
+  return state;
+}
+
+async function disable(io, state, runtime) {
+  const model = runtime.model;
+  if (runtime.status !== "running" || typeof runtime.loaded !== "boolean") throw new Error("unknown Strata state");
+  const original = await readFile(io.file, "utf8");
+  const updated = blockConfig(original, model);
+  // The in-memory profile may disappear on redeploy. Never send a blanket discharge.
+  if (runtime.loaded) {
+    const profiles = state.profiles.filter((row) => row.profileName === model);
+    if (profiles.length !== 1 || profiles[0].runtimeName !== "strata") throw new Error("no unique Strata profile");
+    const result = await io.request("/discharge", { profileName: model });
+    if (result.success !== true || result.discharged !== true || result.runtimeName !== "strata") {
+      throw new Error("Housekeeper did not confirm Strata discharge");
+    }
+    const after = await inspect(io, true);
+    if (!after.runtimes.some((row) => row.runtimeName === "strata" && row.model === model && row.loaded === false)) {
+      throw new Error("Strata discharge not visible in snapshot");
+    }
+  }
+  if (original !== updated) {
+    if (await readFile(io.file, "utf8") !== original) throw new Error("host settings changed during disable");
+    const temp = `${io.file}.${process.pid}.tmp`;
+    await writeFile(temp, updated, { flag: "wx", mode: 0o600 });
+    await rename(temp, io.file);
+  }
+  await io.restart();
+}
+
+export async function admin(args, io = local) {
+  const [command, action, model] = args;
+  if (args.length === 1 && command === "status") return status();
+  if (args.length === 1 && ["restart", "deploy"].includes(command)) {
+    await inspect(io, true);
+    await io.restart();
+    await inspect(io, false);
+    console.log(`${io.host}: ${command} complete`);
+    return 0;
+  }
+  if (command !== "model" || args.length !== 3 || !["disable", "load", "verify"].includes(action)
+    || !/^[\w][\w./:-]*$/.test(model)) throw new Error(usage);
+  const state = await inspect(io, action !== "verify");
+  const strata = state.runtimes.find((row) => row.runtimeName === "strata" && row.model === model);
+  if (action === "disable") {
+    if (!strata) throw new Error("expected exact local Strata model ID");
+    await disable(io, state, strata);
+  } else if (action === "load") {
+    const llama = state.runtimes.find((row) => row.runtimeName === "llama.cpp");
+    if (strata || !llama || (llama.model && llama.model !== model)
+      || !(await io.request("/v1/models")).data.some((row) => row.id === model)) {
+      throw new Error("expected exact configured llama.cpp model ID");
+    }
+    const result = await io.request("/v1/chat/completions", {
+      model, messages: [{ role: "user", content: "Reply OK" }], max_tokens: 1, stream: false,
+    });
+    if (!result.choices?.[0]?.message) throw new Error("managed load did not complete");
+  }
+  const live = action === "verify" ? state : await inspect(io, false);
+  const name = strata ? "strata" : "llama.cpp";
+  const runtime = live.runtimes.find((row) => row.runtimeName === name && row.model === model);
+  if (runtime?.status !== "running") throw new Error("unknown or unavailable local model");
+  if (strata) {
+    if (runtime.loaded !== false || !await io.blocked(model)) throw new Error("Strata not verified disabled and unloaded");
+  } else if (runtime.loaded !== true) throw new Error("llama.cpp not loaded");
+  console.log(`${io.host}: ${name} ${model} ${strata ? "disabled and unloaded" : "loaded"}`);
+  return 0;
+}
