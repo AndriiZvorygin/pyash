@@ -8428,5 +8428,247 @@ class HousekeeperQwen4SwiftRoutingTests(unittest.TestCase):
     self.assertIn("Strata model disabled", route["reason"])
 
 
+# The `qwen4` pool alias is runtime-independent: any host/runtime advertising a
+# Qwen4 model is an eligible candidate, and Strata routing stays untouched.
+class HousekeeperQwen4PoolRuntimeTests(unittest.TestCase):
+  LLAMA_MODEL = "jakeatx/Swift-Qwen4-35B-A3B-ATX-24GB-4.6bpw-GGUF"
+  PLAIN_MODEL = "owner/mistral-7b-instruct"
+
+  def setUp(self):
+    self.jobs = dict(server._JOBS)
+    self.host_id = server.Handler.host_id
+    self.registry = server.Handler.runtime_registry
+    server._JOBS.clear()
+    server.Handler.host_id = "mriczo"
+
+  def tearDown(self):
+    server._JOBS.clear()
+    server._JOBS.update(self.jobs)
+    server.Handler.host_id = self.host_id
+    server.Handler.runtime_registry = self.registry
+
+  def qwen4_job(self):
+    return {
+      "runtimeName": "strata",
+      "profileName": "qwen4",
+      "modelAlias": "qwen4",
+      "jobSpec": {
+        "kind": "strata-chat",
+        "resourceRequest": {"vramRequiredMb": 22500},
+        "payload": {"model": "qwen4", "messages": [{"role": "user", "content": "hello"}]}
+      }
+    }
+
+  def llama_registry(self, model):
+    return {
+      "llama.cpp": {
+        "runtimeName": "llama.cpp",
+        "runtimeMode": "llama.cpp-openai",
+        "openaiModelId": model
+      }
+    }
+
+  def test_local_llama_cpp_runtime_serves_the_qwen4_pool(self):
+    telemetry = {"available": True, "devices": [{"deviceId": "gpu0", "vramFreeMb": 40000}]}
+    with patch.object(server, "parse_nvidia_smi", return_value=telemetry), \
+         patch.object(server, "capacity_plan_for_job", return_value={"decision": "fits"}), \
+         patch.object(server, "local_execution_slot_busy", return_value=False):
+      state = server.local_route_state(self.qwen4_job(), self.llama_registry(self.LLAMA_MODEL), "mriczo")
+
+    self.assertTrue(state["available"])
+    self.assertEqual(state["runtimeName"], "llama.cpp")
+    self.assertEqual(state["resolvedModel"], self.LLAMA_MODEL)
+    self.assertEqual(state["modelName"], self.LLAMA_MODEL)
+
+  def test_local_host_without_a_qwen4_model_stays_unmanaged(self):
+    telemetry = {"available": True, "devices": [{"deviceId": "gpu0", "vramFreeMb": 40000}]}
+    with patch.object(server, "parse_nvidia_smi", return_value=telemetry), \
+         patch.object(server, "capacity_plan_for_job", return_value={"decision": "fits"}), \
+         patch.object(server, "local_execution_slot_busy", return_value=False):
+      state = server.local_route_state(self.qwen4_job(), self.llama_registry(self.PLAIN_MODEL), "mriczo")
+
+    self.assertFalse(state["available"])
+    self.assertIn("runtime not managed: strata", state["reason"])
+
+  def test_strata_local_candidate_is_preferred_over_llama_cpp(self):
+    telemetry = {"available": True, "devices": [{"deviceId": "gpu0", "vramFreeMb": 40000}]}
+    status = {"status": "running", "loaded": True, "model": "qwen4-mriczo-variant"}
+    registry = {
+      **self.llama_registry(self.LLAMA_MODEL),
+      "strata": {
+        "runtimeName": "strata",
+        "modelAliases": {"qwen4": "qwen4-mriczo-variant"}
+      }
+    }
+    with patch.object(server, "parse_nvidia_smi", return_value=telemetry), \
+         patch.object(server, "parse_runtime_status", return_value=status), \
+         patch.object(server, "capacity_plan_for_job", return_value={"decision": "fits"}), \
+         patch.object(server, "local_execution_slot_busy", return_value=False), \
+         patch.object(server, "project_strata_profile_residency", return_value=[]):
+      state = server.local_route_state(self.qwen4_job(), registry, "mriczo")
+
+    self.assertTrue(state["available"])
+    self.assertEqual(state["resolvedModel"], "qwen4-mriczo-variant")
+
+  def peer_snapshot(self, model):
+    return {
+      "runtimes": [{
+        "runtimeName": "llama.cpp",
+        "runtimeMode": "llama.cpp-openai",
+        "status": "running",
+        "model": model,
+        "message": "llama.cpp OpenAI-compatible API is ready"
+      }],
+      "profiles": [],
+      "devices": [{"deviceId": "gpu0"}],
+      "executionSlots": [],
+      "queueDepth": 0
+    }
+
+  def test_peer_with_qwen4_llama_cpp_model_is_an_eligible_pool_candidate(self):
+    responses = iter([self.peer_snapshot(self.LLAMA_MODEL), {"feasible": True, "decision": "fits"}])
+    with patch.object(server, "peer_request_json", lambda *_args, **_kwargs: next(responses)):
+      candidate = server.peer_route_candidate("swac", "http://swac:8082", self.qwen4_job())
+
+    self.assertTrue(candidate["available"])
+    self.assertEqual(candidate["runtimeName"], "llama.cpp")
+    self.assertEqual(candidate["resolvedModel"], self.LLAMA_MODEL)
+
+  def test_peer_without_a_qwen4_llama_cpp_model_is_not_eligible(self):
+    with patch.object(server, "peer_request_json", lambda *_args, **_kwargs: self.peer_snapshot(self.PLAIN_MODEL)):
+      candidate = server.peer_route_candidate("swac", "http://swac:8082", self.qwen4_job())
+
+    self.assertFalse(candidate["available"])
+    self.assertIn("runtime not advertised: strata", candidate["reason"])
+
+  def test_non_qwen4_strata_job_is_not_rerouted_to_llama_cpp(self):
+    job = {
+      "runtimeName": "strata",
+      "profileName": "reasoning-model",
+      "jobSpec": {"kind": "strata-chat", "payload": {"model": "reasoning-model"}}
+    }
+    with patch.object(server, "peer_request_json", lambda *_args, **_kwargs: self.peer_snapshot(self.LLAMA_MODEL)):
+      candidate = server.peer_route_candidate("swac", "http://swac:8082", job)
+
+    self.assertFalse(candidate["available"])
+    self.assertIn("runtime not advertised: strata", candidate["reason"])
+
+  def test_forwarded_qwen4_pool_job_uses_the_peer_llama_cpp_envelope(self):
+    payload = {
+      "handleId": "qwen4-pool-forward",
+      "runtimeName": "strata",
+      "profileName": "qwen4",
+      "modelAlias": "qwen4",
+      "jobSpec": {
+        "kind": "strata-chat",
+        "resourceRequest": {"vramRequiredMb": 22500},
+        "payload": {"model": "qwen4", "messages": [{"role": "user", "content": "hello"}]}
+      },
+      "routing": {"originHostId": "mriczo", "forwardDepth": 0, "visitedHosts": ["mriczo"]}
+    }
+    job = {
+      "remoteJobId": "qwen4-pool-forward", "handleId": "qwen4-pool-forward", **payload,
+      "status": "queued", "source": {"hostId": "mriczo"}
+    }
+    route = {
+      "selected": {
+        "hostId": "swac", "url": "http://swac:8082", "runtimeName": "llama.cpp",
+        "deviceId": "gpu0", "resolvedModel": self.LLAMA_MODEL, "available": True,
+        "immediate": True, "score": 30
+      },
+      "selectionPolicy": "qwen4-pool-immediate"
+    }
+    captured = {}
+
+    def submit(_url, body, **_kwargs):
+      captured["body"] = body
+      return {"accepted": True, "remoteJobId": "job-peer"}
+
+    with patch.object(server, "peer_submit_request_json", side_effect=submit), \
+         patch.object(server, "persist_durable_job"):
+      result = server.forward_job_to_peer(payload, job, route)
+
+    self.assertTrue(result["accepted"])
+    body = captured["body"]
+    self.assertEqual(body["runtimeName"], "llama.cpp")
+    self.assertEqual(body["jobSpec"]["kind"], "llama.cpp-chat")
+    self.assertEqual(body["jobSpec"]["payload"]["model"], self.LLAMA_MODEL)
+    self.assertEqual(body["profileName"], self.LLAMA_MODEL)
+    # The peer validates modelRoutingName against Strata aliases only.
+    self.assertNotIn("modelRoutingName", body)
+
+  def test_selection_rewrites_qwen4_pool_job_for_llama_cpp_dispatch(self):
+    payload = {
+      "handleId": "qwen4-pool-llama",
+      "runtimeName": "strata",
+      "profileName": "qwen4",
+      "jobSpec": {
+        "kind": "strata-chat",
+        "resourceRequest": {"vramRequiredMb": 22500},
+        "payload": {"model": "qwen4", "messages": [{"role": "user", "content": "hello"}]}
+      }
+    }
+    route = {
+      "selected": {
+        "hostId": "mriczo", "runtimeName": "llama.cpp", "deviceId": "gpu0",
+        "resolvedModel": self.LLAMA_MODEL, "available": True, "immediate": True,
+        "score": 30, "queueDepth": 0
+      },
+      "candidates": [],
+      "forwarded": False,
+      "selectionPolicy": "qwen4-pool-immediate"
+    }
+    with patch.object(server, "select_route", return_value=route), \
+         patch.object(server, "persist_durable_job"), \
+         patch.object(server, "configured_peers", return_value={}):
+      result = server.submit_job(payload, self.llama_registry(self.LLAMA_MODEL), "mriczo")
+
+    self.assertTrue(result["accepted"])
+    job = server._JOBS[result["remoteJobId"]]
+    self.assertEqual(job["runtimeName"], "llama.cpp")
+    self.assertEqual(job["jobSpec"]["kind"], "llama.cpp-chat")
+    self.assertEqual(job["jobSpec"]["payload"]["model"], self.LLAMA_MODEL)
+    self.assertEqual(job["profileName"], self.LLAMA_MODEL)
+    self.assertEqual(job["resolvedModel"], self.LLAMA_MODEL)
+
+  def test_strata_pool_dispatch_keeps_the_strata_envelope(self):
+    payload = {
+      "handleId": "qwen4-pool-strata",
+      "runtimeName": "strata",
+      "profileName": "qwen4",
+      "jobSpec": {
+        "kind": "strata-chat",
+        "resourceRequest": {"vramRequiredMb": 22500},
+        "payload": {"model": "qwen4", "messages": [{"role": "user", "content": "hello"}]}
+      }
+    }
+    route = {
+      "selected": {
+        "hostId": "mriczo", "runtimeName": "strata", "deviceId": "gpu0",
+        "resolvedModel": "qwen4-mriczo-variant", "available": True, "immediate": True,
+        "score": 30, "queueDepth": 0
+      },
+      "candidates": [],
+      "forwarded": False,
+      "selectionPolicy": "qwen4-pool-immediate"
+    }
+    registry = {
+      **self.llama_registry(self.LLAMA_MODEL),
+      "strata": {"runtimeName": "strata", "modelAliases": {"qwen4": "qwen4-mriczo-variant"}}
+    }
+    with patch.object(server, "select_route", return_value=route), \
+         patch.object(server, "persist_durable_job"), \
+         patch.object(server, "configured_peers", return_value={}):
+      result = server.submit_job(payload, registry, "mriczo")
+
+    self.assertTrue(result["accepted"])
+    job = server._JOBS[result["remoteJobId"]]
+    self.assertEqual(job["runtimeName"], "strata")
+    self.assertEqual(job["jobSpec"]["kind"], "strata-chat")
+    # Strata keeps its logical payload model and records the exact model separately.
+    self.assertEqual(job["jobSpec"]["payload"]["model"], "qwen4")
+    self.assertEqual(job["resolvedModel"], "qwen4-mriczo-variant")
+
+
 if __name__ == "__main__":
   unittest.main()

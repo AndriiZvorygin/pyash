@@ -11,6 +11,33 @@ class HousekeeperPolicyTests(unittest.TestCase):
     self.assertEqual(model, "")
     self.assertIn("Other", error)
 
+  def test_qwen4_pool_alias_is_runtime_independent(self):
+    # The pool alias names a logical model, so any runtime that advertises it is
+    # an eligible pool member: Strata through modelAliases, llama.cpp through its
+    # configured OpenAI model ID.
+    for runtime_name, kind in (("strata", "strata-chat"), ("llama.cpp", "llama.cpp-chat")):
+      job = {
+        "runtimeName": runtime_name,
+        "profileName": "qwen4",
+        "jobSpec": {"kind": kind, "payload": {"model": "qwen4"}}
+      }
+      self.assertTrue(models.is_logical_qwen4_pool_job(job), runtime_name)
+
+  def test_qwen4_pool_alias_is_exact_and_not_a_variant_or_quantization(self):
+    # A host variant or quantization names an exact model, not the logical pool.
+    for name in ("qwen4-iq4-xs", "qwen4-35b-a3b-compact", "qwen"):
+      job = {
+        "runtimeName": "llama.cpp",
+        "profileName": name,
+        "jobSpec": {"kind": "llama.cpp-chat", "payload": {"model": name}}
+      }
+      self.assertFalse(models.is_logical_qwen4_pool_job(job), name)
+    self.assertFalse(models.is_logical_qwen4_pool_job({"runtimeName": "llama.cpp"}))
+    self.assertTrue(models.is_logical_qwen4_pool_job({
+      "runtimeName": "llama.cpp",
+      "jobSpec": {"kind": "llama.cpp-chat", "payload": {"model": "QWEN4"}}
+    }))
+
   def test_decode_metrics_exclude_prefill_rates(self):
     result = {"eval_count": 20, "eval_duration": 1_000_000_000}
     self.assertEqual(metrics.ollama_generation_metrics(result)["tokens_per_second"], 20)

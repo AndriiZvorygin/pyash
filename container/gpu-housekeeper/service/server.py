@@ -996,6 +996,51 @@ def qwen4_host_alias_report() -> Dict[str, str]:
   return host_strata_model_aliases("qwen4", host_models)
 
 
+QWEN4_POOL_ALIAS = "qwen4"
+QWEN4_POOL_RUNTIME = "llama.cpp"
+
+
+def runtime_qwen4_pool_model(runtime_entry: Any) -> str:
+  """The exact Qwen4 model a runtime entry advertises, or "" when it advertises none.
+
+  Strata publishes the pool through `modelAliases`; llama.cpp publishes it through
+  its configured OpenAI model ID. Any host whose llama.cpp model ID contains
+  `qwen4` is an eligible pool member, so the pool is runtime-independent.
+  """
+  if not isinstance(runtime_entry, dict):
+    return ""
+  if normalize_text(runtime_entry.get("runtimeName")).lower() != QWEN4_POOL_RUNTIME:
+    return ""
+  model = (
+    normalize_text(runtime_entry.get("openaiModelId"))
+    or normalize_text(runtime_entry.get("model"))
+  )
+  return model if QWEN4_POOL_ALIAS in model.lower() else ""
+
+
+def qwen4_pool_llama_cpp_model(runtimes: Any) -> str:
+  """This host's or a peer's exact Qwen4 llama.cpp model, or "" when it has none."""
+  entries = runtimes.values() if isinstance(runtimes, dict) else (runtimes or [])
+  for entry in entries:
+    model = runtime_qwen4_pool_model(entry)
+    if model:
+      return model
+  return ""
+
+
+def qwen4_pool_job_for_llama_cpp(job: Dict[str, Any], model_name: str) -> Dict[str, Any]:
+  """Dispatch a Qwen4 pool job onto a llama.cpp runtime with that host's exact model."""
+  resolved = normalize_text(model_name)
+  if not resolved:
+    return dict(job)
+  rewritten = job_with_resolved_model(job, resolved)
+  rewritten["runtimeName"] = QWEN4_POOL_RUNTIME
+  job_spec = rewritten.get("jobSpec")
+  if isinstance(job_spec, dict):
+    rewritten["jobSpec"] = {**job_spec, "kind": "llama.cpp-chat"}
+  return rewritten
+
+
 def routing_config() -> Dict[str, Any]:
   fields = read_pya_observation(pya_loading_dir() / "routing.pya", ROUTING_CONFIG_ROOT) or {}
   try:
@@ -2471,6 +2516,16 @@ def strata_vision_available(status: Dict[str, Any]) -> Optional[bool]:
 
 def local_route_state(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str, Any]], host_id: str) -> Dict[str, Any]:
   runtime_name = normalize_text(job.get("runtimeName")).lower()
+  qwen4_local_model = ""
+  if is_logical_qwen4_pool_job(job):
+    advertised = qwen4_pool_llama_cpp_model(runtime_registry)
+    if advertised and runtime_name not in runtime_registry:
+      # The Qwen4 pool is runtime-independent: a host that does not manage the
+      # job's runtime can still serve the pool through its llama.cpp model, so
+      # judge the local candidate against that runtime instead.
+      job = qwen4_pool_job_for_llama_cpp(job, advertised)
+      runtime_name = normalize_text(job.get("runtimeName")).lower()
+      qwen4_local_model = advertised
   if runtime_name not in runtime_registry:
     return {
       "hostId": host_id,
@@ -2557,7 +2612,7 @@ def local_route_state(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str,
     devices = []
   ollama_model = ollama_model_for_job(job) if runtime_name == "ollama" else ""
   model_name = ollama_model
-  resolved_model = ""
+  resolved_model = qwen4_local_model
   strata_status: Dict[str, Any] = {}
   if not model_name:
     job_spec = job.get("jobSpec") if isinstance(job.get("jobSpec"), dict) else {}
@@ -2672,6 +2727,7 @@ def local_route_state(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str,
       score += 10
     candidates.append({
       "hostId": host_id,
+      "runtimeName": runtime_name,
       "deviceId": device_id,
       "available": feasible,
       "immediate": feasible and not busy and not waitable_capacity,
@@ -2903,6 +2959,16 @@ def peer_route_candidate(
   if isinstance(observed, dict):
     record_peer_qwen4_model(peer_host_id, observed.get("model"))
   runtime = next((item for item in runtimes if normalize_text(item.get("runtimeName")).lower() == runtime_name), None)
+  if not isinstance(runtime, dict) and is_logical_qwen4_pool_job(job):
+    # The Qwen4 pool is runtime-independent: a peer that does not advertise the
+    # job's runtime can still serve the pool through its llama.cpp model, so
+    # resolve the pool to that exact model and probe the peer as llama.cpp.
+    advertised = qwen4_pool_llama_cpp_model(runtimes)
+    if advertised:
+      candidate_job = qwen4_pool_job_for_llama_cpp(job, advertised)
+      candidate_job["resolvedModel"] = advertised
+      runtime_name = normalize_text(candidate_job.get("runtimeName")).lower()
+      runtime = next((item for item in runtimes if normalize_text(item.get("runtimeName")).lower() == runtime_name), None)
   if not isinstance(runtime, dict):
     return {"hostId": peer_host_id, "url": peer_url, "available": False, "reason": f"runtime not advertised: {runtime_name}"}
   if runtime_name == "strata":
@@ -3152,6 +3218,7 @@ def peer_route_candidate(
       score += 10
     candidates.append({
       "hostId": peer_host_id,
+      "runtimeName": runtime_name,
       "url": peer_url,
       "deviceId": target_device,
       "available": True,
@@ -4064,18 +4131,28 @@ def forward_job_to_peer(payload: Dict[str, Any], job: Dict[str, Any], route: Dic
   origin = normalize_text((payload.get("routing") or {}).get("originHostId")) if isinstance(payload.get("routing"), dict) else ""
   if not origin:
     origin = normalize_text(Handler.host_id)
+  # The Qwen4 pool is runtime-independent: when the peer executes it on its own
+  # llama.cpp runtime, forward the llama.cpp envelope carrying that exact model.
+  forwarded_job = job
+  if is_logical_qwen4_pool_job(job) and normalize_text(selected.get("runtimeName")).lower() == QWEN4_POOL_RUNTIME:
+    forwarded_job = qwen4_pool_job_for_llama_cpp(
+      job,
+      normalize_text(selected.get("resolvedModel"))
+      or qwen4_pool_llama_cpp_model(Handler.runtime_registry)
+    )
+  forwarded_runtime = normalize_text(forwarded_job.get("runtimeName")).lower()
   # Keep the logical routing name, but send the exact provider model selected
   # for this host (Qwen4 variants are intentionally host-specific).
   forwarded_payload = {
     "handleId": job["handleId"],
-    "runtimeName": job["runtimeName"],
-    "profileName": normalize_text(selected.get("resolvedModel")) or job["profileName"],
+    "runtimeName": forwarded_job["runtimeName"],
+    "profileName": normalize_text(selected.get("resolvedModel")) or forwarded_job["profileName"],
     "priority": job_priority(job),
     "jobSpec": (
-      job_with_resolved_model(job, normalize_text(selected.get("resolvedModel"))).get("jobSpec")
-      if normalize_text(selected.get("resolvedModel")) else job["jobSpec"]
+      job_with_resolved_model(forwarded_job, normalize_text(selected.get("resolvedModel"))).get("jobSpec")
+      if normalize_text(selected.get("resolvedModel")) else forwarded_job["jobSpec"]
     ),
-    **({"modelRoutingName": routing_model_name} if normalize_text(selected.get("resolvedModel")) and routing_model_name else {}),
+    **({"modelRoutingName": routing_model_name} if forwarded_runtime == "strata" and normalize_text(selected.get("resolvedModel")) and routing_model_name else {}),
     **({"sessionAffinityId": normalize_text(job.get("sessionAffinityId"))} if normalize_text(job.get("sessionAffinityId")) else {}),
     "deviceId": selected_device,
     "dischargeAllowed": job.get("dischargeAllowed", True),
@@ -4293,9 +4370,10 @@ def same_submission_envelope(existing: Dict[str, Any], candidate: Dict[str, Any]
   )
   if is_logical_qwen4_pool_job(existing) and is_logical_qwen4_pool_job(candidate):
     # Host-specific model tags and affinity hashes do not change a logical Qwen4 turn.
+    # `runtime_matches` already pins the runtime, so any runtime advertising the
+    # pool alias replays the same logical turn.
     return (
       runtime_matches
-      and normalize_text(existing.get("runtimeName")).lower() == "strata"
       and qwen4_normalized_idempotency_spec(existing.get("jobSpec"))
       == qwen4_normalized_idempotency_spec(candidate.get("jobSpec"))
       and target_matches
@@ -4656,6 +4734,16 @@ def submit_job(
         "error": route.get("reason") or "no executable local or peer GPU target",
         "route": {"candidates": route.get("candidates", [])}
       }
+    if qwen4_pool_job and normalize_text(selected.get("runtimeName")).lower() == QWEN4_POOL_RUNTIME:
+      # The Qwen4 pool is runtime-independent, so a llama.cpp host executes the
+      # job with its own exact model instead of the Strata envelope.
+      job = qwen4_pool_job_for_llama_cpp(
+        job,
+        normalize_text(selected.get("resolvedModel"))
+        or qwen4_pool_llama_cpp_model(runtime_registry)
+      )
+      profile_name = normalize_text(job.get("profileName"))
+      runtime_name = normalize_text(job.get("runtimeName"))
     selected_device = normalize_text(selected.get("deviceId"))
     if selected_device:
       job["deviceId"] = selected_device

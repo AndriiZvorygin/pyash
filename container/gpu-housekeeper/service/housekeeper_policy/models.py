@@ -132,9 +132,10 @@ def job_with_resolved_model(job: Dict[str, Any], model_name: str) -> Dict[str, A
 
 def is_logical_qwen4_pool_job(job: Dict[str, Any]) -> bool:
   # `qwen4` is the only cross-host logical alias: it is not a provider model or
-  # quantization, and each host resolves it to its own exact Strata model ID.
-  if normalize_text(job.get("runtimeName")).lower() != "strata":
-    return False
+  # quantization, and each host resolves it to its own exact model ID. The pool
+  # is runtime-independent, so Strata publishes it through `modelAliases` and
+  # llama.cpp through its configured OpenAI model ID; only the exact alias name
+  # selects the pool, never a `qwen4-<variant>` model ID.
   names = [job.get("modelAlias"), job.get("modelRoutingName"), job.get("profileName")]
   job_spec = job.get("jobSpec") if isinstance(job.get("jobSpec"), dict) else {}
   payload = job_spec.get("payload") if isinstance(job_spec.get("payload"), dict) else {}
