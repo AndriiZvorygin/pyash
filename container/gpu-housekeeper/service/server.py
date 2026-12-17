@@ -4536,6 +4536,31 @@ def submit_job(
     }
 
   runtime_lower = runtime_name.lower()
+  qwen4_runtime = normalize_text(os.environ.get("GPU_HOUSEKEEPER_QWEN4_RUNTIME")).lower()
+  requested_model = ""
+  if isinstance(job_spec, dict) and isinstance(job_spec.get("payload"), dict):
+    requested_model = normalize_text(job_spec["payload"].get("model")).lower()
+  local_host = normalize_text(host_id or getattr(Handler, "host_id", "")).lower()
+  qwen4_profile_names = {"qwen4", f"qwen4-{local_host}"} if local_host else {"qwen4"}
+  is_local_qwen4 = (
+    runtime_lower == "strata"
+    and qwen4_runtime == "llama.cpp"
+    and target_host_id in {"", local_host}
+    and (profile_name.lower() in qwen4_profile_names or requested_model == "qwen4")
+  )
+  if is_local_qwen4 and isinstance(job_spec, dict):
+    strata_payload = job_spec.get("payload")
+    if normalize_text(job_spec.get("kind")).lower() == "strata-chat" and isinstance(strata_payload, dict):
+      job_spec = {
+        **job_spec,
+        "kind": "llama.cpp-chat",
+        "payload": {**strata_payload, "model": "qwen4"}
+      }
+      runtime_name = "llama.cpp"
+      runtime_lower = "llama.cpp"
+      profile_name = "qwen4"
+      payload = {**payload, "runtimeName": runtime_name, "profileName": profile_name, "jobSpec": job_spec}
+      payload.pop("modelRoutingName", None)
   if runtime_lower == "ollama":
     if not isinstance(job_spec, dict):
       return {

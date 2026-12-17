@@ -8039,5 +8039,67 @@ class HousekeeperComfyuiModelPlacementTests(unittest.TestCase):
     self.assertTrue(candidate["available"])
 
 
+class HousekeeperQwen4SwiftRoutingTests(unittest.TestCase):
+  def setUp(self):
+    self.jobs = dict(server._JOBS)
+    self.events = dict(server._JOB_STATUS_EVENTS)
+    server._JOBS.clear()
+    server._JOB_STATUS_EVENTS.clear()
+
+  def tearDown(self):
+    server._JOBS.clear()
+    server._JOBS.update(self.jobs)
+    server._JOB_STATUS_EVENTS.clear()
+    server._JOB_STATUS_EVENTS.update(self.events)
+
+  def submit(self, payload, qwen4_runtime):
+    with patch.dict(os.environ, {"GPU_HOUSEKEEPER_QWEN4_RUNTIME": qwen4_runtime}), \
+         patch.object(server, "configured_peers", return_value={}), \
+         patch.object(server, "local_route_state", return_value={
+           "hostId": "mriczo", "available": True, "immediate": True, "score": 10
+         }), \
+         patch.object(server, "persist_durable_job"):
+      return server.submit_job(payload, {
+        "strata": {"runtimeName": "strata"},
+        "llama.cpp": {"runtimeName": "llama.cpp", "runtimeMode": "llama.cpp-openai"}
+      }, "mriczo")
+
+  def test_qwen4_strata_request_is_mapped_to_swift_llama_cpp(self):
+    result = self.submit({
+      "handleId": "swift-route",
+      "runtimeName": "strata",
+      "profileName": "qwen4",
+      "jobSpec": {
+        "kind": "strata-chat",
+        "resourceRequest": {"vramRequiredMb": 22500, "deviceId": "gpu0"},
+        "payload": {"model": "qwen4-35b-a3b-ud-iq4-xs", "messages": [{"role": "user", "content": "hello"}]}
+      }
+    }, "llama.cpp")
+
+    self.assertTrue(result["accepted"])
+    job = server._JOBS[result["remoteJobId"]]
+    self.assertEqual(job["runtimeName"], "llama.cpp")
+    self.assertEqual(job["profileName"], "qwen4")
+    self.assertEqual(job["jobSpec"]["kind"], "llama.cpp-chat")
+    self.assertEqual(job["jobSpec"]["payload"]["model"], "qwen4")
+    self.assertEqual(job["jobSpec"]["resourceRequest"]["vramRequiredMb"], 22500)
+
+  def test_other_strata_profiles_are_not_remapped(self):
+    result = self.submit({
+      "handleId": "non-qwen-route",
+      "runtimeName": "strata",
+      "profileName": "reasoning-model",
+      "jobSpec": {
+        "kind": "strata-chat",
+        "payload": {"model": "reasoning-model", "messages": [{"role": "user", "content": "hello"}]}
+      }
+    }, "llama.cpp")
+
+    self.assertTrue(result["accepted"])
+    job = server._JOBS[result["remoteJobId"]]
+    self.assertEqual(job["runtimeName"], "strata")
+    self.assertEqual(job["jobSpec"]["kind"], "strata-chat")
+
+
 if __name__ == "__main__":
   unittest.main()

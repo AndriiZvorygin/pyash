@@ -42,6 +42,7 @@ services:
       - GPU_HOUSEKEEPER_ACCEPT_FORWARDED=${GPU_HOUSEKEEPER_ACCEPT_FORWARDED:-true}
       - GPU_HOUSEKEEPER_RUNTIME_REGISTRY=${GPU_HOUSEKEEPER_RUNTIME_REGISTRY:-}
       - GPU_HOUSEKEEPER_STRATA_MODEL_ALIASES=${GPU_HOUSEKEEPER_STRATA_MODEL_ALIASES:-}
+      - GPU_HOUSEKEEPER_QWEN4_RUNTIME=${GPU_HOUSEKEEPER_QWEN4_RUNTIME:-}
       - GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_URL=${GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_URL:-}
       - GPU_HOUSEKEEPER_LLAMACPP_API_KEY=${GPU_HOUSEKEEPER_LLAMACPP_API_KEY:-}
       - GPU_HOUSEKEEPER_LLAMACPP_CONTAINER=${GPU_HOUSEKEEPER_LLAMACPP_CONTAINER:-}
@@ -99,6 +100,18 @@ services:
       - type: bind
         source: ../../../configure
         target: /run/pyash/configure
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_DIR:-/tmp}
+        target: /opt/llamampere
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${GPU_HOUSEKEEPER_QWEN4_MODEL_DIR:-/tmp}
+        target: /models/qwen4-swift
         read_only: true
         bind:
           create_host_path: false
