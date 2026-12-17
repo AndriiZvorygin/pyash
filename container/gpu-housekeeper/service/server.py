@@ -959,13 +959,21 @@ def job_call_identity(job: Dict[str, Any]) -> Dict[str, str]:
   }
 
 
-def strata_model_is_disabled(model_id: Any) -> bool:
-  disabled = {
+def strata_disabled_models() -> List[str]:
+  """This host's locally disabled Strata model IDs, sorted.
+
+  Advertised in /snapshot so submitters can avoid peers whose target model
+  this host has disabled, instead of discovering it at execution time.
+  """
+  return sorted({
     normalize_text(item).lower()
     for item in os.environ.get("GPU_HOUSEKEEPER_STRATA_DISABLED_MODELS", "").split(",")
     if normalize_text(item)
-  }
-  return normalize_text(model_id).lower() in disabled
+  })
+
+
+def strata_model_is_disabled(model_id: Any) -> bool:
+  return normalize_text(model_id).lower() in set(strata_disabled_models())
 
 
 def local_qwen4_model() -> str:
@@ -2991,6 +2999,19 @@ def peer_route_candidate(
           "available": False,
           "reason": f"peer does not advertise the Strata model alias {requested_alias}"
         }
+      peer_disabled_models = snapshot.get("strataDisabledModels")
+      peer_disabled = {
+        normalize_text(item).lower()
+        for item in (peer_disabled_models if isinstance(peer_disabled_models, list) else [])
+        if normalize_text(item)
+      }
+      if normalize_text(expected_model).lower() in peer_disabled:
+        return {
+          "hostId": peer_host_id,
+          "url": peer_url,
+          "available": False,
+          "reason": f"peer Strata model {normalize_text(expected_model)} is disabled"
+        }
       if requested_alias == "qwen4" and is_logical_qwen4_pool_job(job):
         # Resolve the logical pool name to this peer's configured exact model;
         # quantizations may intentionally differ between Qwen4 hosts. All other
@@ -4098,6 +4119,7 @@ def make_snapshot(host_id: str) -> Dict[str, Any]:
     "modelLoadEstimates": route_estimates["loadingEstimates"],
     "modelCallEstimates": route_estimates["callEstimates"],
     "strataConversationCache": strata_cache_metrics_snapshot(),
+    "strataDisabledModels": strata_disabled_models(),
     "ollamaRunningModels": ollama_residency,
     "ollamaModelCatalog": ollama_model_catalog(),
     "comfyuiModelCatalog": comfyui_model_catalog(),

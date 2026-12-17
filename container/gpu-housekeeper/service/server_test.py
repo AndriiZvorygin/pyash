@@ -8427,6 +8427,122 @@ class HousekeeperQwen4SwiftRoutingTests(unittest.TestCase):
     self.assertFalse(route["available"])
     self.assertIn("Strata model disabled", route["reason"])
 
+  def peer_strata_snapshot(self, **extra):
+    snapshot = {
+      "capabilities": {"strataModelAliases": 1},
+      "gpuReservations": [],
+      "runtimes": [{
+        "runtimeName": "strata", "status": "running",
+        "model": "qwen4-35b-a3b-compact",
+        "modelAliases": {"qwen4": "qwen4-35b-a3b-compact"}
+      }],
+      "profiles": [],
+      "modelLoadEstimates": [],
+      "modelCallEstimates": [],
+      "routePriority": 300,
+      "routeThroughputPrior": {},
+      "executionSlots": [],
+      "devices": [{"deviceId": "gpu0"}],
+      "queueDepth": 0,
+      **extra
+    }
+    return snapshot
+
+  def peer_qwen4_pool_job(self):
+    return {
+      "runtimeName": "strata",
+      "profileName": "qwen4-swac-variant",
+      "modelAlias": "qwen4",
+      "modelRoutingName": "qwen4",
+      "jobSpec": {"kind": "strata-chat", "payload": {
+        "model": "qwen4-swac-variant", "messages": [{"role": "user", "content": "hello"}]
+      }}
+    }
+
+  def test_snapshot_advertises_sorted_strata_disabled_models(self):
+    with patch.dict(os.environ, {
+      "GPU_HOUSEKEEPER_STRATA_DISABLED_MODELS": "b-model, a-model,,b-model"
+    }):
+      snapshot = server.make_snapshot("mriczo")
+    self.assertEqual(snapshot["strataDisabledModels"], ["a-model", "b-model"])
+
+  def test_peer_route_candidate_rejects_peer_with_disabled_qwen4_target(self):
+    saved_peer_models = dict(server._PEER_QWEN4_MODELS)
+    server._PEER_QWEN4_MODELS.clear()
+    try:
+      snapshot = self.peer_strata_snapshot(
+        strataDisabledModels=["qwen4-35b-a3b-compact"]
+      )
+      with patch.object(server, "peer_request_json", return_value=snapshot):
+        candidate = server.peer_route_candidate(
+          "swac", "http://swac:18886", self.peer_qwen4_pool_job()
+        )
+    finally:
+      server._PEER_QWEN4_MODELS.clear()
+      server._PEER_QWEN4_MODELS.update(saved_peer_models)
+    self.assertFalse(candidate["available"])
+    self.assertIn("peer Strata model qwen4-35b-a3b-compact is disabled", candidate["reason"])
+
+  def test_peer_route_candidate_rejects_disabled_model_for_non_pool_alias(self):
+    saved_peer_models = dict(server._PEER_QWEN4_MODELS)
+    server._PEER_QWEN4_MODELS.clear()
+    try:
+      snapshot = self.peer_strata_snapshot(
+        strataDisabledModels=["reasoning-70b"],
+        runtimes=[{
+          "runtimeName": "strata", "status": "running",
+          "model": "reasoning-70b",
+          "modelAliases": {"reasoning": "reasoning-70b"}
+        }]
+      )
+      job = {
+        "runtimeName": "strata", "profileName": "reasoning-70b",
+        "modelAlias": "reasoning",
+        "jobSpec": {"kind": "strata-chat", "payload": {"model": "reasoning-70b"}}
+      }
+      with patch.object(server, "peer_request_json", return_value=snapshot):
+        candidate = server.peer_route_candidate("swac", "http://swac:18886", job)
+    finally:
+      server._PEER_QWEN4_MODELS.clear()
+      server._PEER_QWEN4_MODELS.update(saved_peer_models)
+    self.assertFalse(candidate["available"])
+    self.assertIn("peer Strata model reasoning-70b is disabled", candidate["reason"])
+
+  def test_peer_route_candidate_without_disabled_list_still_routes_qwen4_pool(self):
+    saved_peer_models = dict(server._PEER_QWEN4_MODELS)
+    server._PEER_QWEN4_MODELS.clear()
+    try:
+      responses = iter([self.peer_strata_snapshot(), {"feasible": True, "decision": "fits"}])
+      with patch.object(server, "peer_request_json", lambda *_args, **_kwargs: next(responses)), \
+           patch.object(server, "device_candidates_for_job", return_value=["gpu0"]):
+        candidate = server.peer_route_candidate(
+          "swac", "http://swac:18886", self.peer_qwen4_pool_job()
+        )
+    finally:
+      server._PEER_QWEN4_MODELS.clear()
+      server._PEER_QWEN4_MODELS.update(saved_peer_models)
+    self.assertTrue(candidate["available"])
+    self.assertEqual(candidate["resolvedModel"], "qwen4-35b-a3b-compact")
+
+  def test_peer_non_alias_routing_ignores_peer_disabled_list(self):
+    saved_peer_models = dict(server._PEER_QWEN4_MODELS)
+    server._PEER_QWEN4_MODELS.clear()
+    try:
+      snapshot = self.peer_strata_snapshot(strataDisabledModels=["qwen4-35b-a3b-compact"])
+      job = {
+        "runtimeName": "strata", "profileName": "qwen4-35b-a3b-compact",
+        "jobSpec": {"kind": "strata-chat", "payload": {"model": "qwen4-35b-a3b-compact"}}
+      }
+      responses = iter([snapshot, {"feasible": True, "decision": "fits"}])
+      with patch.object(server, "peer_request_json", lambda *_args, **_kwargs: next(responses)), \
+           patch.object(server, "device_candidates_for_job", return_value=["gpu0"]):
+        candidate = server.peer_route_candidate("swac", "http://swac:18886", job)
+    finally:
+      server._PEER_QWEN4_MODELS.clear()
+      server._PEER_QWEN4_MODELS.update(saved_peer_models)
+    self.assertTrue(candidate["available"])
+    self.assertNotIn("disabled", candidate["reason"])
+
 
 # The `qwen4` pool alias is runtime-independent: any host/runtime advertising a
 # Qwen4 model is an eligible candidate, and Strata routing stays untouched.
