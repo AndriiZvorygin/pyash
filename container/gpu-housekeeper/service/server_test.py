@@ -3867,6 +3867,12 @@ class HousekeeperCapacityTests(unittest.TestCase):
 
 
 class HousekeeperLlamaCppTests(unittest.TestCase):
+  def test_status_names_only_a_ready_llama_cpp_model(self):
+    entry = {"runtimeName": "llama.cpp", "runtimeMode": "llama.cpp-openai", "openaiModelId": "owner/model"}
+    with patch.object(server, "request_llama_cpp_json", side_effect=[{"status": "loading"}, {"status": "ok"}]):
+      self.assertFalse(server.parse_runtime_status(entry).get("model"))
+      self.assertEqual(server.parse_runtime_status(entry).get("model"), "owner/model")
+
   def test_strata_runtime_is_not_registered_without_runtime_url(self):
     with patch.dict(os.environ, {
       "GPU_HOUSEKEEPER_RUNTIME_REGISTRY": "[]",

@@ -5774,6 +5774,7 @@ def parse_runtime_status(runtime_entry: Dict[str, Any]) -> Dict[str, Any]:
       "gpuExpected": gpu_expected,
       "gpuObserved": None,
       "loaded": True,
+      "model": normalize_text(runtime_entry.get("openaiModelId")),
       "message": "llama.cpp OpenAI-compatible API is ready"
     }
 
