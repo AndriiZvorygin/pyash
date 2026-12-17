@@ -100,9 +100,11 @@ pool when no coding request targets JakeATX.
 To add it to DSH, open **Settings → Models → Add model provider → Custom model
 API**, set provider ID `mriczo-llamampere`, base URL `http://mriczo:18886/v1`,
 and API protocol **OpenAI Chat Completions**, then add model ID
-`jakeatx-coding`. The active DSH web profile now includes this provider, so
-coding sessions can select JakeATX without changing the generic `qwen4` pool or
-global default. Enter the bearer key only if the Housekeeper key is configured.
+`jakeatx-coding`. The active DSH web profile now includes this provider; adding
+it leaves the generic `qwen4` pool and current global default unchanged. In DSH
+0.3.0-rc.1, selecting a model also makes it the default for new sessions, while
+existing sessions retain their logged model. Enter the bearer key only if the
+Housekeeper key is configured.
 
 ## Multi-host Qwen4 pool
 

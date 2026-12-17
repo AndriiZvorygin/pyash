@@ -11132,6 +11132,14 @@ class Handler(BaseHTTPRequestHandler):
     except OSError:
       return False
 
+  def write_openai_sse_comment(self, comment: str) -> bool:
+    try:
+      self.wfile.write(f": {comment}\n\n".encode("utf-8"))
+      self.wfile.flush()
+      return True
+    except OSError:
+      return False
+
   def stream_openai_job(self, remote_job_id: str) -> None:
     completion_id = f"chatcmpl-{uuid.uuid4().hex}"
     created = int(time.time())
@@ -11188,7 +11196,7 @@ class Handler(BaseHTTPRequestHandler):
           self.write_openai_sse(openai_error_payload(message or status.get("message") or f"job {state}", "server_error"))
           self.write_openai_sse("[DONE]")
         return
-      if not chunks and not self.write_openai_sse(": keep-alive"):
+      if not chunks and not self.write_openai_sse_comment("keep-alive"):
         return
 
   def handle_openai_chat_completion(self) -> None:

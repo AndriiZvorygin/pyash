@@ -556,10 +556,12 @@ models at once.
 For a DSH custom model provider, use base URL `http://mriczo:18886/v1`, protocol
 **OpenAI Chat Completions**, provider ID `mriczo-llamampere`, and model ID
 `jakeatx-coding`. The local DSH profile includes this custom provider as a
-selectable coding model; it does not replace the generic Qwen4 pool or change
-the global model default. If `GPU_HOUSEKEEPER_OPENAI_API_KEY` is configured,
-send that bearer key; otherwise the endpoint is unauthenticated. Restrict port
-`18886` to a trusted network in either case.
+selectable coding model; adding it does not replace the generic Qwen4 pool or
+change the global model default. In DSH 0.3.0-rc.1, selecting a model also makes
+it the default for new sessions, while existing sessions retain their logged
+model. If `GPU_HOUSEKEEPER_OPENAI_API_KEY` is configured, send that bearer key;
+otherwise the endpoint is unauthenticated. Restrict port `18886` to a trusted
+network in either case.
 
 On Apple Silicon, `command/install-macos.sh` accepts the same settings. Pass
 `GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_URL` with `GPU_HOUSEKEEPER_LLAMACPP_COMMAND`

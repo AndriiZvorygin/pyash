@@ -323,6 +323,7 @@ class HousekeeperOpenAIEndpointTests(unittest.TestCase):
     ]
     statuses = [
       {"status": "running", "chunks": [chunks[0]]},
+      {"status": "running", "chunks": []},
       {"status": "success", "chunks": [chunks[1]], "result": {"choices": []}}
     ]
     with patch.dict(os.environ, {"GPU_HOUSEKEEPER_OPENAI_API_KEY": ""}), \
@@ -352,8 +353,10 @@ class HousekeeperOpenAIEndpointTests(unittest.TestCase):
     self.assertEqual(parsed[1]["choices"][0]["delta"]["content"], "hi")
     self.assertEqual(parsed[-1]["choices"][0]["finish_reason"], "stop")
     self.assertTrue(all(event["model"] == "jakeatx-coding" for event in parsed))
+    self.assertIn(": keep-alive\n\n", body)
+    self.assertNotIn("data: : keep-alive", body)
     self.assertTrue(submit_job.call_args.args[0]["jobSpec"]["payload"]["stream"])
-    self.assertEqual([call.kwargs["after"] for call in wait_job.call_args_list], [0, 1])
+    self.assertEqual([call.kwargs["after"] for call in wait_job.call_args_list], [0, 1, 1])
     self.assertEqual(events[-1], "[DONE]")
 
   def test_openai_endpoint_checks_configured_bearer_token(self):
