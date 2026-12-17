@@ -545,23 +545,25 @@ the BF16 vision projector is mounted to preserve image/video support.
 
 When a local `llama.cpp` runtime is registered, Housekeeper exposes the
 `/v1/models` and `/v1/chat/completions` endpoints on port `18886`, serving model
-ID `jakeatx-coding`. That ID is intentionally distinct from the generic
-multi-host `qwen4` pool. Each coding request is submitted as a managed local
-`llama.cpp-chat` job and waits for its queued result. `stream: true` returns
-OpenAI SSE events. The LlamAmpere container is in the `managed-runtimes`
-Compose profile; Housekeeper starts and stops it on demand through its runtime
-actions, so generic Qwen4 work can continue to use Strata without loading both
-models at once.
+ID `jakeatx/Swift-Qwen4-35B-A3B-ATX-24GB-4.6bpw-GGUF`, the Hugging Face repo
+name for the mounted GGUF. The old `jakeatx-coding` nickname remains accepted
+for existing sessions but is no longer advertised. Each request is a managed
+local `llama.cpp-chat` job; `stream: true` returns OpenAI SSE events. In this
+Mriczo deployment, `GPU_HOUSEKEEPER_LLAMACPP_KEEP_WARM=true` keeps JakeATX
+resident, and the local Strata model `qwen4-35b-a3b-ud-iq4-xs` is disabled so
+the two models do not compete for the 24 GB GPU. Keep Strata registered with
+Housekeeper but set `GPU_HOUSEKEEPER_STRATA_DISABLED_MODELS=qwen4-35b-a3b-ud-iq4-xs`
+and `GPU_HOUSEKEEPER_STRATA_KEEP_WARM=false`; Housekeeper then blocks new local
+routes and can still discharge an already-loaded Strata model safely. Generic
+Qwen4 pool work remains available on its other enrolled hosts.
 
 For a DSH custom model provider, use base URL `http://mriczo:18886/v1`, protocol
 **OpenAI Chat Completions**, provider ID `mriczo-llamampere`, and model ID
-`jakeatx-coding`. The local DSH profile includes this custom provider as a
-selectable coding model; adding it does not replace the generic Qwen4 pool or
-change the global model default. In DSH 0.3.0-rc.1, selecting a model also makes
-it the default for new sessions, while existing sessions retain their logged
-model. If `GPU_HOUSEKEEPER_OPENAI_API_KEY` is configured, send that bearer key;
-otherwise the endpoint is unauthenticated. Restrict port `18886` to a trusted
-network in either case.
+`jakeatx/Swift-Qwen4-35B-A3B-ATX-24GB-4.6bpw-GGUF`. In DSH 0.3.0-rc.1,
+selecting a model also makes it the default for new sessions, while existing
+sessions retain their logged model. If `GPU_HOUSEKEEPER_OPENAI_API_KEY` is
+configured, send that bearer key; otherwise the endpoint is unauthenticated.
+Restrict port `18886` to a trusted network in either case.
 
 On Apple Silicon, `command/install-macos.sh` accepts the same settings. Pass
 `GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_URL` with `GPU_HOUSEKEEPER_LLAMACPP_COMMAND`

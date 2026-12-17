@@ -373,6 +373,8 @@ SESSION_AFFINITY_STATE_ROOT = "gpu housekeeper session affinity state"
 DEFAULT_SOFT_QUEUE_CAP = 500
 METRIC_OBSERVATION_RETENTION = 500
 MIN_ROUTE_THROUGHPUT_SAMPLES = 3
+DEFAULT_LLAMACPP_MODEL_ID = "jakeatx/Swift-Qwen4-35B-A3B-ATX-24GB-4.6bpw-GGUF"
+LEGACY_LLAMACPP_MODEL_IDS = {"jakeatx-coding"}
 
 
 DEFAULT_RUNTIME_REGISTRY = {
@@ -973,10 +975,21 @@ def normalize_model_aliases(value: Any) -> Dict[str, str]:
   return aliases
 
 
+def strata_model_is_disabled(model_id: Any) -> bool:
+  disabled = {
+    normalize_text(item).lower()
+    for item in os.environ.get("GPU_HOUSEKEEPER_STRATA_DISABLED_MODELS", "").split(",")
+    if normalize_text(item)
+  }
+  return normalize_text(model_id).lower() in disabled
+
+
 def local_qwen4_model() -> str:
   """This host's exact Qwen4 model, from the configured alias or the live runtime status."""
   entry = {}
   if "Handler" in globals() and isinstance(getattr(Handler, "runtime_registry", None), dict):
+    if "strata" not in Handler.runtime_registry:
+      return ""
     entry = Handler.runtime_registry.get("strata") or {}
   aliases = normalize_model_aliases(entry.get("modelAliases"))
   aliases.update(normalize_model_aliases(os.environ.get("GPU_HOUSEKEEPER_STRATA_MODEL_ALIASES", "{}")))
@@ -986,7 +999,7 @@ def local_qwen4_model() -> str:
       model = normalize_text((request_strata_status() or {}).get("model"))
     except Exception:
       model = ""
-  return model
+  return "" if strata_model_is_disabled(model) else model
 
 
 def qwen4_host_alias_report() -> Dict[str, str]:
@@ -1466,7 +1479,7 @@ def openai_api_authorized(handler: BaseHTTPRequestHandler) -> bool:
 
 def openai_model_id(runtime_registry: Dict[str, Dict[str, Any]]) -> str:
   runtime_entry = runtime_registry.get("llama.cpp") or {}
-  return normalize_text(runtime_entry.get("openaiModelId")) or "jakeatx-coding"
+  return normalize_text(runtime_entry.get("openaiModelId")) or DEFAULT_LLAMACPP_MODEL_ID
 
 
 def openai_model_catalog(runtime_registry: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
@@ -2747,6 +2760,16 @@ def local_route_state(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str,
           "deviceId": explicit_execution_device_id(job),
           "modelName": model_name,
           "reason": model_error
+        }
+      if strata_model_is_disabled(resolved_model):
+        return {
+          "hostId": host_id,
+          "available": False,
+          "immediate": False,
+          "deviceId": explicit_execution_device_id(job),
+          "modelName": model_name,
+          "resolvedModel": resolved_model,
+          "reason": f"Strata model disabled on this host: {resolved_model}"
         }
   running_models = ollama_running_model_status() if runtime_name == "ollama" else {"available": True, "models": []}
   if runtime_name == "ollama" and running_models.get("available"):
@@ -10421,7 +10444,11 @@ def load_runtime_registry() -> Dict[str, Dict[str, Any]]:
     llama_cpp["openaiModelId"] = (
       normalize_text(os.environ.get("GPU_HOUSEKEEPER_LLAMACPP_MODEL_ID"))
       or normalize_text(llama_cpp.get("openaiModelId"))
-      or "jakeatx-coding"
+      or DEFAULT_LLAMACPP_MODEL_ID
+    )
+    llama_cpp["keepWarm"] = parse_bool_value(
+      os.environ.get("GPU_HOUSEKEEPER_LLAMACPP_KEEP_WARM", llama_cpp.get("keepWarm", False)),
+      False
     )
     llama_cpp["activityProbe"] = "llama.cpp-housekeeper"
     try:
@@ -11219,7 +11246,7 @@ class Handler(BaseHTTPRequestHandler):
     payload = read_json_body(self)
     model = normalize_text(payload.get("model"))
     model_id = openai_model_id(self.runtime_registry)
-    if model != model_id:
+    if model != model_id and model not in LEGACY_LLAMACPP_MODEL_IDS:
       json_response(self, 404, openai_error_payload(f"Model not found: {model or '(missing)'}", "invalid_request_error", "model_not_found"))
       return
     if not isinstance(payload.get("messages"), list) or not payload["messages"]:
@@ -11255,6 +11282,7 @@ class Handler(BaseHTTPRequestHandler):
       "runtimeName": "llama.cpp",
       "profileName": model_id,
       "targetHostId": self.host_id,
+      "priority": 100,
       "jobSpec": job_spec
     }
     accepted = submit_job(job_payload, self.runtime_registry, self.host_id, self.client_address[0])

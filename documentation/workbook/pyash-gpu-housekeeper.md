@@ -100,11 +100,14 @@ pool when no coding request targets JakeATX.
 To add it to DSH, open **Settings → Models → Add model provider → Custom model
 API**, set provider ID `mriczo-llamampere`, base URL `http://mriczo:18886/v1`,
 and API protocol **OpenAI Chat Completions**, then add model ID
-`jakeatx-coding`. The active DSH web profile now includes this provider; adding
-it leaves the generic `qwen4` pool and current global default unchanged. In DSH
+`jakeatx/Swift-Qwen4-35B-A3B-ATX-24GB-4.6bpw-GGUF`, the canonical JakeATX
+Hugging Face repository name. The active DSH web profile uses this ID. In DSH
 0.3.0-rc.1, selecting a model also makes it the default for new sessions, while
-existing sessions retain their logged model. Enter the bearer key only if the
-Housekeeper key is configured.
+existing sessions retain their logged model. Mriczo's local Strata
+`qwen4-35b-a3b-ud-iq4-xs` model is disabled for new routes while remaining
+registered for Housekeeper-managed unloading; the generic Qwen4 pool remains
+available on the other hosts. Enter the bearer key only if the Housekeeper key
+is configured.
 
 ## Multi-host Qwen4 pool
 
@@ -120,9 +123,9 @@ accordingto text "teaching video message duty" during num 1800000 vyah await be 
 ```
 
 `runtimeName` and `kind` select the pool's Strata-compatible request contract.
-When enabled, Mriczo maps local Qwen4 work to the Swift `llama.cpp` container;
-during the replacement window it routes local Qwen4 to Strata instead. Other
-eligible peers may serve their configured Strata model.
+Mriczo does not admit the local `qwen4-35b-a3b-ud-iq4-xs` model; generic Qwen4
+requests are routed to other eligible peers. JakeATX is available through its
+canonical model ID on the dedicated `mriczo-llamampere` provider.
 
 This submits one real managed inference. The GPU worker must already be running
 for the same `world`, with a reachable entry Housekeeper configured as shown

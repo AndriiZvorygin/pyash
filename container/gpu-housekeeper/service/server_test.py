@@ -252,7 +252,7 @@ class HousekeeperOpenAIEndpointTests(unittest.TestCase):
         "runtimeName": "llama.cpp",
         "runtimeUrl": "http://llamampere-qwen4:8082",
         "containerName": "llamampere-qwen4",
-        "openaiModelId": "jakeatx-coding",
+        "openaiModelId": "jakeatx/Swift-Qwen4-35B-A3B-ATX-24GB-4.6bpw-GGUF",
         "minimumVramRequiredMb": 22500,
         "deviceId": "gpu0"
       }
@@ -301,16 +301,17 @@ class HousekeeperOpenAIEndpointTests(unittest.TestCase):
       with urlopen(request, timeout=2) as response:
         result = json.loads(response.read())
 
-    self.assertEqual(catalog["data"][0]["id"], "jakeatx-coding")
-    self.assertEqual(result["model"], "jakeatx-coding")
+    self.assertEqual(catalog["data"][0]["id"], "jakeatx/Swift-Qwen4-35B-A3B-ATX-24GB-4.6bpw-GGUF")
+    self.assertEqual(result["model"], "jakeatx/Swift-Qwen4-35B-A3B-ATX-24GB-4.6bpw-GGUF")
     self.assertEqual(result["choices"][0]["message"]["content"], "hello")
     submitted = submit_job.call_args.args[0]
     self.assertEqual(submitted["runtimeName"], "llama.cpp")
-    self.assertEqual(submitted["profileName"], "jakeatx-coding")
+    self.assertEqual(submitted["profileName"], "jakeatx/Swift-Qwen4-35B-A3B-ATX-24GB-4.6bpw-GGUF")
+    self.assertEqual(submitted["priority"], 100)
     self.assertEqual(submitted["targetHostId"], "mriczo")
     self.assertEqual(submitted["jobSpec"]["kind"], "llama.cpp-chat")
     self.assertEqual(submitted["jobSpec"]["resourceRequest"], {"vramRequiredMb": 22500, "deviceId": "gpu0"})
-    self.assertEqual(submitted["jobSpec"]["payload"]["model"], "jakeatx-coding")
+    self.assertEqual(submitted["jobSpec"]["payload"]["model"], "jakeatx/Swift-Qwen4-35B-A3B-ATX-24GB-4.6bpw-GGUF")
     self.assertFalse(submitted["jobSpec"]["payload"]["stream"])
     self.assertEqual(submitted["jobSpec"]["payload"]["temperature"], 0.2)
     start_job.assert_called_once_with("job-openai", server.Handler.runtime_registry)
@@ -336,7 +337,7 @@ class HousekeeperOpenAIEndpointTests(unittest.TestCase):
       request = Request(
         f"{self.root}/v1/chat/completions",
         data=json.dumps({
-          "model": "jakeatx-coding",
+          "model": "jakeatx/Swift-Qwen4-35B-A3B-ATX-24GB-4.6bpw-GGUF",
           "messages": [{"role": "user", "content": "hello"}],
           "stream": True
         }).encode(),
@@ -352,7 +353,7 @@ class HousekeeperOpenAIEndpointTests(unittest.TestCase):
     self.assertEqual(parsed[0]["choices"][0]["delta"]["role"], "assistant")
     self.assertEqual(parsed[1]["choices"][0]["delta"]["content"], "hi")
     self.assertEqual(parsed[-1]["choices"][0]["finish_reason"], "stop")
-    self.assertTrue(all(event["model"] == "jakeatx-coding" for event in parsed))
+    self.assertTrue(all(event["model"] == "jakeatx/Swift-Qwen4-35B-A3B-ATX-24GB-4.6bpw-GGUF" for event in parsed))
     self.assertIn(": keep-alive\n\n", body)
     self.assertNotIn("data: : keep-alive", body)
     self.assertTrue(submit_job.call_args.args[0]["jobSpec"]["payload"]["stream"])
@@ -368,7 +369,7 @@ class HousekeeperOpenAIEndpointTests(unittest.TestCase):
       request = Request(f"{self.root}/v1/models", headers={"Authorization": "Bearer test-secret"})
       with urlopen(request, timeout=2) as response:
         catalog = json.loads(response.read())
-    self.assertEqual(catalog["data"][0]["id"], "jakeatx-coding")
+    self.assertEqual(catalog["data"][0]["id"], "jakeatx/Swift-Qwen4-35B-A3B-ATX-24GB-4.6bpw-GGUF")
 
   def test_coding_endpoint_rejects_generic_qwen4_pool_id(self):
     with patch.dict(os.environ, {"GPU_HOUSEKEEPER_OPENAI_API_KEY": ""}), \
@@ -396,7 +397,7 @@ class HousekeeperOpenAIEndpointTests(unittest.TestCase):
       server._JOBS[remote_job_id] = {
         "remoteJobId": remote_job_id,
         "runtimeName": "llama.cpp",
-        "profileName": "jakeatx-coding",
+        "profileName": "jakeatx/Swift-Qwen4-35B-A3B-ATX-24GB-4.6bpw-GGUF",
         "status": "success",
         "result": {"choices": []}
       }
@@ -3866,6 +3867,14 @@ class HousekeeperCapacityTests(unittest.TestCase):
 
 
 class HousekeeperLlamaCppTests(unittest.TestCase):
+  def test_strata_runtime_is_not_registered_without_runtime_url(self):
+    with patch.dict(os.environ, {
+      "GPU_HOUSEKEEPER_RUNTIME_REGISTRY": "[]",
+      "GPU_HOUSEKEEPER_STRATA_RUNTIME_URL": ""
+    }, clear=False):
+      registry = server.load_runtime_registry()
+    self.assertNotIn("strata", registry)
+
   def test_llama_cpp_runtime_is_registered_only_when_configured(self):
     with patch.dict(os.environ, {
       "GPU_HOUSEKEEPER_RUNTIME_REGISTRY": "",
@@ -3898,7 +3907,8 @@ class HousekeeperLlamaCppTests(unittest.TestCase):
       "GPU_HOUSEKEEPER_RUNTIME_REGISTRY": raw,
       "GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_URL": "http://llamampere-qwen4:8082",
       "GPU_HOUSEKEEPER_LLAMACPP_CONTAINER": "llamampere-qwen4",
-      "GPU_HOUSEKEEPER_LLAMACPP_MODEL_ID": "jakeatx-coding",
+      "GPU_HOUSEKEEPER_LLAMACPP_MODEL_ID": "jakeatx/Swift-Qwen4-35B-A3B-ATX-24GB-4.6bpw-GGUF",
+      "GPU_HOUSEKEEPER_LLAMACPP_KEEP_WARM": "true",
       "GPU_HOUSEKEEPER_LLAMACPP_READY_TIMEOUT_SEC": "300",
       "GPU_HOUSEKEEPER_LLAMACPP_COMMAND": "",
       "GPU_HOUSEKEEPER_LLAMACPP_ARGS": "[]"
@@ -3908,7 +3918,8 @@ class HousekeeperLlamaCppTests(unittest.TestCase):
     self.assertEqual(entry["containerName"], "llamampere-qwen4")
     self.assertEqual(entry["beginAction"], ["start", "llamampere-qwen4"])
     self.assertEqual(entry["stopAction"], ["stop", "llamampere-qwen4"])
-    self.assertEqual(entry["openaiModelId"], "jakeatx-coding")
+    self.assertEqual(entry["openaiModelId"], "jakeatx/Swift-Qwen4-35B-A3B-ATX-24GB-4.6bpw-GGUF")
+    self.assertTrue(entry["keepWarm"])
     self.assertEqual(entry["runtimeReadyTimeoutSec"], 60)
     self.assertEqual(entry["defaultContextLength"], 262144)
     self.assertNotEqual(entry.get("actionDriver"), "native-process")
@@ -8360,6 +8371,43 @@ class HousekeeperQwen4SwiftRoutingTests(unittest.TestCase):
     job = server._JOBS[result["remoteJobId"]]
     self.assertEqual(job["runtimeName"], "strata")
     self.assertEqual(job["jobSpec"]["kind"], "strata-chat")
+
+  def test_disabled_local_strata_runtime_does_not_advertise_its_qwen4_alias(self):
+    previous_registry = server.Handler.runtime_registry
+    server.Handler.runtime_registry = {"llama.cpp": {"runtimeName": "llama.cpp"}}
+    try:
+      with patch.object(server, "request_strata_status", return_value={
+        "status": "running", "loaded": True, "model": "qwen4-35b-a3b-ud-iq4-xs"
+      }):
+        self.assertEqual(server.local_qwen4_model(), "")
+    finally:
+      server.Handler.runtime_registry = previous_registry
+
+  def test_disabled_strata_model_is_not_routable_or_advertised(self):
+    previous_registry = server.Handler.runtime_registry
+    registry = {"strata": {"runtimeName": "strata", "dischargeKind": "strata"}}
+    server.Handler.runtime_registry = registry
+    status = {"status": "running", "loaded": True, "model": "qwen4-35b-a3b-ud-iq4-xs"}
+    job = {
+      "runtimeName": "strata",
+      "profileName": "qwen4",
+      "jobSpec": {
+        "kind": "strata-chat",
+        "payload": {"model": "qwen4", "messages": [{"role": "user", "content": "hello"}]}
+      }
+    }
+    try:
+      with patch.dict(os.environ, {
+        "GPU_HOUSEKEEPER_STRATA_DISABLED_MODELS": "qwen4-35b-a3b-ud-iq4-xs"
+      }), patch.object(server, "parse_runtime_status", return_value=status), \
+           patch.object(server, "request_strata_status", return_value=status):
+        route = server.local_route_state(job, registry, "mriczo")
+        self.assertEqual(server.local_qwen4_model(), "")
+    finally:
+      server.Handler.runtime_registry = previous_registry
+
+    self.assertFalse(route["available"])
+    self.assertIn("Strata model disabled", route["reason"])
 
 
 if __name__ == "__main__":
