@@ -2664,6 +2664,15 @@ def local_route_state(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str,
           "reason": model_error
         }
       if strata_model_is_disabled(resolved_model):
+        fallback_model = (
+          qwen4_pool_llama_cpp_model(runtime_registry)
+          if is_logical_qwen4_pool_job(job)
+          else ""
+        )
+        if fallback_model:
+          return local_route_state(
+            qwen4_pool_job_for_llama_cpp(job, fallback_model), runtime_registry, host_id
+          )
         return {
           "hostId": host_id,
           "available": False,
@@ -7879,6 +7888,8 @@ def list_runtime_statuses(runtime_registry: Dict[str, Dict[str, Any]]) -> List[D
   for runtime_name in sorted(runtime_registry.keys()):
     entry = runtime_registry[runtime_name]
     status = parse_runtime_status(entry)
+    if normalize_text(runtime_name).lower() == "llama.cpp":
+      status["openaiModelId"] = openai_model_id({"llama.cpp": entry})
     status["concurrencySafe"] = bool(entry.get("concurrencySafe", False))
     status["exclusiveHostGpu"] = bool(entry.get("exclusiveHostGpu", False))
     status["deviceId"] = normalize_text(entry.get("deviceId"))
