@@ -34,6 +34,13 @@ class HousekeeperServerConfigTests(unittest.TestCase):
     self.assertIn('install -m 644 "$SOURCE_PYAC_WIRE" "$INSTALL_DIR/pyac_wire.py"', source)
     self.assertIn('install -m 644 "$ROOT_DIR/service/housekeeper_policy/"*.py "$INSTALL_DIR/housekeeper_policy/"', source)
 
+  def test_macos_installer_propagates_llamacpp_model_id(self):
+    installer = pathlib.Path(__file__).parents[1] / "command" / "install-macos.sh"
+    source = installer.read_text()
+    self.assertIn('LLAMACPP_MODEL_ID="${GPU_HOUSEKEEPER_LLAMACPP_MODEL_ID:-}"', source)
+    self.assertIn('LLAMACPP_MODEL_ID="$LLAMACPP_MODEL_ID" \\', source)
+    self.assertIn('"GPU_HOUSEKEEPER_LLAMACPP_MODEL_ID": os.environ["LLAMACPP_MODEL_ID"]', source)
+
   def test_docker_image_includes_policy_package(self):
     dockerfile = pathlib.Path(__file__).parents[1] / "Dockerfile"
     self.assertIn("COPY container/gpu-housekeeper/service/housekeeper_policy/ /service/housekeeper_policy/", dockerfile.read_text())
