@@ -2525,6 +2525,19 @@ def strata_vision_available(status: Dict[str, Any]) -> Optional[bool]:
 def local_route_state(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str, Any]], host_id: str) -> Dict[str, Any]:
   runtime_name = normalize_text(job.get("runtimeName")).lower()
   qwen4_local_model = ""
+  # Hosts commonly manage both Strata and llama.cpp. A disabled Strata alias
+  # should not mask an otherwise eligible llama.cpp model in the Qwen4 pool.
+  if is_logical_qwen4_pool_job(job) and runtime_name == "strata":
+    strata_entry = runtime_registry.get("strata") or {}
+    strata_aliases = normalize_model_aliases(strata_entry.get("modelAliases"))
+    strata_aliases.update(normalize_model_aliases(os.environ.get("GPU_HOUSEKEEPER_STRATA_MODEL_ALIASES", "{}")))
+    strata_target = normalize_text(strata_aliases.get("qwen4"))
+    if strata_target and strata_model_is_disabled(strata_target):
+      advertised = qwen4_pool_llama_cpp_model(runtime_registry)
+      if advertised:
+        job = qwen4_pool_job_for_llama_cpp(job, advertised)
+        runtime_name = normalize_text(job.get("runtimeName")).lower()
+        qwen4_local_model = advertised
   if is_logical_qwen4_pool_job(job):
     advertised = qwen4_pool_llama_cpp_model(runtime_registry)
     if advertised and runtime_name not in runtime_registry:
@@ -3006,18 +3019,32 @@ def peer_route_candidate(
         if normalize_text(item)
       }
       if normalize_text(expected_model).lower() in peer_disabled:
-        return {
-          "hostId": peer_host_id,
-          "url": peer_url,
-          "available": False,
-          "reason": f"peer Strata model {normalize_text(expected_model)} is disabled"
-        }
-      if requested_alias == "qwen4" and is_logical_qwen4_pool_job(job):
+        fallback_model = (
+          qwen4_pool_llama_cpp_model(runtimes)
+          if requested_alias == QWEN4_POOL_ALIAS and is_logical_qwen4_pool_job(job)
+          else ""
+        )
+        if fallback_model:
+          candidate_job = qwen4_pool_job_for_llama_cpp(job, fallback_model)
+          candidate_job["resolvedModel"] = fallback_model
+          runtime_name = QWEN4_POOL_RUNTIME
+          runtime = next(
+            (item for item in runtimes if normalize_text(item.get("runtimeName")).lower() == runtime_name),
+            None
+          )
+        else:
+          return {
+            "hostId": peer_host_id,
+            "url": peer_url,
+            "available": False,
+            "reason": f"peer Strata model {normalize_text(expected_model)} is disabled"
+          }
+      if runtime_name == "strata" and requested_alias == "qwen4" and is_logical_qwen4_pool_job(job):
         # Resolve the logical pool name to this peer's configured exact model;
         # quantizations may intentionally differ between Qwen4 hosts. All other
         # Strata requests retain exact-model routing.
         candidate_job = job_with_resolved_model(job, expected_model)
-      elif job.get("modelRoutingName") and normalize_text(job.get("profileName")) != expected_model:
+      elif runtime_name == "strata" and job.get("modelRoutingName") and normalize_text(job.get("profileName")) != expected_model:
         return {
           "hostId": peer_host_id,
           "url": peer_url,

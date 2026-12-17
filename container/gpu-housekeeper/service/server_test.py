@@ -8483,6 +8483,39 @@ class HousekeeperQwen4SwiftRoutingTests(unittest.TestCase):
     self.assertFalse(candidate["available"])
     self.assertIn("peer Strata model qwen4-35b-a3b-compact is disabled", candidate["reason"])
 
+  def test_peer_route_candidate_falls_back_to_llama_cpp_when_strata_qwen4_is_disabled(self):
+    saved_peer_models = dict(server._PEER_QWEN4_MODELS)
+    server._PEER_QWEN4_MODELS.clear()
+    snapshot = self.peer_strata_snapshot(
+      strataDisabledModels=["qwen4-35b-a3b-compact"],
+      runtimes=[
+        {
+          "runtimeName": "strata", "status": "running",
+          "model": "qwen4-35b-a3b-compact",
+          "modelAliases": {"qwen4": "qwen4-35b-a3b-compact"}
+        },
+        {
+          "runtimeName": "llama.cpp", "runtimeMode": "llama.cpp-openai",
+          "status": "running",
+          "model": "jakeatx/Swift-Qwen4-35B-A3B-ATX-12GB-3.5bpw-GGUF"
+        }
+      ]
+    )
+    responses = iter([snapshot, {"feasible": True, "decision": "fits"}])
+    try:
+      with patch.object(server, "peer_request_json", lambda *_args, **_kwargs: next(responses)), \
+           patch.object(server, "device_candidates_for_job", return_value=["gpu0"]), \
+           patch.object(server, "capacity_plan_for_job", return_value={"decision": "fits"}):
+        candidate = server.peer_route_candidate(
+          "swac", "http://swac:18886", self.peer_qwen4_pool_job()
+        )
+    finally:
+      server._PEER_QWEN4_MODELS.clear()
+      server._PEER_QWEN4_MODELS.update(saved_peer_models)
+    self.assertTrue(candidate["available"], candidate.get("reason"))
+    self.assertEqual(candidate["runtimeName"], "llama.cpp")
+    self.assertEqual(candidate["resolvedModel"], "jakeatx/Swift-Qwen4-35B-A3B-ATX-12GB-3.5bpw-GGUF")
+
   def test_peer_route_candidate_rejects_disabled_model_for_non_pool_alias(self):
     saved_peer_models = dict(server._PEER_QWEN4_MODELS)
     server._PEER_QWEN4_MODELS.clear()
@@ -8590,6 +8623,32 @@ class HousekeeperQwen4PoolRuntimeTests(unittest.TestCase):
          patch.object(server, "capacity_plan_for_job", return_value={"decision": "fits"}), \
          patch.object(server, "local_execution_slot_busy", return_value=False):
       state = server.local_route_state(self.qwen4_job(), self.llama_registry(self.LLAMA_MODEL), "mriczo")
+
+    self.assertTrue(state["available"])
+    self.assertEqual(state["runtimeName"], "llama.cpp")
+    self.assertEqual(state["resolvedModel"], self.LLAMA_MODEL)
+
+  def test_local_llama_cpp_runtime_serves_pool_when_strata_target_is_disabled(self):
+    registry = {
+      "strata": {
+        "runtimeName": "strata",
+        "modelAliases": {"qwen4": "qwen4-35b-a3b-ud-iq4_xs"}
+      },
+      "llama.cpp": {
+        "runtimeName": "llama.cpp",
+        "runtimeMode": "llama.cpp-openai",
+        "openaiModelId": self.LLAMA_MODEL
+      }
+    }
+    telemetry = {"devices": [{"deviceId": "gpu0", "totalVramMb": 24576, "freeVramMb": 23000}]}
+    status = {"status": "running", "loaded": True, "model": "qwen4-35b-a3b-ud-iq4_xs"}
+    with patch.dict(os.environ, {"GPU_HOUSEKEEPER_STRATA_DISABLED_MODELS": "qwen4-35b-a3b-ud-iq4_xs"}), \
+         patch.object(server, "parse_nvidia_smi", return_value=telemetry), \
+         patch.object(server, "parse_runtime_status", return_value=status), \
+         patch.object(server, "capacity_plan_for_job", return_value={"decision": "fits"}), \
+         patch.object(server, "local_execution_slot_busy", return_value=False), \
+         patch.object(server, "project_strata_profile_residency", return_value=[]):
+      state = server.local_route_state(self.qwen4_job(), registry, "mriczo")
 
     self.assertTrue(state["available"])
     self.assertEqual(state["runtimeName"], "llama.cpp")
