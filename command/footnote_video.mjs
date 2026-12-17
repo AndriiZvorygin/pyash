@@ -345,7 +345,9 @@ function buildAssFromSrt(
       until: shiftedSince + duration
     };
   });
-  const stabilizedCuts = mergeShortCuts(cuts);
+  // Karaoke timing is tied to explicit lyric cues; merging fast cues here can
+  // undo intentional line/scene splits from the source SRT.
+  const stabilizedCuts = mode === "karaoke" ? cuts : mergeShortCuts(cuts);
   const resolvedOutline = Number.isFinite(outline) && outline > 0
     ? Number(outline)
     : Number(

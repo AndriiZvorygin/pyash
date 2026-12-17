@@ -381,10 +381,11 @@ export async function submitManagedGpuJob({
   const inferenceKind = normalizedRuntime === "ollama"
     && ["ollama-chat", "ollama-generate"].includes(text(jobSpec.kind).toLowerCase());
   const provisioningKind = normalizedRuntime === "ollama" && text(jobSpec.kind).toLowerCase() === "ollama-ensure-model";
+  // Strata/Qwen4 reserves 10GB; other managed GPU runtimes keep the 12GB default.
   const configuredVram = Number.parseInt(String(
     (inferenceKind ? process.env.PYA_OLLAMA_VRAM_REQUIRED_MB : "")
       || process.env.PYA_GPU_VRAM_REQUIRED_MB
-      || (normalizedRuntime === "ollama" ? "" : "12000")
+      || (normalizedRuntime === "ollama" ? "" : (normalizedRuntime === "strata" ? "10000" : "12000"))
   ), 10);
   const requestedVram = Number(vramRequiredMb) > 0
     ? Math.trunc(Number(vramRequiredMb))
