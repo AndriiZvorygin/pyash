@@ -32,6 +32,15 @@ function formatSrtTimestamp(ms) {
   return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")},${String(millis).padStart(3, "0")}`;
 }
 
+function requireQwenSrt(payload) {
+  if (typeof payload?.srt !== "string") throw new Error("missing Qwen SRT");
+  if (payload.srt.trim()) return payload.srt;
+  if (typeof payload.transcript !== "string" || sanitizeTranscript(payload.transcript) || payload.segments?.length) {
+    throw new Error("empty Qwen SRT without confirmed zero cues");
+  }
+  return "";
+}
+
 function transcriptToSrt(transcript) {
   const lines = String(transcript ?? "")
     .split(/\r?\n/u)
@@ -369,7 +378,7 @@ export async function hear(
               });
             }
           });
-          transcript = wantsSrt ? String(chunkedPayload?.srt ?? "") : sanitizeTranscript(chunkedPayload?.transcript ?? "");
+          transcript = wantsSrt ? requireQwenSrt(chunkedPayload) : sanitizeTranscript(chunkedPayload?.transcript ?? "");
           if (wantsSrt) {
             plainTranscript = sanitizeTranscript(chunkedPayload?.transcript ?? "");
           }
@@ -412,7 +421,7 @@ export async function hear(
               context,
               returnTimestamps: wantsSrt
             });
-            transcript = wantsSrt ? String(payload?.srt ?? "") : sanitizeTranscript(payload?.transcript ?? "");
+            transcript = wantsSrt ? requireQwenSrt(payload) : sanitizeTranscript(payload?.transcript ?? "");
             if (wantsSrt) {
               plainTranscript = sanitizeTranscript(payload?.transcript ?? "");
             }
@@ -556,7 +565,7 @@ export async function hear(
                 useSegmentsForTranscript: true,
                 transcribeFn: transcribeQwenFn
               });
-              transcript = String(chunkedPayload?.srt ?? "");
+              transcript = requireQwenSrt(chunkedPayload);
               backend = "qwen-comfyui-fallback";
               model = workflowName;
               emitExchangeSentence({
@@ -644,15 +653,8 @@ export async function hear(
   }
   if (wantsSrt) {
     if (!/-->/u.test(String(transcript ?? ""))) {
-      transcript = transcriptToSrt(sanitizeTranscript(transcript));
-    }
-    if (!String(transcript ?? "").trim()) {
-      throwErrorSentence({
-        name: "hear defective",
-        message: "hear defective: missing srt transcript",
-        from: { name: "hear" },
-        raw: { outputPath }
-      });
+      const plainText = sanitizeTranscript(transcript);
+      transcript = plainText ? transcriptToSrt(plainText) : "";
     }
   } else {
     transcript = String(transcript ?? "");

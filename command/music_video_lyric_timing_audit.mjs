@@ -11,6 +11,7 @@ import {
   probeAudioDurationSeconds,
   renderAudioChunk
 } from "../program/verbs/hear/qwen_chunked.mjs";
+import { analyzeAudioActivity, decodeAudioPcm } from "./lyric_audio_activity.mjs";
 
 const execFileAsync = promisify(execFile);
 const DEFAULT_ANALYSIS_PAD_SECONDS = 0.5;
@@ -19,6 +20,10 @@ const DEFAULT_LEAD_IN_SECONDS = 0.12;
 const DEFAULT_TAIL_OUT_SECONDS = 0.18;
 const DEFAULT_SILENCE_TOLERANCE_SECONDS = 0.75;
 const DEFAULT_BOUNDARY_TOLERANCE_SECONDS = 0.04;
+const DEFAULT_UNMATCHED_GAP_SECONDS = 0.75;
+const DEFAULT_ACTIVITY_FRAME_MS = 30;
+const DEFAULT_ACTIVITY_HOP_MS = 10;
+const DEFAULT_ACTIVITY_ENERGY_FLOOR_DBFS = -52;
 
 function usage() {
   return "Usage: node command/music_video_lyric_timing_audit.mjs <request.pya> (or pass request PYA on stdin)";
@@ -76,6 +81,11 @@ function nonNegativeNumber(value, fallback) {
   return Number.isFinite(number) && number >= 0 ? number : fallback;
 }
 
+function finiteNumber(value, fallback) {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : fallback;
+}
+
 export function parseSelectedCutIds(value) {
   const vectorValues = Array.isArray(value?.ve?.values)
     ? value.ve.values
@@ -115,9 +125,20 @@ export function readAuditRequest(payload, { baseDirectory = process.cwd() } = {}
   if (operation !== "prepare" && operation !== "report") {
     throw new Error("lyric timing audit defective: audit operation must be prepare or report");
   }
+  const scope = String(getValue(payload, "audit scope", "selected")).trim().toLowerCase();
+  if (scope !== "all" && scope !== "selected") {
+    throw new Error("lyric timing audit defective: audit scope must be all or selected");
+  }
   const request = {
     operation,
+    scope,
     selectedCutIds: parseSelectedCutIds(getValue(payload, "audit selected cut ids", [])),
+    asrChunkMaxSeconds: nonNegativeNumber(getValue(payload, "audit ASR chunk max seconds"), 30),
+    unmatchedGapSeconds: nonNegativeNumber(getValue(payload, "audit unmatched word gap seconds"), DEFAULT_UNMATCHED_GAP_SECONDS),
+    minVocalCoverageRatio: Math.max(0, Math.min(1, finiteNumber(getValue(payload, "audit minimum vocal coverage ratio"), 0.5))),
+    activityFrameMs: nonNegativeNumber(getValue(payload, "audit activity frame milliseconds"), DEFAULT_ACTIVITY_FRAME_MS),
+    activityHopMs: nonNegativeNumber(getValue(payload, "audit activity hop milliseconds"), DEFAULT_ACTIVITY_HOP_MS),
+    activityEnergyFloorDbfs: finiteNumber(getValue(payload, "audit activity energy floor dbfs"), DEFAULT_ACTIVITY_ENERGY_FLOOR_DBFS),
     analysisPadSeconds: nonNegativeNumber(getValue(payload, "audit padding seconds"), DEFAULT_ANALYSIS_PAD_SECONDS),
     gapSeconds: nonNegativeNumber(getValue(payload, "audit gap seconds"), DEFAULT_GAP_SECONDS),
     leadInSeconds: nonNegativeNumber(getValue(payload, "audit lead in seconds"), DEFAULT_LEAD_IN_SECONDS),
@@ -129,35 +150,65 @@ export function readAuditRequest(payload, { baseDirectory = process.cwd() } = {}
     clipDirectory: resolvePath(getValue(payload, "audit clip directory"), baseDirectory),
     montageFile: resolvePath(getValue(payload, "audit montage file"), baseDirectory),
     manifestFile: resolvePath(getValue(payload, "audit manifest file"), baseDirectory),
+    hearBatchFile: resolvePath(getValue(payload, "audit generated hear batch file"), baseDirectory),
+    transcriptDirectory: resolvePath(getValue(payload, "audit transcript directory"), baseDirectory),
+    transcriptManifestFile: resolvePath(getValue(payload, "audit transcript manifest file"), baseDirectory),
+    fullTrackAsrFile: resolvePath(getValue(payload, "audit full track ASR captions file"), baseDirectory),
+    activityReportFile: resolvePath(getValue(payload, "audit activity report file"), baseDirectory),
+    missingCutProposalsFile: resolvePath(getValue(payload, "audit missing cut proposals file"), baseDirectory),
     reportRequestFile: resolvePath(getValue(payload, "audit report request file"), baseDirectory),
-    asrCaptionsFile: resolvePath(getValue(payload, "audit ASR captions file"), baseDirectory),
     reportFile: resolvePath(getValue(payload, "audit report file"), baseDirectory),
     candidateCaptionsFile: resolvePath(getValue(payload, "audit candidate captions file"), baseDirectory),
     candidateCutsFile: resolvePath(getValue(payload, "audit candidate cuts file"), baseDirectory)
   };
 
   if (operation === "prepare") {
-    for (const [field, label] of [["audioFile", "audit audio file"], ["cutsFile", "audit cuts file"], ["montageFile", "audit montage file"], ["manifestFile", "audit manifest file"]]) {
+    for (const [field, label] of [["audioFile", "audit audio file"], ["cutsFile", "audit cuts file"], ["manifestFile", "audit manifest file"]]) {
       if (!request[field]) throw new Error(`lyric timing audit defective: missing ${label}`);
     }
-    if (!request.selectedCutIds.length) throw new Error("lyric timing audit defective: select at least one cut ID");
-    if (request.reportRequestFile && (!request.asrCaptionsFile || !request.reportFile)) {
-      throw new Error("lyric timing audit defective: report request needs ASR captions and report paths");
+    if (request.scope === "selected" && !request.selectedCutIds.length) {
+      throw new Error("lyric timing audit defective: selected scope needs at least one cut ID");
     }
-    if (!request.clipDirectory) request.clipDirectory = path.join(path.dirname(request.montageFile), "timing-audit-clips");
+    if (request.asrChunkMaxSeconds <= 0) {
+      throw new Error("lyric timing audit defective: ASR chunk max seconds must be positive");
+    }
+    if (request.activityFrameMs <= 0 || request.activityHopMs <= 0 || request.activityHopMs > request.activityFrameMs) {
+      throw new Error("lyric timing audit defective: activity hop must be positive and no longer than the frame");
+    }
+    if (request.activityEnergyFloorDbfs < -120 || request.activityEnergyFloorDbfs > 0) {
+      throw new Error("lyric timing audit defective: activity energy floor must be between -120 and 0 dBFS");
+    }
+    if (!request.hearBatchFile) request.hearBatchFile = path.join(path.dirname(request.manifestFile), "hear-batch.pya");
+    if (!request.transcriptDirectory) request.transcriptDirectory = path.join(path.dirname(request.manifestFile), "transcripts");
+    if (!request.transcriptManifestFile) request.transcriptManifestFile = path.join(path.dirname(request.manifestFile), "transcript-manifest.pya");
+    if (!request.fullTrackAsrFile) request.fullTrackAsrFile = path.join(path.dirname(request.manifestFile), "full-track.srt");
+    if (!request.activityReportFile) request.activityReportFile = path.join(path.dirname(request.manifestFile), "activity-report.pya");
+    if (!request.missingCutProposalsFile) request.missingCutProposalsFile = path.join(path.dirname(request.manifestFile), "missing-cut-proposals.pya");
+    if (request.reportRequestFile && (!request.fullTrackAsrFile || !request.reportFile)) {
+      throw new Error("lyric timing audit defective: report request needs full-track ASR and report paths");
+    }
+    if (!request.clipDirectory) request.clipDirectory = path.join(path.dirname(request.manifestFile), "clips");
+    if (!request.transcriptDirectory) request.transcriptDirectory = path.join(path.dirname(request.manifestFile), "transcripts");
   } else {
-    for (const [field, label] of [["manifestFile", "audit manifest file"], ["asrCaptionsFile", "audit ASR captions file"], ["reportFile", "audit report file"]]) {
+    for (const [field, label] of [["manifestFile", "audit manifest file"], ["transcriptManifestFile", "audit transcript manifest file"], ["fullTrackAsrFile", "audit full track ASR captions file"], ["activityReportFile", "audit activity report file"], ["reportFile", "audit report file"]]) {
       if (!request[field]) throw new Error(`lyric timing audit defective: missing ${label}`);
     }
   }
   return request;
 }
 
-function tokenize(text = "") {
+function tokenSurfaces(text = "") {
   return String(text ?? "")
     .normalize("NFKC")
-    .match(/[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu)
-    ?.map((token) => token.toLocaleLowerCase("en-US").replace(/’/gu, "'")) ?? [];
+    .match(/[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu) ?? [];
+}
+
+function normalizeToken(token) {
+  return String(token ?? "").toLowerCase().replace(/’/gu, "'");
+}
+
+function tokenize(text = "") {
+  return tokenSurfaces(text).map(normalizeToken);
 }
 
 export function alignTokens(expectedTokens = [], actualTokens = []) {
@@ -222,6 +273,256 @@ export function alignTokens(expectedTokens = [], actualTokens = []) {
     extra: operations.filter((row) => row.type === "extra"),
     substitutions: operations.filter((row) => row.type === "substitution")
   };
+}
+
+function expectedTimePenalty(actual, expected, scaleSeconds) {
+  const midpoint = (Number(actual.start) + Number(actual.end)) / 2;
+  const distance = midpoint < expected.since
+    ? expected.since - midpoint
+    : midpoint > expected.until
+      ? midpoint - expected.until
+      : 0;
+  return distance > 0 ? Math.min(0.95, distance / scaleSeconds) : 0;
+}
+
+export function alignTimedTokens(expectedWords = [], actualWords = [], { timePenaltyScaleSeconds = 2 } = {}) {
+  const expected = Array.isArray(expectedWords) ? expectedWords : [];
+  const actual = Array.isArray(actualWords) ? actualWords : [];
+  const scale = Number.isFinite(Number(timePenaltyScaleSeconds)) && Number(timePenaltyScaleSeconds) > 0
+    ? Number(timePenaltyScaleSeconds)
+    : 2;
+  const rows = expected.length + 1;
+  const columns = actual.length + 1;
+  const costs = Array.from({ length: rows }, () => Array(columns).fill(0));
+  const steps = Array.from({ length: rows }, () => Array(columns).fill(""));
+  const tied = Array.from({ length: rows }, () => Array(columns).fill(false));
+
+  for (let i = expected.length; i >= 0; i -= 1) {
+    for (let j = actual.length; j >= 0; j -= 1) {
+      if (i === expected.length && j === actual.length) continue;
+      if (i === expected.length) {
+        costs[i][j] = actual.length - j;
+        steps[i][j] = "extra";
+        continue;
+      }
+      if (j === actual.length) {
+        costs[i][j] = expected.length - i;
+        steps[i][j] = "missing";
+        continue;
+      }
+
+      const same = expected[i].token === actual[j].token;
+      const matchPenalty = same ? expectedTimePenalty(actual[j], expected[i], scale) : Infinity;
+      const candidates = same
+        ? [
+          { cost: costs[i + 1][j + 1] + matchPenalty, step: "match", order: 0, matchPenalty },
+          { cost: costs[i + 1][j] + 1, step: "missing", order: 1 },
+          { cost: costs[i][j + 1] + 1, step: "extra", order: 2 }
+        ]
+        : [
+          { cost: costs[i + 1][j + 1] + 1, step: "substitution", order: 0 },
+          { cost: costs[i + 1][j] + 1, step: "missing", order: 1 },
+          { cost: costs[i][j + 1] + 1, step: "extra", order: 2 }
+        ];
+      candidates.sort((a, b) => a.cost - b.cost || a.order - b.order);
+      costs[i][j] = candidates[0].cost;
+      steps[i][j] = candidates[0].step;
+      tied[i][j] = candidates.length > 1 && Math.abs(candidates[1].cost - candidates[0].cost) <= 1e-9;
+    }
+  }
+
+  const operations = [];
+  let i = 0;
+  let j = 0;
+  while (i < expected.length || j < actual.length) {
+    const step = steps[i]?.[j] ?? (i < expected.length ? "missing" : "extra");
+    if (step === "match" || step === "substitution") {
+      const operation = {
+        type: step,
+        expected: expected[i].token,
+        actual: actual[j].token,
+        expectedIndex: i,
+        actualIndex: j,
+        ambiguous: Boolean(tied[i][j])
+      };
+      if (step === "match") operation.timePenalty = expectedTimePenalty(actual[j], expected[i], scale);
+      operations.push(operation);
+      i += 1;
+      j += 1;
+    } else if (step === "missing") {
+      operations.push({ type: step, expected: expected[i].token, expectedIndex: i, ambiguous: Boolean(tied[i][j]) });
+      i += 1;
+    } else {
+      operations.push({ type: "extra", actual: actual[j].token, actualIndex: j, ambiguous: Boolean(tied[i][j]) });
+      j += 1;
+    }
+  }
+  const matched = operations.filter((row) => row.type === "match");
+  const missing = operations.filter((row) => row.type === "missing");
+  const extra = operations.filter((row) => row.type === "extra");
+  const substitutions = operations.filter((row) => row.type === "substitution");
+  return {
+    operations,
+    editDistance: missing.length + extra.length + substitutions.length,
+    cost: costs[0][0],
+    exact: missing.length === 0 && extra.length === 0 && substitutions.length === 0,
+    ambiguous: operations.some((operation) => operation.ambiguous),
+    matched,
+    missing,
+    extra,
+    substitutions
+  };
+}
+
+function transcriptWords(segments = []) {
+  const words = [];
+  for (const [segmentIndex, segment] of normalizedSegments(segments).entries()) {
+    const surfaces = tokenSurfaces(segment.text);
+    for (const surface of surfaces) {
+      words.push({
+        token: normalizeToken(surface),
+        surface,
+        start: segment.start,
+        end: segment.end,
+        segmentIndex,
+        segmentWordCount: surfaces.length
+      });
+    }
+  }
+  return words;
+}
+
+function activityCoverage(start, end, activitySegments = []) {
+  const duration = Math.max(0, end - start);
+  if (duration <= 0) return { activeSeconds: 0, activeRatio: 0, vocalSeconds: 0, vocalRatio: 0 };
+  const intervals = (Array.isArray(activitySegments) ? activitySegments : [])
+    .map((segment) => ({
+      label: String(segment?.label ?? segment?.classification ?? "uncertain"),
+      start: Math.max(start, Number(segment.start)),
+      end: Math.min(end, Number(segment.end))
+    }))
+    .filter((segment) => Number.isFinite(segment.start) && Number.isFinite(segment.end) && segment.end > segment.start)
+    .sort((a, b) => a.start - b.start);
+  const unionSeconds = (rows) => {
+    let total = 0;
+    let cursorStart = null;
+    let cursorEnd = null;
+    for (const row of rows) {
+      if (cursorStart === null) {
+        cursorStart = row.start;
+        cursorEnd = row.end;
+      } else if (row.start > cursorEnd) {
+        total += cursorEnd - cursorStart;
+        cursorStart = row.start;
+        cursorEnd = row.end;
+      } else {
+        cursorEnd = Math.max(cursorEnd, row.end);
+      }
+    }
+    if (cursorStart !== null) total += cursorEnd - cursorStart;
+    return total;
+  };
+  const activeSeconds = unionSeconds(intervals.filter((segment) => segment.label !== "near-silence"));
+  const vocalSeconds = unionSeconds(intervals.filter((segment) => ["vocal-likely", "speech-likely"].includes(segment.label)));
+  return {
+    activeSeconds,
+    activeRatio: Math.min(1, activeSeconds / duration),
+    vocalSeconds,
+    vocalRatio: Math.min(1, vocalSeconds / duration)
+  };
+}
+
+export function discoverUnmatchedLyricCuts({
+  cuts = [],
+  segments = [],
+  activitySegments = [],
+  audioDuration = Infinity,
+  maxGapSeconds = 0.8,
+  minVocalCoverageRatio = 0.5,
+  leadInSeconds = DEFAULT_LEAD_IN_SECONDS,
+  tailOutSeconds = DEFAULT_TAIL_OUT_SECONDS
+} = {}) {
+  const normalizedCuts = normalizeCuts(cuts, { allowEmpty: true });
+  const expectedWords = normalizedCuts.flatMap((cut) => tokenize(cut.obText).map((token) => ({
+    token,
+    cutId: cut.index,
+    since: cut.since,
+    until: cut.until
+  })));
+  const actualWords = transcriptWords(segments);
+  const alignment = alignTimedTokens(expectedWords, actualWords);
+  const unmatched = alignment.extra
+    .map((operation) => ({ ...actualWords[operation.actualIndex], alignmentAmbiguous: operation.ambiguous }))
+    .filter(Boolean);
+  const maxGap = nonNegativeNumber(maxGapSeconds, 0.8);
+  const clusters = [];
+  for (const word of unmatched) {
+    const current = clusters.at(-1);
+    if (current && word.start - current.words.at(-1).end <= maxGap) {
+      current.words.push(word);
+    } else {
+      clusters.push({ words: [word] });
+    }
+  }
+
+  let nextId = normalizedCuts.reduce((maximum, cut) => Math.max(maximum, cut.index), 0) + 1;
+  const minCoverage = Math.min(1, Math.max(0, Number(minVocalCoverageRatio) || 0));
+  const proposals = clusters.map(({ words }) => {
+    const sinceWord = Math.min(...words.map((word) => word.start));
+    const untilWord = Math.max(...words.map((word) => word.end));
+    const coverage = activityCoverage(sinceWord, untilWord, activitySegments);
+    const overlapsCutIds = normalizedCuts
+      .filter((cut) => sinceWord < cut.until && untilWord > cut.since)
+      .map((cut) => cut.index);
+    const wordLevel = words.every((word) => word.segmentWordCount === 1);
+    const alignmentAmbiguous = words.some((word) => word.alignmentAmbiguous);
+    const candidateSince = Math.max(0, sinceWord - nonNegativeNumber(leadInSeconds, DEFAULT_LEAD_IN_SECONDS));
+    const candidateUntil = Math.min(Number(audioDuration), untilWord + nonNegativeNumber(tailOutSeconds, DEFAULT_TAIL_OUT_SECONDS));
+    const candidateOverlapsCut = normalizedCuts.some((cut) => candidateSince < cut.until && candidateUntil > cut.since);
+    const vocalConfirmed = coverage.vocalRatio >= minCoverage && coverage.vocalSeconds > 0;
+    const hasAudioEvidence = coverage.activeRatio >= 0.5 && coverage.activeSeconds > 0;
+    const sufficientRunEvidence = words.length >= 2 || (untilWord - sinceWord >= 0.35 && vocalConfirmed);
+    const canPropose = hasAudioEvidence && sufficientRunEvidence && wordLevel && !alignmentAmbiguous
+      && overlapsCutIds.length === 0 && !candidateOverlapsCut && candidateUntil > candidateSince;
+    const cut = canPropose
+      ? {
+        index: nextId,
+        name: `cut ${String(nextId).padStart(3, "0")}`,
+        since: candidateSince,
+        until: candidateUntil,
+        obText: words.map((word) => word.surface).join(" ")
+      }
+      : null;
+    if (cut) nextId += 1;
+    return {
+      status: "review",
+      words,
+      text: words.map((word) => word.surface).join(" "),
+      sinceWord,
+      untilWord,
+      activity: coverage,
+      vocalConfirmed,
+      hasAudioEvidence,
+      sufficientRunEvidence,
+      wordLevel,
+      alignmentAmbiguous,
+      overlapsCutIds,
+      cut,
+      candidateIssue: cut ? vocalConfirmed
+        ? "unmatched vocal ASR run; draft text and interval require review"
+        : "unmatched ASR run in active audio; vocal classification uncertain, review required"
+        : alignmentAmbiguous
+          ? "global alignment has a tie; manual review required"
+        : !sufficientRunEvidence
+          ? "isolated unmatched token lacks sufficient duration and vocal corroboration"
+        : vocalConfirmed
+        ? "unmatched run overlaps a cut or has coarse timing; manual review required"
+        : hasAudioEvidence
+          ? "unmatched ASR run has coarse timing or overlaps a cut; manual review required"
+          : "unmatched ASR run lacks sufficient non-silent audio evidence"
+    };
+  });
+  return { alignment, expectedWords, actualWords, proposals };
 }
 
 function normalizedSegments(segments = []) {
@@ -460,29 +761,177 @@ function pushIdsFact(lines, name, ids) {
   else lines.push(`exists su name ${name} ob text "" be default ya`);
 }
 
-function renderPreparedManifestPya({ request, audioDuration, audioHash, cutsHash, clips, montageDuration }) {
+function renderPreparedManifestPya({ request, audioDuration, audioHash, cutsHash, activityHash, clips, montageDuration, scope }) {
   const lines = [];
   pushTextFact(lines, "audit prepared source audio", request.audioFile);
   pushTextFact(lines, "audit prepared source cuts", request.cutsFile);
   pushTextFact(lines, "audit prepared source audio sha256", audioHash);
   pushTextFact(lines, "audit prepared source cuts sha256", cutsHash);
   pushTextFact(lines, "audit prepared montage audio", request.montageFile);
+  pushTextFact(lines, "audit prepared scope", scope ?? request.scope ?? "selected");
+  pushTextFact(lines, "audit prepared hear batch file", request.hearBatchFile);
+  pushTextFact(lines, "audit prepared transcript manifest file", request.transcriptManifestFile);
+  pushTextFact(lines, "audit prepared full track ASR captions", request.fullTrackAsrFile);
+  pushTextFact(lines, "audit prepared activity report", request.activityReportFile);
+  pushTextFact(lines, "audit prepared activity report sha256", activityHash ?? "");
+  pushTextFact(lines, "audit prepared ASR backend", "qwen");
+  pushNumberFact(lines, "audit prepared ASR chunk max seconds", request.asrChunkMaxSeconds ?? 30);
+  pushNumberFact(lines, "audit prepared unmatched word gap seconds", request.unmatchedGapSeconds ?? DEFAULT_UNMATCHED_GAP_SECONDS);
+  pushNumberFact(lines, "audit prepared minimum vocal coverage ratio", request.minVocalCoverageRatio ?? 0.5);
+  pushNumberFact(lines, "audit prepared activity frame milliseconds", request.activityFrameMs ?? DEFAULT_ACTIVITY_FRAME_MS);
+  pushNumberFact(lines, "audit prepared activity hop milliseconds", request.activityHopMs ?? DEFAULT_ACTIVITY_HOP_MS);
+  pushNumberFact(lines, "audit prepared activity energy floor dbfs", request.activityEnergyFloorDbfs ?? DEFAULT_ACTIVITY_ENERGY_FLOOR_DBFS);
   pushNumberFact(lines, "audit prepared source duration seconds", audioDuration);
   pushNumberFact(lines, "audit prepared padding seconds", request.analysisPadSeconds);
   pushNumberFact(lines, "audit prepared gap seconds", request.gapSeconds);
-  pushNumberFact(lines, "audit prepared montage duration seconds", montageDuration);
+  pushNumberFact(lines, "audit prepared montage duration seconds", request.montageFile ? montageDuration : 0);
   pushIdsFact(lines, "audit prepared selected cut ids", clips.map((clip) => clip.cut.index));
   for (const clip of clips) {
     const prefix = `audit prepared cut ${String(clip.cut.index).padStart(3, "0")}`;
     pushTextFact(lines, `${prefix} name`, clip.cut.name);
     pushTextFact(lines, `${prefix} expected lyric`, clip.cut.obText);
     pushTextFact(lines, `${prefix} audio clip file`, clip.clipFile);
+    pushTextFact(lines, `${prefix} ASR transcript file`, clip.transcriptFile);
+    pushTextFact(lines, `${prefix} audio sha256`, clip.audioSha256);
     pushNumberFact(lines, `${prefix} source start seconds`, clip.cut.since);
     pushNumberFact(lines, `${prefix} source end seconds`, clip.cut.until);
     pushNumberFact(lines, `${prefix} window start seconds`, clip.windowStartSeconds);
     pushNumberFact(lines, `${prefix} window end seconds`, clip.windowEndSeconds);
-    pushNumberFact(lines, `${prefix} montage start seconds`, clip.montageStartSeconds);
-    pushNumberFact(lines, `${prefix} montage end seconds`, clip.montageEndSeconds);
+    pushNumberFact(lines, `${prefix} montage start seconds`, request.montageFile ? clip.montageStartSeconds : 0);
+    pushNumberFact(lines, `${prefix} montage end seconds`, request.montageFile ? clip.montageEndSeconds : 0);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+export function renderHearBatchPya({ request, clips }) {
+  const chunkSeconds = Number(request.asrChunkMaxSeconds ?? 30);
+  const lines = [
+    'exists su name hear backend default ob text "qwen" be default ya',
+    `exists su name hear qwen chunk max seconds ob num ${pyaNumber(chunkSeconds)} be default ya`,
+    `from filename ${pyaText(request.audioFile)} become wo srt to filename ${pyaText(request.fullTrackAsrFile)} be hear do`
+  ];
+  for (const clip of clips) {
+    lines.push(`from filename ${pyaText(clip.clipFile)} become wo srt to filename ${pyaText(clip.transcriptFile)} be hear do`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+function renderTranscriptManifestPya({ manifest, records, status }) {
+  const lines = [];
+  pushTextFact(lines, "audit transcript manifest status", status);
+  pushTextFact(lines, "audit transcript source audio sha256", manifest.sourceAudioSha256);
+  pushTextFact(lines, "audit transcript source cuts sha256", manifest.sourceCutsSha256);
+  pushTextFact(lines, "audit transcript ASR backend", manifest.asrBackend ?? "qwen");
+  pushNumberFact(lines, "audit transcript ASR chunk max seconds", manifest.asrChunkMaxSeconds ?? 30);
+  pushIdsFact(lines, "audit transcript record ids", records.map((_, index) => index + 1));
+  for (const [index, record] of records.entries()) {
+    const prefix = `audit transcript record ${String(index + 1).padStart(3, "0")}`;
+    pushTextFact(lines, `${prefix} kind`, record.kind);
+    pushNumberFact(lines, `${prefix} cut id`, record.cutId ?? 0);
+    pushTextFact(lines, `${prefix} input file`, record.inputFile);
+    pushTextFact(lines, `${prefix} input sha256`, record.inputSha256);
+    pushTextFact(lines, `${prefix} output file`, record.outputFile);
+    pushTextFact(lines, `${prefix} output sha256`, record.outputSha256 ?? "");
+    pushNumberFact(lines, `${prefix} source offset seconds`, record.sourceOffsetSeconds ?? 0);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+function readTranscriptManifest(payload, { baseDirectory = process.cwd() } = {}) {
+  const ids = parseSelectedCutIds(getValue(payload, "audit transcript record ids", []));
+  const records = ids.map((id) => {
+    const prefix = `audit transcript record ${String(id).padStart(3, "0")}`;
+    return {
+      kind: String(getValue(payload, `${prefix} kind`, "")),
+      cutId: Number(getValue(payload, `${prefix} cut id`, 0)),
+      inputFile: resolvePath(getValue(payload, `${prefix} input file`), baseDirectory),
+      inputSha256: String(getValue(payload, `${prefix} input sha256`, "")),
+      outputFile: resolvePath(getValue(payload, `${prefix} output file`), baseDirectory),
+      outputSha256: String(getValue(payload, `${prefix} output sha256`, "")),
+      sourceOffsetSeconds: Number(getValue(payload, `${prefix} source offset seconds`, 0))
+    };
+  });
+  return {
+    status: String(getValue(payload, "audit transcript manifest status", "")),
+    sourceAudioSha256: String(getValue(payload, "audit transcript source audio sha256", "")),
+    sourceCutsSha256: String(getValue(payload, "audit transcript source cuts sha256", "")),
+    asrBackend: String(getValue(payload, "audit transcript ASR backend", "")),
+    asrChunkMaxSeconds: Number(getValue(payload, "audit transcript ASR chunk max seconds", 0)),
+    records
+  };
+}
+
+function renderActivityReportPya({ audioFile, audioSha256, activity }) {
+  const lines = [];
+  pushTextFact(lines, "audit activity source audio", audioFile);
+  pushTextFact(lines, "audit activity source audio sha256", audioSha256);
+  pushTextFact(lines, "audit activity detector", "deterministic-dsp-v1");
+  pushNumberFact(lines, "audit activity sample rate", activity.sampleRate);
+  pushNumberFact(lines, "audit activity frame milliseconds", activity.frameMs);
+  pushNumberFact(lines, "audit activity hop milliseconds", activity.hopMs);
+  pushNumberFact(lines, "audit activity energy floor dbfs", activity.energyFloorDbfs);
+  pushNumberFact(lines, "audit activity duration seconds", activity.duration);
+  pushIdsFact(lines, "audit activity span ids", activity.spans.map((_, index) => index + 1));
+  for (const [index, span] of activity.spans.entries()) {
+    const prefix = `audit activity span ${String(index + 1).padStart(3, "0")}`;
+    pushTextFact(lines, `${prefix} label`, span.label);
+    pushNumberFact(lines, `${prefix} start seconds`, span.start);
+    pushNumberFact(lines, `${prefix} end seconds`, span.end);
+    pushNumberFact(lines, `${prefix} rms dbfs`, span.rmsDbfs);
+    pushNumberFact(lines, `${prefix} pitch hz`, span.pitchHz);
+    pushNumberFact(lines, `${prefix} periodicity`, span.periodicity);
+    pushNumberFact(lines, `${prefix} voice score`, span.voiceScore);
+    pushNumberFact(lines, `${prefix} spectral peak count`, span.spectralPeakCount);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+function readActivityReport(payload) {
+  const ids = parseSelectedCutIds(getValue(payload, "audit activity span ids", []));
+  const spans = ids.map((id) => {
+    const prefix = `audit activity span ${String(id).padStart(3, "0")}`;
+    return {
+      label: String(getValue(payload, `${prefix} label`, "uncertain")),
+      start: Number(getValue(payload, `${prefix} start seconds`)),
+      end: Number(getValue(payload, `${prefix} end seconds`)),
+      rmsDbfs: Number(getValue(payload, `${prefix} rms dbfs`)),
+      pitchHz: Number(getValue(payload, `${prefix} pitch hz`)),
+      periodicity: Number(getValue(payload, `${prefix} periodicity`)),
+      voiceScore: Number(getValue(payload, `${prefix} voice score`))
+    };
+  });
+  return {
+    sourceAudio: String(getValue(payload, "audit activity source audio", "")),
+    sourceAudioSha256: String(getValue(payload, "audit activity source audio sha256", "")),
+    detector: String(getValue(payload, "audit activity detector", "")),
+    sampleRate: Number(getValue(payload, "audit activity sample rate", 0)),
+    frameMs: Number(getValue(payload, "audit activity frame milliseconds", 0)),
+    hopMs: Number(getValue(payload, "audit activity hop milliseconds", 0)),
+    duration: Number(getValue(payload, "audit activity duration seconds", 0)),
+    spans
+  };
+}
+
+function renderMissingCutProposalsPya(proposals) {
+  const lines = [];
+  pushNumberFact(lines, "audit missing cut proposal count", proposals.length);
+  pushIdsFact(lines, "audit missing cut proposal ids", proposals.map((_, index) => index + 1));
+  for (const [index, proposal] of proposals.entries()) {
+    const prefix = `audit missing cut proposal ${String(index + 1).padStart(3, "0")}`;
+    pushTextFact(lines, `${prefix} status`, proposal.status);
+    pushTextFact(lines, `${prefix} draft ASR text`, proposal.text);
+    pushTextFact(lines, `${prefix} candidate included`, proposal.candidateIncluded ? "true" : "false");
+    pushTextFact(lines, `${prefix} candidate issue`, proposal.candidateIssue);
+    pushTextFact(lines, `${prefix} alignment ambiguous`, proposal.alignmentAmbiguous ? "true" : "false");
+    pushNumberFact(lines, `${prefix} active audio ratio`, proposal.activity.activeRatio);
+    pushNumberFact(lines, `${prefix} vocal likely ratio`, proposal.activity.vocalRatio);
+    pushNumberFact(lines, `${prefix} word start seconds`, proposal.sinceWord);
+    pushNumberFact(lines, `${prefix} word end seconds`, proposal.untilWord);
+    if (proposal.cut) {
+      pushNumberFact(lines, `${prefix} proposed cut id`, proposal.cut.index);
+      pushNumberFact(lines, `${prefix} proposed start seconds`, proposal.cut.since);
+      pushNumberFact(lines, `${prefix} proposed end seconds`, proposal.cut.until);
+    }
   }
   return `${lines.join("\n")}\n`;
 }
@@ -490,8 +939,12 @@ function renderPreparedManifestPya({ request, audioDuration, audioHash, cutsHash
 function renderReportRequestPya(request) {
   const lines = [];
   pushTextFact(lines, "audit operation", "report");
+  pushTextFact(lines, "audit scope", request.scope ?? "selected");
   pushTextFact(lines, "audit manifest file", request.manifestFile);
-  pushTextFact(lines, "audit ASR captions file", request.asrCaptionsFile);
+  pushTextFact(lines, "audit transcript manifest file", request.transcriptManifestFile);
+  pushTextFact(lines, "audit full track ASR captions file", request.fullTrackAsrFile);
+  pushTextFact(lines, "audit activity report file", request.activityReportFile);
+  pushTextFact(lines, "audit missing cut proposals file", request.missingCutProposalsFile);
   pushTextFact(lines, "audit report file", request.reportFile);
   pushTextFact(lines, "audit candidate captions file", request.candidateCaptionsFile);
   pushTextFact(lines, "audit candidate cuts file", request.candidateCutsFile);
@@ -499,6 +952,8 @@ function renderReportRequestPya(request) {
   pushNumberFact(lines, "audit tail out seconds", request.tailOutSeconds);
   pushNumberFact(lines, "audit silence tolerance seconds", request.silenceToleranceSeconds);
   pushNumberFact(lines, "audit boundary tolerance seconds", request.boundaryToleranceSeconds);
+  pushNumberFact(lines, "audit unmatched word gap seconds", request.unmatchedGapSeconds ?? DEFAULT_UNMATCHED_GAP_SECONDS);
+  pushNumberFact(lines, "audit minimum vocal coverage ratio", request.minVocalCoverageRatio ?? 0.5);
   return `${lines.join("\n")}\n`;
 }
 
@@ -529,7 +984,9 @@ function readPreparedManifest(payload, { baseDirectory = process.cwd() } = {}) {
       windowEndSeconds: requiredNumber("window end seconds"),
       montageStartSeconds: requiredNumber("montage start seconds"),
       montageEndSeconds: requiredNumber("montage end seconds"),
-      clipFile: resolvePath(getValue(payload, `${prefix} audio clip file`), baseDirectory)
+      clipFile: resolvePath(getValue(payload, `${prefix} audio clip file`), baseDirectory),
+      transcriptFile: resolvePath(getValue(payload, `${prefix} ASR transcript file`), baseDirectory),
+      audioSha256: String(getValue(payload, `${prefix} audio sha256`, ""))
     };
   });
   return {
@@ -538,6 +995,19 @@ function readPreparedManifest(payload, { baseDirectory = process.cwd() } = {}) {
     sourceAudioSha256: String(getValue(payload, "audit prepared source audio sha256", "")),
     sourceCutsSha256: String(getValue(payload, "audit prepared source cuts sha256", "")),
     montageFile: String(getValue(payload, "audit prepared montage audio", "")),
+    scope: String(getValue(payload, "audit prepared scope", "selected")),
+    hearBatchFile: resolvePath(getValue(payload, "audit prepared hear batch file"), baseDirectory),
+    transcriptManifestFile: resolvePath(getValue(payload, "audit prepared transcript manifest file"), baseDirectory),
+    fullTrackAsrFile: resolvePath(getValue(payload, "audit prepared full track ASR captions"), baseDirectory),
+    activityReportFile: resolvePath(getValue(payload, "audit prepared activity report"), baseDirectory),
+    activityReportSha256: String(getValue(payload, "audit prepared activity report sha256", "")),
+    asrBackend: String(getValue(payload, "audit prepared ASR backend", "qwen")),
+    asrChunkMaxSeconds: Number(getValue(payload, "audit prepared ASR chunk max seconds", 30)),
+    unmatchedGapSeconds: Number(getValue(payload, "audit prepared unmatched word gap seconds", DEFAULT_UNMATCHED_GAP_SECONDS)),
+    minVocalCoverageRatio: Number(getValue(payload, "audit prepared minimum vocal coverage ratio", 0.5)),
+    activityFrameMs: Number(getValue(payload, "audit prepared activity frame milliseconds", DEFAULT_ACTIVITY_FRAME_MS)),
+    activityHopMs: Number(getValue(payload, "audit prepared activity hop milliseconds", DEFAULT_ACTIVITY_HOP_MS)),
+    activityEnergyFloorDbfs: Number(getValue(payload, "audit prepared activity energy floor dbfs", DEFAULT_ACTIVITY_ENERGY_FLOOR_DBFS)),
     sourceDurationSeconds: Number(getValue(payload, "audit prepared source duration seconds")),
     clips
   };
@@ -585,6 +1055,14 @@ function makeClipFilename(cut, audioHash, windowStart, windowEnd) {
   const startMs = Math.max(0, Math.round(windowStart * 1000));
   const endMs = Math.max(startMs, Math.round(windowEnd * 1000));
   return `cut-${String(cut.index).padStart(3, "0")}-${audioHash.slice(0, 10)}-${startMs}-${endMs}.wav`;
+}
+
+function appendHashToFilename(filename, hash) {
+  const extension = path.extname(filename);
+  const stem = path.basename(filename, extension);
+  const suffix = `-${String(hash).slice(0, 10)}`;
+  const hashedStem = stem.endsWith(suffix) ? stem : `${stem}${suffix}`;
+  return path.join(path.dirname(filename), `${hashedStem}${extension}`);
 }
 
 async function concatAudioFiles({ clips, gapSeconds, outputFile }) {
@@ -636,6 +1114,18 @@ async function concatAudioFiles({ clips, gapSeconds, outputFile }) {
 }
 
 export async function prepareSelectedAudio(request, adapters = {}) {
+  request = {
+    ...request,
+    scope: request.scope ?? "selected",
+    clipDirectory: request.clipDirectory || path.join(path.dirname(request.manifestFile), "clips"),
+    montageFile: request.montageFile || "",
+    hearBatchFile: request.hearBatchFile || path.join(path.dirname(request.manifestFile), "hear-batch.pya"),
+    transcriptDirectory: request.transcriptDirectory || path.join(path.dirname(request.manifestFile), "transcripts"),
+    transcriptManifestFile: request.transcriptManifestFile || path.join(path.dirname(request.manifestFile), "transcript-manifest.pya"),
+    fullTrackAsrFile: request.fullTrackAsrFile || path.join(path.dirname(request.manifestFile), "full-track.srt"),
+    missingCutProposalsFile: request.missingCutProposalsFile || path.join(path.dirname(request.manifestFile), "missing-cut-proposals.pya"),
+    asrChunkMaxSeconds: request.asrChunkMaxSeconds ?? 30
+  };
   const readFile = adapters.readFile ?? fs.readFile;
   const statFile = adapters.statFile ?? fs.stat;
   const probeDuration = adapters.probeAudioDurationSeconds ?? probeAudioDurationSeconds;
@@ -650,8 +1140,13 @@ export async function prepareSelectedAudio(request, adapters = {}) {
     { label: "clip directory", filename: request.clipDirectory },
     { label: "montage output", filename: request.montageFile },
     { label: "manifest output", filename: request.manifestFile },
+    { label: "generated hear batch output", filename: request.hearBatchFile },
+    { label: "transcript manifest output", filename: request.transcriptManifestFile },
+    { label: "full-track ASR output", filename: request.fullTrackAsrFile },
+    { label: "transcript directory", filename: request.transcriptDirectory },
+    { label: "activity report output", filename: request.activityReportFile },
+    { label: "missing-cut proposals output", filename: request.missingCutProposalsFile },
     { label: "report request output", filename: request.reportRequestFile },
-    { label: "ASR captions output", filename: request.asrCaptionsFile },
     { label: "report output", filename: request.reportFile },
     { label: "candidate captions output", filename: request.candidateCaptionsFile },
     { label: "candidate cuts output", filename: request.candidateCutsFile }
@@ -659,17 +1154,40 @@ export async function prepareSelectedAudio(request, adapters = {}) {
   const cutsText = await readFile(request.cutsFile, "utf8");
   const allCuts = normalizeCuts(parseExpectedCuts(cutsText, request.cutsFile));
   const cutById = new Map(allCuts.map((cut) => [cut.index, cut]));
-  const missingIds = request.selectedCutIds.filter((id) => !cutById.has(id));
+  const selectedCutIds = request.scope === "all" ? allCuts.map((cut) => cut.index) : request.selectedCutIds;
+  const missingIds = selectedCutIds.filter((id) => !cutById.has(id));
   if (missingIds.length) throw new Error(`lyric timing audit defective: selected cut ids not found: ${missingIds.join(", ")}`);
 
   const audioDuration = await probeDuration(request.audioFile);
   const audioHash = await sha256File(request.audioFile);
+  request.fullTrackAsrFile = appendHashToFilename(request.fullTrackAsrFile, audioHash);
   const cutsHash = sha256Text(cutsText);
+  await assertDistinctPaths([
+    { label: "source audio", filename: request.audioFile },
+    { label: "source cuts", filename: request.cutsFile },
+    { label: "clip directory", filename: request.clipDirectory },
+    { label: "montage output", filename: request.montageFile },
+    { label: "manifest output", filename: request.manifestFile },
+    { label: "generated hear batch output", filename: request.hearBatchFile },
+    { label: "full-track ASR output", filename: request.fullTrackAsrFile },
+    { label: "transcript directory", filename: request.transcriptDirectory },
+    { label: "transcript manifest output", filename: request.transcriptManifestFile },
+    { label: "activity report output", filename: request.activityReportFile },
+    { label: "missing-cut proposals output", filename: request.missingCutProposalsFile },
+    { label: "report request output", filename: request.reportRequestFile },
+    { label: "report output", filename: request.reportFile },
+    { label: "candidate captions output", filename: request.candidateCaptionsFile },
+    { label: "candidate cuts output", filename: request.candidateCutsFile }
+  ]);
   await mkdir(request.clipDirectory, { recursive: true });
-  await mkdir(path.dirname(request.montageFile), { recursive: true });
+  if (request.montageFile) await mkdir(path.dirname(request.montageFile), { recursive: true });
   await mkdir(path.dirname(request.manifestFile), { recursive: true });
+  await mkdir(request.transcriptDirectory, { recursive: true });
+  await mkdir(path.dirname(request.hearBatchFile), { recursive: true });
+  await mkdir(path.dirname(request.fullTrackAsrFile), { recursive: true });
+  if (request.activityReportFile) await mkdir(path.dirname(request.activityReportFile), { recursive: true });
 
-  const selectedCuts = request.selectedCutIds
+  const selectedCuts = selectedCutIds
     .map((id) => cutById.get(id))
     .sort((a, b) => a.since - b.since || a.index - b.index);
   const clips = [];
@@ -685,14 +1203,19 @@ export async function prepareSelectedAudio(request, adapters = {}) {
     const windowStartSeconds = Math.max(0, cut.since - request.analysisPadSeconds);
     const windowEndSeconds = Math.min(audioDuration, cut.until + request.analysisPadSeconds);
     const clipFile = path.join(request.clipDirectory, makeClipFilename(cut, audioHash, windowStartSeconds, windowEndSeconds));
+    const transcriptFile = path.join(request.transcriptDirectory, `${path.basename(clipFile, path.extname(clipFile))}.srt`);
     await assertDistinctPaths([
       { label: "source audio", filename: request.audioFile },
       { label: "source cuts", filename: request.cutsFile },
       { label: "clip cache", filename: clipFile },
+      { label: "per-cut ASR output", filename: transcriptFile },
       { label: "montage output", filename: request.montageFile },
       { label: "manifest output", filename: request.manifestFile },
+      { label: "generated hear batch output", filename: request.hearBatchFile },
+      { label: "full-track ASR output", filename: request.fullTrackAsrFile },
+      { label: "activity report output", filename: request.activityReportFile },
+      { label: "missing-cut proposals output", filename: request.missingCutProposalsFile },
       { label: "report request output", filename: request.reportRequestFile },
-      { label: "ASR captions output", filename: request.asrCaptionsFile },
       { label: "report output", filename: request.reportFile },
       { label: "candidate captions output", filename: request.candidateCaptionsFile },
       { label: "candidate cuts output", filename: request.candidateCutsFile }
@@ -729,9 +1252,12 @@ export async function prepareSelectedAudio(request, adapters = {}) {
     }
     const montageStartSeconds = montageCursor;
     const montageEndSeconds = montageStartSeconds + windowEndSeconds - windowStartSeconds;
+    const audioSha256 = await sha256File(clipFile);
     clips.push({
       cut,
       clipFile,
+      transcriptFile,
+      audioSha256,
       windowStartSeconds,
       windowEndSeconds,
       montageStartSeconds,
@@ -740,73 +1266,83 @@ export async function prepareSelectedAudio(request, adapters = {}) {
     montageCursor = montageEndSeconds + (index < selectedCuts.length - 1 ? request.gapSeconds : 0);
   }
 
-  await concatAudio({ clips, gapSeconds: request.gapSeconds, outputFile: request.montageFile });
+  if (request.montageFile) await concatAudio({ clips, gapSeconds: request.gapSeconds, outputFile: request.montageFile });
+  if (request.activityReportFile) {
+    const decodePcm = adapters.decodeAudioPcm ?? decodeAudioPcm;
+    const analyzeActivity = adapters.analyzeAudioActivity ?? analyzeAudioActivity;
+    const pcmBytes = await decodePcm(request.audioFile);
+    const activity = analyzeActivity(pcmBytes, {
+      frameMs: request.activityFrameMs ?? DEFAULT_ACTIVITY_FRAME_MS,
+      hopMs: request.activityHopMs ?? DEFAULT_ACTIVITY_HOP_MS,
+      energyFloorDbfs: request.activityEnergyFloorDbfs ?? DEFAULT_ACTIVITY_ENERGY_FLOOR_DBFS
+    });
+    await writeFile(request.activityReportFile, renderActivityReportPya({
+      audioFile: request.audioFile,
+      audioSha256: audioHash,
+      activity
+    }), "utf8");
+  }
+  const activityHash = request.activityReportFile ? await sha256File(request.activityReportFile) : "";
   const manifestText = renderPreparedManifestPya({
     request,
     audioDuration,
     audioHash,
     cutsHash,
+    activityHash,
     clips,
+    scope: request.scope ?? "selected",
     montageDuration: montageCursor
   });
+  await writeFile(request.hearBatchFile, renderHearBatchPya({ request, clips }), "utf8");
   await writeFile(request.manifestFile, manifestText, "utf8");
+  const transcriptRecords = [
+    {
+      kind: "full-track",
+      cutId: 0,
+      inputFile: request.audioFile,
+      inputSha256: audioHash,
+      outputFile: request.fullTrackAsrFile,
+      outputSha256: "",
+      sourceOffsetSeconds: 0
+    },
+    ...clips.map((clip) => ({
+      kind: "cut",
+      cutId: clip.cut.index,
+      inputFile: clip.clipFile,
+      inputSha256: clip.audioSha256,
+      outputFile: clip.transcriptFile,
+      outputSha256: "",
+      sourceOffsetSeconds: clip.windowStartSeconds
+    }))
+  ];
+  await writeFile(request.transcriptManifestFile, renderTranscriptManifestPya({
+    manifest: {
+      sourceAudioSha256: audioHash,
+      sourceCutsSha256: cutsHash,
+      asrBackend: "qwen",
+      asrChunkMaxSeconds: request.asrChunkMaxSeconds
+    },
+    records: transcriptRecords,
+    status: "pending"
+  }), "utf8");
   if (request.reportRequestFile) {
     await mkdir(path.dirname(request.reportRequestFile), { recursive: true });
     await writeFile(request.reportRequestFile, renderReportRequestPya(request), "utf8");
   }
-  return { audioDuration, clips, montageDuration: montageCursor, montageFile: request.montageFile, manifestFile: request.manifestFile };
-}
-
-export function assignAsrCues(asrCues, clips, boundaryToleranceSeconds = DEFAULT_BOUNDARY_TOLERANCE_SECONDS) {
-  const assigned = new Map(clips.map((clip) => [clip.cut.index, []]));
-  const ambiguousCutIds = new Set();
-  const gapCutIds = new Set();
-  const outsideCutIds = new Set();
-  for (const cue of asrCues) {
-    const overlaps = clips.map((clip) => ({
-      clip,
-      overlap: Math.max(0, Math.min(cue.until, clip.montageEndSeconds) - Math.max(cue.since, clip.montageStartSeconds))
-    })).filter((row) => row.overlap > 0)
-      .sort((a, b) => b.overlap - a.overlap);
-    if (!overlaps.length) {
-      let belongsToGap = false;
-      for (let index = 0; index < clips.length - 1; index += 1) {
-        const left = clips[index];
-        const right = clips[index + 1];
-        if (cue.since < right.montageStartSeconds && cue.until > left.montageEndSeconds) {
-          ambiguousCutIds.add(left.cut.index);
-          ambiguousCutIds.add(right.cut.index);
-          gapCutIds.add(left.cut.index);
-          gapCutIds.add(right.cut.index);
-          belongsToGap = true;
-          break;
-        }
-      }
-      if (!belongsToGap && cue.until <= clips[0].montageStartSeconds) {
-        ambiguousCutIds.add(clips[0].cut.index);
-        outsideCutIds.add(clips[0].cut.index);
-      }
-      if (!belongsToGap && cue.since >= clips.at(-1).montageEndSeconds) {
-        ambiguousCutIds.add(clips.at(-1).cut.index);
-        outsideCutIds.add(clips.at(-1).cut.index);
-      }
-      continue;
-    }
-    const chosen = overlaps[0].clip;
-    const crossesSelectedWindows = overlaps.length > 1;
-    const overhangsWindow = cue.since < chosen.montageStartSeconds - boundaryToleranceSeconds
-      || cue.until > chosen.montageEndSeconds + boundaryToleranceSeconds;
-    if (crossesSelectedWindows) ambiguousCutIds.add(chosen.cut.index);
-    if (overhangsWindow) ambiguousCutIds.add(chosen.cut.index);
-    assigned.get(chosen.cut.index).push({
-      start: cue.since - chosen.montageStartSeconds,
-      end: cue.until - chosen.montageStartSeconds,
-      text: cue.obText,
-      crossesSelectedWindows,
-      crossesMontageGap: overhangsWindow && !crossesSelectedWindows
-    });
-  }
-  return { assigned, ambiguousCutIds, gapCutIds, outsideCutIds };
+  return {
+    audioDuration,
+    clips,
+    selectedCutIds,
+    montageDuration: request.montageFile ? montageCursor : 0,
+    montageFile: request.montageFile,
+    manifestFile: request.manifestFile,
+    hearBatchFile: request.hearBatchFile,
+    transcriptDirectory: request.transcriptDirectory,
+    transcriptManifestFile: request.transcriptManifestFile,
+    fullTrackAsrFile: request.fullTrackAsrFile,
+    activityReportFile: request.activityReportFile,
+    missingCutProposalsFile: request.missingCutProposalsFile
+  };
 }
 
 function formatSrtTime(seconds) {
@@ -826,17 +1362,29 @@ function renderSrt(cuts) {
   ].join("\n")).join("\n\n")}\n`;
 }
 
-export function renderAuditReportPya({ request, results, audioDuration }) {
-  const reviewCount = results.filter((result) => result.status === "review").length;
-  const candidateCount = results.filter((result) => result.candidate).length;
-  const ids = results.map((result) => result.cutId);
+export function renderAuditReportPya({ request, results, audioDuration, missingProposals = [], activitySpans = [], globalAlignment = null }) {
+  const reviewCount = results.filter((result) => result.status === "review").length + missingProposals.length;
+  const candidateCount = results.filter((result) => result.candidate).length
+    + missingProposals.filter((proposal) => proposal.candidateIncluded).length;
+  const instrumentalCount = activitySpans.filter((span) => span.label === "music/no-vocal-likely").length;
   const lines = [];
-  pushTextFact(lines, "audit summary", `Selected ${results.length} cuts; ${reviewCount} need review; ${candidateCount} have candidate intervals.`);
+  pushTextFact(lines, "audit summary", `Audited ${results.length} selected cuts; ${reviewCount} review items; ${candidateCount} candidate intervals; ${instrumentalCount} likely no-vocal spans.`);
   pushTextFact(lines, "audit source audio", request.sourceAudioFile ?? "");
   pushTextFact(lines, "audit source cuts", request.sourceCutsFile ?? "");
-  pushTextFact(lines, "audit ASR captions", request.asrCaptionsFile ?? "");
+  pushTextFact(lines, "audit full track ASR captions", request.fullTrackAsrFile ?? "");
+  pushTextFact(lines, "audit activity report", request.activityReportFile ?? "");
+  pushTextFact(lines, "audit activity report sha256", request.activityReportSha256 ?? "");
+  pushTextFact(lines, "audit transcript manifest", request.transcriptManifestFile ?? "");
   pushNumberFact(lines, "audit source duration seconds", audioDuration);
-  pushIdsFact(lines, "audit selected cut ids", ids);
+  pushIdsFact(lines, "audit selected cut ids", results.map((result) => result.cutId));
+  if (globalAlignment) {
+    pushNumberFact(lines, "audit global expected token count", globalAlignment.expectedWords.length);
+    pushNumberFact(lines, "audit global ASR token count", globalAlignment.actualWords.length);
+    pushNumberFact(lines, "audit global matched token count", globalAlignment.alignment.matched.length);
+    pushNumberFact(lines, "audit global missing token count", globalAlignment.alignment.missing.length);
+    pushNumberFact(lines, "audit global unmatched token count", globalAlignment.alignment.extra.length);
+    pushTextFact(lines, "audit global alignment ambiguous", globalAlignment.alignment.ambiguous ? "true" : "false");
+  }
   for (const result of results) {
     const prefix = `audit cut ${String(result.cutId).padStart(3, "0")}`;
     pushTextFact(lines, `${prefix} status`, result.status);
@@ -845,7 +1393,7 @@ export function renderAuditReportPya({ request, results, audioDuration }) {
     pushTextFact(lines, `${prefix} ASR context before`, result.contextBefore.join(" "));
     pushTextFact(lines, `${prefix} ASR context after`, result.contextAfter.join(" "));
     pushTextFact(lines, `${prefix} alignment`, result.alignment.operations.map((op) => {
-      if (op.type === "match") return `=${op.expected}`;
+      if (op.type === "match") return `${op.ambiguous ? "?" : "="}${op.expected}`;
       if (op.type === "missing") return `-${op.expected}`;
       if (op.type === "extra") return `+${op.actual}`;
       return `${op.expected}->${op.actual}`;
@@ -855,16 +1403,16 @@ export function renderAuditReportPya({ request, results, audioDuration }) {
     if (result.candidateIssue) pushTextFact(lines, `${prefix} candidate issue`, result.candidateIssue);
     pushNumberFact(lines, `${prefix} current start seconds`, result.since);
     pushNumberFact(lines, `${prefix} current end seconds`, result.until);
-    pushNumberFact(lines, `${prefix} current duration seconds`, result.durationSeconds);
     pushNumberFact(lines, `${prefix} speech start seconds`, result.speechStartSeconds);
     pushNumberFact(lines, `${prefix} speech end seconds`, result.speechEndSeconds);
-    pushNumberFact(lines, `${prefix} speech duration seconds`, result.speechDurationSeconds);
     pushNumberFact(lines, `${prefix} lead silence seconds`, result.leadSilenceSeconds);
     pushNumberFact(lines, `${prefix} tail silence seconds`, result.tailSilenceSeconds);
     pushNumberFact(lines, `${prefix} spill before seconds`, result.spillBeforeSeconds);
     pushNumberFact(lines, `${prefix} spill after seconds`, result.spillAfterSeconds);
     pushNumberFact(lines, `${prefix} words per second`, result.wordsPerSecond);
     pushTextFact(lines, `${prefix} word level timestamps`, result.wordLevelTimestamps ? "true" : "false");
+    pushTextFact(lines, `${prefix} transcript file`, result.transcriptFile ?? "");
+    pushTextFact(lines, `${prefix} transcript sha256`, result.transcriptSha256 ?? "");
     pushTextFact(lines, `${prefix} ASR segments`, result.segments.map((segment) =>
       `${formatSeconds(segment.start)}-${formatSeconds(segment.end)}:${segment.text}`
     ).join(" | "));
@@ -872,6 +1420,38 @@ export function renderAuditReportPya({ request, results, audioDuration }) {
       pushNumberFact(lines, `${prefix} candidate start seconds`, result.candidate.since);
       pushNumberFact(lines, `${prefix} candidate end seconds`, result.candidate.until);
     }
+  }
+  pushIdsFact(lines, "audit missing lyric ids", missingProposals.map((_, index) => index + 1));
+  for (const [index, proposal] of missingProposals.entries()) {
+    const prefix = `audit missing lyric ${String(index + 1).padStart(3, "0")}`;
+    pushTextFact(lines, `${prefix} status`, proposal.status);
+    pushTextFact(lines, `${prefix} draft ASR text`, proposal.text);
+    pushNumberFact(lines, `${prefix} word start seconds`, proposal.sinceWord);
+    pushNumberFact(lines, `${prefix} word end seconds`, proposal.untilWord);
+    pushNumberFact(lines, `${prefix} active audio ratio`, proposal.activity.activeRatio);
+    pushNumberFact(lines, `${prefix} vocal likely ratio`, proposal.activity.vocalRatio);
+    pushTextFact(lines, `${prefix} sufficient run evidence`, proposal.sufficientRunEvidence ? "true" : "false");
+    pushTextFact(lines, `${prefix} alignment ambiguous`, proposal.alignmentAmbiguous ? "true" : "false");
+    pushTextFact(lines, `${prefix} candidate included`, proposal.candidateIncluded ? "true" : "false");
+    pushTextFact(lines, `${prefix} candidate issue`, proposal.candidateIssue);
+    if (proposal.cut) {
+      pushNumberFact(lines, `${prefix} proposed cut id`, proposal.cut.index);
+      pushNumberFact(lines, `${prefix} proposed start seconds`, proposal.cut.since);
+      pushNumberFact(lines, `${prefix} proposed end seconds`, proposal.cut.until);
+    }
+  }
+  pushIdsFact(lines, "audit activity span ids", activitySpans.map((_, index) => index + 1));
+  for (const [index, span] of activitySpans.entries()) {
+    const prefix = `audit activity span ${String(index + 1).padStart(3, "0")}`;
+    pushTextFact(lines, `${prefix} class`, span.label);
+    pushTextFact(lines, `${prefix} DSP class`, span.dspLabel);
+    pushTextFact(lines, `${prefix} ASR words present`, span.asrWordCount > 0 ? "true" : "false");
+    pushTextFact(lines, `${prefix} unassigned no-ASR interval`, span.asrWordCount === 0 ? "true" : "false");
+    pushNumberFact(lines, `${prefix} start seconds`, span.start);
+    pushNumberFact(lines, `${prefix} end seconds`, span.end);
+    pushNumberFact(lines, `${prefix} rms dbfs`, span.rmsDbfs);
+    pushNumberFact(lines, `${prefix} pitch hz`, span.pitchHz);
+    pushNumberFact(lines, `${prefix} voice score`, span.voiceScore);
   }
   return `${lines.join("\n")}\n`;
 }
@@ -907,61 +1487,244 @@ export function reconcileCandidateIntervals(results, boundaryToleranceSeconds = 
   });
 }
 
+function parseSrtSegments(text) {
+  return normalizedSegments(parseSrtToCuts(text).map((cue) => ({
+    start: cue.since,
+    end: cue.until,
+    text: cue.obText
+  })));
+}
+
+function activitySpansWithTranscript(activitySpans, transcriptSegments) {
+  return activitySpans.map((span) => {
+    const asrWordCount = transcriptSegments.filter((segment) => segment.start < span.end && segment.end > span.start).length;
+    const dspLabel = span.label;
+    return {
+      ...span,
+      dspLabel,
+      asrWordCount,
+      label: asrWordCount > 0 ? "vocal-likely" : dspLabel === "vocal-likely" ? "uncertain" : dspLabel
+    };
+  });
+}
+
+function reconcileCandidateSetWithMissing(results, missingProposals) {
+  const resultConflicts = new Set();
+  const missingConflicts = new Set();
+  const intervals = [
+    ...results.filter((result) => result.candidate).map((result) => ({
+      kind: "existing",
+      cutId: result.cutId,
+      start: result.candidate.since,
+      end: result.candidate.until
+    })),
+    ...missingProposals.map((proposal, index) => proposal.cut ? ({
+      kind: "missing",
+      index,
+      cutId: proposal.cut.index,
+      start: proposal.cut.since,
+      end: proposal.cut.until
+    }) : null).filter(Boolean)
+  ].sort((a, b) => a.start - b.start || a.cutId - b.cutId);
+  for (let index = 0; index < intervals.length - 1; index += 1) {
+    for (let nextIndex = index + 1; nextIndex < intervals.length; nextIndex += 1) {
+      const current = intervals[index];
+      const next = intervals[nextIndex];
+      if (current.end <= next.start) break;
+      if (current.kind === "existing") resultConflicts.add(current.cutId);
+      else missingConflicts.add(current.index);
+      if (next.kind === "existing") resultConflicts.add(next.cutId);
+      else missingConflicts.add(next.index);
+    }
+  }
+  const reconciledResults = results.map((result) => {
+    if (!resultConflicts.has(result.cutId)) return result;
+    return {
+      ...result,
+      candidate: null,
+      candidateIssue: "candidate interval overlaps another existing or missing-lyric proposal; manual review required",
+      flags: [...new Set([...result.flags, "candidate-boundary-conflict"])],
+      status: "review",
+      recommendation: "candidate interval overlaps another proposed interval; inspect the neighboring lyric cuts manually"
+    };
+  });
+  const reconciledMissing = missingProposals.map((proposal, index) => missingConflicts.has(index)
+    ? {
+      ...proposal,
+      candidateIncluded: false,
+      candidateIssue: `${proposal.candidateIssue}; proposed interval overlaps another candidate`
+    }
+    : { ...proposal, candidateIncluded: Boolean(proposal.cut) });
+  return { results: reconciledResults, missingProposals: reconciledMissing };
+}
+
+function expectedTranscriptRecords(manifest) {
+  return [
+    {
+      kind: "full-track",
+      cutId: 0,
+      inputFile: manifest.sourceAudioFile,
+      inputSha256: manifest.sourceAudioSha256,
+      outputFile: manifest.fullTrackAsrFile,
+      sourceOffsetSeconds: 0
+    },
+    ...manifest.clips.map((clip) => ({
+      kind: "cut",
+      cutId: clip.cut.index,
+      inputFile: clip.clipFile,
+      inputSha256: clip.audioSha256,
+      outputFile: clip.transcriptFile,
+      sourceOffsetSeconds: clip.windowStartSeconds
+    }))
+  ];
+}
+
+async function readTranscriptSet({ manifest, request, readFile }) {
+  const transcriptManifestFile = request.transcriptManifestFile || manifest.transcriptManifestFile;
+  if (!transcriptManifestFile || path.resolve(transcriptManifestFile) !== path.resolve(manifest.transcriptManifestFile)) {
+    throw new Error("lyric timing audit defective: transcript manifest path differs from preparation");
+  }
+  if (!request.fullTrackAsrFile || path.resolve(request.fullTrackAsrFile) !== path.resolve(manifest.fullTrackAsrFile)) {
+    throw new Error("lyric timing audit defective: full-track ASR path differs from preparation");
+  }
+  const payload = await pyaFileToJson(transcriptManifestFile);
+  const transcriptManifest = readTranscriptManifest(payload);
+  if (transcriptManifest.sourceAudioSha256 !== manifest.sourceAudioSha256
+    || transcriptManifest.sourceCutsSha256 !== manifest.sourceCutsSha256) {
+    throw new Error("lyric timing audit defective: transcript manifest source fingerprints do not match preparation");
+  }
+  if (!["pending", "sealed"].includes(transcriptManifest.status)) {
+    throw new Error(`lyric timing audit defective: invalid transcript manifest status ${transcriptManifest.status}`);
+  }
+  if (transcriptManifest.asrBackend !== manifest.asrBackend
+    || transcriptManifest.asrChunkMaxSeconds !== manifest.asrChunkMaxSeconds) {
+    throw new Error("lyric timing audit defective: transcript manifest ASR configuration differs from preparation");
+  }
+  const expectedRecords = expectedTranscriptRecords(manifest);
+  if (transcriptManifest.records.length !== expectedRecords.length) {
+    throw new Error("lyric timing audit defective: transcript manifest record count differs from preparation");
+  }
+  const outputs = new Map();
+  const sealedRecords = [];
+  for (const expected of expectedRecords) {
+    const record = transcriptManifest.records.find((candidate) => candidate.kind === expected.kind && candidate.cutId === expected.cutId);
+    if (!record
+      || path.resolve(record.inputFile) !== path.resolve(expected.inputFile)
+      || record.inputSha256 !== expected.inputSha256
+      || path.resolve(record.outputFile) !== path.resolve(expected.outputFile)
+      || Math.abs(record.sourceOffsetSeconds - expected.sourceOffsetSeconds) > 1e-6) {
+      throw new Error(`lyric timing audit defective: transcript manifest mapping mismatch for ${expected.kind} ${expected.cutId}`);
+    }
+    if (expected.kind === "cut") {
+      const currentClipHash = await sha256File(expected.inputFile);
+      if (currentClipHash !== expected.inputSha256) {
+        throw new Error(`lyric timing audit defective: prepared audio clip ${expected.cutId} changed after preparation`);
+      }
+    }
+    const text = await readFile(expected.outputFile, "utf8");
+    const outputSha256 = sha256Text(text);
+    if (transcriptManifest.status === "sealed" && record.outputSha256 !== outputSha256) {
+      throw new Error(`lyric timing audit defective: ASR transcript ${expected.kind} ${expected.cutId} changed after sealing`);
+    }
+    const key = expected.kind === "full-track" ? "full-track" : `cut:${expected.cutId}`;
+    outputs.set(key, { text, outputSha256, outputFile: expected.outputFile });
+    sealedRecords.push({ ...expected, outputSha256 });
+  }
+  return { transcriptManifestFile, transcriptManifest, outputs, sealedRecords };
+}
+
+async function readAndValidateActivityReport(request, manifest) {
+  const activityReportFile = request.activityReportFile || manifest.activityReportFile;
+  if (!activityReportFile || path.resolve(activityReportFile) !== path.resolve(manifest.activityReportFile)) {
+    throw new Error("lyric timing audit defective: activity report path differs from preparation");
+  }
+  if (!manifest.activityReportSha256 || await sha256File(activityReportFile) !== manifest.activityReportSha256) {
+    throw new Error("lyric timing audit defective: activity report changed after preparation");
+  }
+  const payload = await pyaFileToJson(activityReportFile);
+  const activity = readActivityReport(payload);
+  if (activity.detector !== "deterministic-dsp-v1"
+    || activity.sourceAudioSha256 !== manifest.sourceAudioSha256
+    || path.resolve(activity.sourceAudio) !== path.resolve(manifest.sourceAudioFile)
+    || !Number.isFinite(activity.duration)
+    || Math.abs(activity.duration - manifest.sourceDurationSeconds) > Math.max(0.05, manifest.sourceDurationSeconds * 0.001)) {
+    throw new Error("lyric timing audit defective: activity report does not match source audio");
+  }
+  const allowedLabels = new Set(["near-silence", "music/no-vocal-likely", "vocal-likely", "uncertain"]);
+  let previousEnd = 0;
+  for (const span of activity.spans) {
+    if (!Number.isFinite(span.start) || !Number.isFinite(span.end)
+      || span.start < previousEnd - 1e-6 || span.end <= span.start
+      || span.end > manifest.sourceDurationSeconds + 0.1 || !allowedLabels.has(span.label)) {
+      throw new Error("lyric timing audit defective: activity report has invalid or overlapping spans");
+    }
+    previousEnd = span.end;
+  }
+  return activity;
+}
+
 export async function reportAsrTiming(request, adapters = {}) {
   const readFile = adapters.readFile ?? fs.readFile;
   const writeFile = adapters.writeFile ?? fs.writeFile;
   const mkdir = adapters.mkdir ?? fs.mkdir;
+  const missingCutProposalsFile = request.missingCutProposalsFile
+    || path.join(path.dirname(request.reportFile), "missing-cut-proposals.pya");
   const manifestPayload = await pyaFileToJson(request.manifestFile);
   const manifest = readPreparedManifest(manifestPayload);
   if (!manifest.clips.length) throw new Error("lyric timing audit defective: prepared manifest has no selected clips");
+  if (request.audioFile && path.resolve(request.audioFile) !== path.resolve(manifest.sourceAudioFile)) {
+    throw new Error("lyric timing audit defective: report source audio differs from preparation");
+  }
+  if (request.cutsFile && path.resolve(request.cutsFile) !== path.resolve(manifest.sourceCutsFile)) {
+    throw new Error("lyric timing audit defective: report source cuts differ from preparation");
+  }
+  const transcriptManifestFile = request.transcriptManifestFile || manifest.transcriptManifestFile;
   await assertDistinctPaths([
     { label: "source audio", filename: manifest.sourceAudioFile },
     { label: "source cuts", filename: manifest.sourceCutsFile },
     { label: "prepared manifest", filename: request.manifestFile },
-    { label: "ASR captions", filename: request.asrCaptionsFile },
+    { label: "transcript manifest", filename: transcriptManifestFile },
+    { label: "full-track ASR captions", filename: request.fullTrackAsrFile },
+    { label: "activity report", filename: request.activityReportFile },
+    { label: "missing-cut proposals output", filename: missingCutProposalsFile },
     { label: "report output", filename: request.reportFile },
     { label: "candidate captions output", filename: request.candidateCaptionsFile },
-    { label: "candidate cuts output", filename: request.candidateCutsFile }
+    { label: "candidate cuts output", filename: request.candidateCutsFile },
+    ...manifest.clips.map((clip) => ({ label: `per-cut ASR transcript ${clip.cut.index}`, filename: clip.transcriptFile }))
   ]);
   if (!manifest.sourceAudioSha256 || !manifest.sourceCutsSha256) {
     throw new Error("lyric timing audit defective: prepared manifest is missing source fingerprints");
   }
-  const [currentAudioHash, currentCutsHash] = await Promise.all([
+  const [currentAudioHash, sourceCutsText] = await Promise.all([
     sha256File(manifest.sourceAudioFile),
-    sha256File(manifest.sourceCutsFile)
+    readFile(manifest.sourceCutsFile, "utf8")
   ]);
-  if (currentAudioHash !== manifest.sourceAudioSha256 || currentCutsHash !== manifest.sourceCutsSha256) {
+  if (currentAudioHash !== manifest.sourceAudioSha256 || sha256Text(sourceCutsText) !== manifest.sourceCutsSha256) {
     throw new Error("lyric timing audit defective: source audio or cut series changed after preparation");
   }
-  const asrText = await readFile(request.asrCaptionsFile, "utf8");
-  const asrCues = normalizeCuts(parseSrtToCuts(asrText), { allowEmpty: true });
-  const { assigned: cuesByCut, ambiguousCutIds, gapCutIds, outsideCutIds } = assignAsrCues(asrCues, manifest.clips, request.boundaryToleranceSeconds);
-  const sourceCutsText = await readFile(manifest.sourceCutsFile, "utf8");
+
+  const transcriptSet = await readTranscriptSet({ manifest, request: { ...request, transcriptManifestFile }, readFile });
+  const activity = await readAndValidateActivityReport(request, manifest);
+  const fullTrackTranscript = transcriptSet.outputs.get("full-track");
+  const fullTrackSegments = parseSrtSegments(fullTrackTranscript.text);
+  const activitySpans = activitySpansWithTranscript(activity.spans, fullTrackSegments);
   const allCuts = normalizeCuts(parseExpectedCuts(sourceCutsText, manifest.sourceCutsFile));
   const sourceCutById = new Map(allCuts.map((cut) => [cut.index, cut]));
   for (const clip of manifest.clips) {
     const current = sourceCutById.get(clip.cut.index);
-    if (!current
-      || current.since !== clip.cut.since
-      || current.until !== clip.cut.until
-      || current.obText !== clip.cut.obText) {
+    if (!current || current.since !== clip.cut.since || current.until !== clip.cut.until || current.obText !== clip.cut.obText) {
       throw new Error(`lyric timing audit defective: prepared source cut ${clip.cut.index} no longer matches`);
     }
   }
   const cutPositions = new Map(allCuts.map((cut, index) => [cut.index, index]));
-
+  const boundaryToleranceSeconds = nonNegativeNumber(request.boundaryToleranceSeconds, DEFAULT_BOUNDARY_TOLERANCE_SECONDS);
   const results = manifest.clips.map((clip) => {
-    const relativeSegments = cuesByCut.get(clip.cut.index) ?? [];
+    const transcript = transcriptSet.outputs.get(`cut:${clip.cut.index}`);
+    const relativeSegments = parseSrtSegments(transcript.text);
     const cutPosition = cutPositions.get(clip.cut.index);
-    const overlappingAsrSegments = relativeSegments.some((segment) => segment.crossesSelectedWindows);
-    const gapAsrSegments = relativeSegments.some((segment) => segment.crossesMontageGap);
-    const extraFlags = [
-      ...(overlappingAsrSegments ? ["asr-segment-crosses-selected-windows"] : []),
-      ...(gapAsrSegments ? ["asr-segment-overhangs-montage-window"] : []),
-      ...(gapCutIds.has(clip.cut.index) ? ["asr-cue-in-montage-gap"] : []),
-      ...(outsideCutIds.has(clip.cut.index) ? ["asr-cue-outside-montage-window"] : []),
-      ...(ambiguousCutIds.has(clip.cut.index) ? ["asr-mapping-ambiguous"] : [])
-    ];
+    const clipDuration = clip.windowEndSeconds - clip.windowStartSeconds;
+    const outOfClipSegments = relativeSegments.some((segment) => segment.start < -boundaryToleranceSeconds
+      || segment.end > clipDuration + boundaryToleranceSeconds);
     const analysis = analyzeCutTiming({
       cut: clip.cut,
       transcript: relativeSegments.map((segment) => segment.text).join(" "),
@@ -969,27 +1732,45 @@ export async function reportAsrTiming(request, adapters = {}) {
       windowStart: clip.windowStartSeconds,
       audioDuration: manifest.sourceDurationSeconds,
       silenceToleranceSeconds: request.silenceToleranceSeconds,
-      boundaryToleranceSeconds: request.boundaryToleranceSeconds,
+      boundaryToleranceSeconds,
       leadInSeconds: request.leadInSeconds,
       tailOutSeconds: request.tailOutSeconds,
       previousCut: cutPosition > 0 ? allCuts[cutPosition - 1] : null,
       nextCut: cutPosition >= 0 ? allCuts[cutPosition + 1] ?? null : null,
-      extraFlags
+      extraFlags: outOfClipSegments ? ["asr-timestamp-outside-source-window"] : []
     });
     return {
       ...analysis,
+      transcriptFile: transcript.outputFile,
+      transcriptSha256: transcript.outputSha256,
       windowStartSeconds: clip.windowStartSeconds,
       windowEndSeconds: clip.windowEndSeconds,
-      montageStartSeconds: clip.montageStartSeconds,
-      montageEndSeconds: clip.montageEndSeconds,
       clipFile: clip.clipFile
     };
   });
 
-  const reconciledResults = reconcileCandidateIntervals(results, request.boundaryToleranceSeconds);
+  const globalDiscovery = discoverUnmatchedLyricCuts({
+    cuts: allCuts,
+    segments: fullTrackSegments,
+    activitySegments: activity.spans,
+    audioDuration: manifest.sourceDurationSeconds,
+    maxGapSeconds: request.unmatchedGapSeconds ?? manifest.unmatchedGapSeconds ?? DEFAULT_UNMATCHED_GAP_SECONDS,
+    minVocalCoverageRatio: request.minVocalCoverageRatio ?? manifest.minVocalCoverageRatio ?? 0.5,
+    leadInSeconds: request.leadInSeconds,
+    tailOutSeconds: request.tailOutSeconds
+  });
+  const existingResults = reconcileCandidateIntervals(results, 0);
+  const { results: reconciledResults, missingProposals } = reconcileCandidateSetWithMissing(
+    existingResults,
+    globalDiscovery.proposals
+  );
+  const existingCandidates = new Map(reconciledResults
+    .filter((result) => result.candidate)
+    .map((result) => [result.cutId, result.candidate]));
+  const candidateCuts = allCuts.map((cut) => ({ ...cut, ...(existingCandidates.get(cut.index) ?? {}) }));
+  candidateCuts.push(...missingProposals.filter((proposal) => proposal.candidateIncluded).map((proposal) => proposal.cut));
+  candidateCuts.sort((a, b) => a.since - b.since || a.index - b.index);
 
-  const proposals = new Map(reconciledResults.filter((result) => result.candidate).map((result) => [result.cutId, result.candidate]));
-  const candidateCuts = allCuts.map((cut) => ({ ...cut, ...(proposals.get(cut.index) ?? {}) }));
   if (request.candidateCaptionsFile) {
     await mkdir(path.dirname(request.candidateCaptionsFile), { recursive: true });
     await writeFile(request.candidateCaptionsFile, renderSrt(candidateCuts), "utf8");
@@ -1001,22 +1782,45 @@ export async function reportAsrTiming(request, adapters = {}) {
       cuts: candidateCuts
     }), "utf8");
   }
+  await mkdir(path.dirname(missingCutProposalsFile), { recursive: true });
+  await writeFile(missingCutProposalsFile, renderMissingCutProposalsPya(missingProposals), "utf8");
 
   const reportText = renderAuditReportPya({
     request: {
       sourceAudioFile: manifest.sourceAudioFile,
       sourceCutsFile: manifest.sourceCutsFile,
-      asrCaptionsFile: request.asrCaptionsFile
+      fullTrackAsrFile: request.fullTrackAsrFile,
+      activityReportFile: request.activityReportFile,
+      activityReportSha256: manifest.activityReportSha256,
+      transcriptManifestFile
     },
     results: reconciledResults,
-    audioDuration: manifest.sourceDurationSeconds
+    audioDuration: manifest.sourceDurationSeconds,
+    missingProposals,
+    activitySpans,
+    globalAlignment: globalDiscovery
   });
   await mkdir(path.dirname(request.reportFile), { recursive: true });
   await writeFile(request.reportFile, reportText, "utf8");
+  await writeFile(transcriptSet.transcriptManifestFile, renderTranscriptManifestPya({
+    manifest: {
+      sourceAudioSha256: manifest.sourceAudioSha256,
+      sourceCutsSha256: manifest.sourceCutsSha256,
+      asrBackend: manifest.asrBackend,
+      asrChunkMaxSeconds: manifest.asrChunkMaxSeconds
+    },
+    records: transcriptSet.sealedRecords,
+    status: "sealed"
+  }), "utf8");
   return {
     results: reconciledResults,
+    missingProposals,
+    activitySpans,
     reportFile: request.reportFile,
-    candidateCount: proposals.size,
+    transcriptManifestFile: transcriptSet.transcriptManifestFile,
+    missingCutProposalsFile,
+    candidateCount: reconciledResults.filter((result) => result.candidate).length
+      + missingProposals.filter((proposal) => proposal.candidateIncluded).length,
     candidateCaptionsFile: request.candidateCaptionsFile,
     candidateCutsFile: request.candidateCutsFile
   };
@@ -1042,7 +1846,7 @@ async function main() {
     : await pyaTextToJson(await readStdin());
   const request = readAuditRequest(payload);
   const result = await runAuditRequest(request);
-  process.stdout.write(`${request.operation}: ${request.operation === "prepare" ? result.montageFile : result.reportFile}\n`);
+  process.stdout.write(`${request.operation}: ${request.operation === "prepare" ? result.hearBatchFile : result.reportFile}\n`);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

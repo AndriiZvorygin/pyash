@@ -5,9 +5,10 @@ import path from "node:path";
 import test from "node:test";
 
 import {
-  assignAsrCues,
   alignTokens,
   analyzeCutTiming,
+  discoverUnmatchedLyricCuts,
+  alignTimedTokens,
   parseSelectedCutIds,
   prepareSelectedAudio,
   reconcileCandidateIntervals,
@@ -32,6 +33,34 @@ async function makeTempDirectory(t) {
   return directory;
 }
 
+function activityFixture(label = "vocal-likely", duration = 10) {
+  return {
+    sampleRate: 16_000,
+    frameMs: 30,
+    hopMs: 10,
+    energyFloorDbfs: -52,
+    duration,
+    frameCount: 1,
+    spans: [{
+      start: 0,
+      end: duration,
+      label,
+      rmsDbfs: label === "near-silence" ? -80 : -18,
+      pitchHz: label === "near-silence" ? 0 : 180,
+      periodicity: label === "near-silence" ? 0 : 0.9,
+      voiceScore: label === "vocal-likely" ? 0.9 : 0,
+      spectralPeakCount: label === "vocal-likely" ? 6 : 0
+    }]
+  };
+}
+
+function activityAdapters(activity = activityFixture()) {
+  return {
+    decodeAudioPcm: async () => Buffer.alloc(2),
+    analyzeAudioActivity: () => activity
+  };
+}
+
 test("lyric timing audit request reads Pyash paths and selected cut vector", async () => {
   const payload = await pyaTextToJson([
     'exists su name audit operation ob text "prepare" be default ya',
@@ -50,14 +79,129 @@ test("lyric timing audit request reads Pyash paths and selected cut vector", asy
   assert.equal(request.gapSeconds, 0.9);
 });
 
-test("Claudia audit request is parser-readable and selects only configured cuts", async () => {
+test("audit scope supports every source cut without a hardcoded ID vector", async () => {
+  const payload = await pyaTextToJson([
+    'exists su name audit operation ob text "prepare" be default ya',
+    'exists su name audit scope ob text "all" be default ya',
+    'exists su name audit audio file ob filename "source.wav" be default ya',
+    'exists su name audit cuts file ob filename "cuts.series.pya" be default ya',
+    'exists su name audit montage file ob filename "selected.wav" be default ya',
+    'exists su name audit manifest file ob filename "manifest.pya" be default ya'
+  ].join("\n"));
+  const request = readAuditRequest(payload, { baseDirectory: "/tmp/example" });
+  assert.equal(request.scope, "all");
+  assert.deepEqual(request.selectedCutIds, []);
+});
+
+test("audit request rejects nonpositive ASR chunks and invalid DSP hops", async () => {
+  const payload = await pyaTextToJson([
+    'exists su name audit operation ob text "prepare" be default ya',
+    'exists su name audit scope ob text "all" be default ya',
+    'exists su name audit audio file ob filename "source.wav" be default ya',
+    'exists su name audit cuts file ob filename "cuts.series.pya" be default ya',
+    'exists su name audit montage file ob filename "selected.wav" be default ya',
+    'exists su name audit manifest file ob filename "manifest.pya" be default ya',
+    "exists su name audit ASR chunk max seconds ob num 0 be default ya",
+    "exists su name audit activity frame milliseconds ob num 20 be default ya",
+    "exists su name audit activity hop milliseconds ob num 30 be default ya"
+  ].join("\n"));
+  assert.throws(() => readAuditRequest(payload, { baseDirectory: "/tmp/example" }), /ASR chunk max seconds must be positive/u);
+});
+
+test("unmatched vocal ASR words become reviewable draft cuts", () => {
+  const result = discoverUnmatchedLyricCuts({
+    cuts: [
+      { index: 2, name: "cut 002", since: 1, until: 2, obText: "hello world" },
+      { index: 8, name: "cut 008", since: 6, until: 7, obText: "good night" }
+    ],
+    segments: [
+      { start: 1.2, end: 1.35, text: "hello" },
+      { start: 1.5, end: 1.72, text: "world" },
+      { start: 3.1, end: 3.25, text: "Sing" },
+      { start: 3.3, end: 3.42, text: "a" },
+      { start: 3.48, end: 3.8, text: "song" },
+      { start: 6.2, end: 6.32, text: "good" },
+      { start: 6.5, end: 6.75, text: "night" }
+    ],
+    activitySegments: [{ start: 3.0, end: 3.9, label: "vocal-likely" }],
+    audioDuration: 10,
+    maxGapSeconds: 0.5,
+    leadInSeconds: 0.1,
+    tailOutSeconds: 0.15
+  });
+
+  assert.equal(result.proposals.length, 1);
+  assert.equal(result.proposals[0].cut.index, 9);
+  assert.equal(result.proposals[0].cut.obText, "Sing a song");
+  assert.ok(Math.abs(result.proposals[0].cut.since - 3.0) < 1e-9);
+  assert.ok(Math.abs(result.proposals[0].cut.until - 3.95) < 1e-9);
+  assert.equal(result.proposals[0].status, "review");
+});
+
+test("global repeated lyrics align to the closest source-time prior", () => {
+  const result = alignTimedTokens([
+    { token: "stay", since: 1, until: 2 },
+    { token: "stay", since: 7, until: 8 }
+  ], [{ token: "stay", start: 7.2, end: 7.4 }]);
+  assert.equal(result.matched.length, 1);
+  assert.equal(result.matched[0].expectedIndex, 1);
+  assert.equal(result.missing[0].expectedIndex, 0);
+  assert.equal(result.ambiguous, false);
+});
+
+test("global repeated-lyric ties are marked ambiguous", () => {
+  const result = alignTimedTokens([
+    { token: "stay", since: 1, until: 2 },
+    { token: "stay", since: 7, until: 8 }
+  ], [{ token: "stay", start: 4.4, end: 4.6 }]);
+  assert.equal(result.ambiguous, true);
+});
+
+test("isolated unmatched tokens remain report-only without corroboration", () => {
+  const result = discoverUnmatchedLyricCuts({
+    cuts: [{ index: 4, since: 1, until: 2, obText: "hello world" }],
+    segments: [
+      { start: 1.2, end: 1.35, text: "hello" },
+      { start: 1.5, end: 1.7, text: "world" },
+      { start: 4.1, end: 4.2, text: "oh" }
+    ],
+    activitySegments: [{ start: 4, end: 4.3, label: "uncertain" }],
+    audioDuration: 8
+  });
+  assert.equal(result.proposals.length, 1);
+  assert.equal(result.proposals[0].cut, null);
+  assert.match(result.proposals[0].candidateIssue, /isolated unmatched token/u);
+});
+
+test("ASR words in near-silence do not become missing-cut drafts", () => {
+  const result = discoverUnmatchedLyricCuts({
+    cuts: [{ index: 4, since: 1, until: 2, obText: "hello world" }],
+    segments: [
+      { start: 1.2, end: 1.35, text: "hello" },
+      { start: 1.5, end: 1.7, text: "world" },
+      { start: 4.1, end: 4.2, text: "sing" },
+      { start: 4.3, end: 4.45, text: "again" }
+    ],
+    activitySegments: [{ start: 4, end: 4.6, label: "near-silence" }],
+    audioDuration: 8
+  });
+  assert.equal(result.proposals.length, 1);
+  assert.equal(result.proposals[0].cut, null);
+  assert.match(result.proposals[0].candidateIssue, /non-silent audio evidence/u);
+});
+
+test("Claudia example request is parser-readable and selects every cut", async () => {
   const requestFile = path.resolve("examples/pyash/music-video-claudia-clip-timing-audit-request.pya");
   const payload = await pyaFileToJson(requestFile);
   const request = readAuditRequest(payload);
   assert.equal(request.operation, "prepare");
-  assert.deepEqual(request.selectedCutIds, [35, 47]);
+  assert.equal(request.scope, "all");
+  assert.deepEqual(request.selectedCutIds, []);
   assert.match(request.cutsFile, /lyric-cuts\.series\.pya$/u);
   assert.match(request.audioFile, /audio\.wav$/u);
+  assert.match(request.fullTrackAsrFile, /full-track\.srt$/u);
+  assert.match(request.hearBatchFile, /hear-batch\.pya$/u);
+  assert.equal(request.montageFile, "");
 });
 
 test("selected cut ID parsing rejects zero and deduplicates", () => {
@@ -150,7 +294,7 @@ test("padded context words are reported separately from cut alignment", () => {
   assert.ok(result.candidate);
 });
 
-test("ambiguous ASR window mapping blocks candidate intervals", () => {
+test("ambiguous per-cut ASR timing blocks candidate intervals", () => {
   const result = analyzeCutTiming({
     cut: { index: 1, name: "cut 001", since: 1, until: 2, obText: "we are one" },
     transcript: "we are one",
@@ -160,11 +304,11 @@ test("ambiguous ASR window mapping blocks candidate intervals", () => {
       { start: 1.3, end: 1.4, text: "are" },
       { start: 1.5, end: 1.6, text: "one" }
     ],
-    extraFlags: ["asr-segment-crosses-selected-windows"]
+    extraFlags: ["asr-timestamp-outside-source-window"]
   });
   assert.equal(result.alignment.exact, true);
   assert.equal(result.candidate, null);
-  assert.ok(result.flags.includes("asr-segment-crosses-selected-windows"));
+  assert.ok(result.flags.includes("asr-timestamp-outside-source-window"));
 });
 
 test("candidate interval is withheld when it reaches a neighboring cut", () => {
@@ -206,24 +350,6 @@ test("candidate-series reconciliation withholds overlapping proposals", () => {
   assert.deepEqual(reconciled[3].candidate, { since: 6, until: 7 });
 });
 
-test("ASR cues in montage gaps or beyond a clip are marked ambiguous", () => {
-  const clips = [
-    { cut: { index: 1 }, montageStartSeconds: 0, montageEndSeconds: 2 },
-    { cut: { index: 2 }, montageStartSeconds: 2.9, montageEndSeconds: 5 }
-  ];
-  const assigned = assignAsrCues([
-    { since: 2.2, until: 3.1, obText: "starts in gap" },
-    { since: 2.2, until: 2.6, obText: "gap only" },
-    { since: 4.8, until: 5.4, obText: "trails into gap" }
-  ], clips);
-  assert.ok(assigned.ambiguousCutIds.has(1));
-  assert.ok(assigned.ambiguousCutIds.has(2));
-  assert.ok(assigned.gapCutIds.has(1));
-  assert.ok(assigned.gapCutIds.has(2));
-  assert.ok(assigned.assigned.get(2)[0].crossesMontageGap);
-  assert.ok(assigned.assigned.get(2)[1].crossesMontageGap);
-});
-
 test("preparation extracts only selected clips and writes a parser-readable manifest", async (t) => {
   const directory = await makeTempDirectory(t);
   const audioFile = path.join(directory, "source.wav");
@@ -231,7 +357,10 @@ test("preparation extracts only selected clips and writes a parser-readable mani
   const montageFile = path.join(directory, "selected.wav");
   const manifestFile = path.join(directory, "selected.series.pya");
   const reportRequestFile = path.join(directory, "report-request.pya");
-  const asrCaptionsFile = path.join(directory, "asr.srt");
+  const fullTrackAsrFile = path.join(directory, "full-track.srt");
+  const transcriptManifestFile = path.join(directory, "transcript-manifest.pya");
+  const activityReportFile = path.join(directory, "activity-report.pya");
+  const missingCutProposalsFile = path.join(directory, "missing-cuts.pya");
   const reportFile = path.join(directory, "report.pya");
   const clipDirectory = path.join(directory, "clips");
   await fs.writeFile(audioFile, Buffer.from("fake-source-audio"));
@@ -248,7 +377,10 @@ test("preparation extracts only selected clips and writes a parser-readable mani
     montageFile,
     manifestFile,
     reportRequestFile,
-    asrCaptionsFile,
+    fullTrackAsrFile,
+    transcriptManifestFile,
+    activityReportFile,
+    missingCutProposalsFile,
     reportFile,
     candidateCaptionsFile: "",
     candidateCutsFile: "",
@@ -266,7 +398,8 @@ test("preparation extracts only selected clips and writes a parser-readable mani
     concatAudioFiles: async ({ clips, outputFile }) => {
       assert.equal(clips.length, 1);
       await fs.writeFile(outputFile, Buffer.from("prepared-audio"));
-    }
+    },
+    ...activityAdapters(activityFixture("near-silence", 10))
   });
 
   assert.equal(result.clips.length, 1);
@@ -276,9 +409,54 @@ test("preparation extracts only selected clips and writes a parser-readable mani
   const manifest = await pyaFileToJson(manifestFile);
   assert.equal(manifest.index["audit prepared selected cut ids"].raw.ob.ve.values[0], 2);
   assert.equal(manifest.index["audit prepared cut 002 expected lyric"].ob, "ready now");
+  assert.equal(manifest.index["audit prepared cut 002 ASR transcript file"].ob, path.join(path.dirname(manifestFile), "transcripts", path.basename(result.clips[0].clipFile, ".wav") + ".srt"));
+  assert.equal(manifest.index["audit prepared cut 002 source start seconds"].ob, 3);
   const reportRequest = await pyaFileToJson(reportRequestFile);
   assert.equal(reportRequest.index["audit operation"].ob, "report");
-  assert.equal(reportRequest.index["audit ASR captions file"].ob, asrCaptionsFile);
+  const parsedReportRequest = readAuditRequest(reportRequest);
+  assert.equal(parsedReportRequest.activityReportFile, activityReportFile);
+  assert.match(reportRequest.index["audit full track ASR captions file"].ob, /full-track-[a-f0-9]{10}\.srt$/u);
+  assert.ok(reportRequest.index["audit transcript manifest file"].ob.endsWith("transcript-manifest.pya"));
+  const hearBatch = await fs.readFile(path.join(path.dirname(manifestFile), "hear-batch.pya"), "utf8");
+  assert.match(hearBatch, /from filename ".*source\.wav" become wo srt to filename .*full-track-[a-f0-9]{10}\.srt/u);
+  assert.match(hearBatch, /hear backend default ob text "qwen"/u);
+  assert.match(hearBatch, /transcripts.*\.srt/u);
+});
+
+test("all-scope preparation extracts every source lyric cut", async (t) => {
+  const directory = await makeTempDirectory(t);
+  const audioFile = path.join(directory, "source.wav");
+  const cutsFile = path.join(directory, "cuts.series.pya");
+  const montageFile = path.join(directory, "all.wav");
+  const manifestFile = path.join(directory, "all.series.pya");
+  await fs.writeFile(audioFile, Buffer.from("fake-source-audio"));
+  await fs.writeFile(cutsFile, sourceItinerary);
+  const extracted = [];
+
+  const result = await prepareSelectedAudio({
+    audioFile,
+    cutsFile,
+    scope: "all",
+    selectedCutIds: [],
+    analysisPadSeconds: 0.4,
+    gapSeconds: 0.9,
+    clipDirectory: path.join(directory, "clips"),
+    manifestFile
+  }, {
+    probeAudioDurationSeconds: async (filename) => filename === audioFile ? 10 : 1.8,
+    renderAudioChunk: async ({ outputPath, startSeconds, durationSeconds }) => {
+      extracted.push({ startSeconds, durationSeconds });
+      await fs.mkdir(path.dirname(outputPath), { recursive: true });
+      await fs.writeFile(outputPath, Buffer.alloc(64));
+    },
+    concatAudioFiles: async () => assert.fail("montage must remain optional for all-cut ASR")
+  });
+
+  assert.deepEqual(result.selectedCutIds, [1, 2]);
+  assert.equal(extracted.length, 2);
+  assert.deepEqual(result.clips.map((clip) => clip.cut.index), [1, 2]);
+  assert.equal(result.montageFile, "");
+  await assert.rejects(() => fs.stat(montageFile), { code: "ENOENT" });
 });
 
 test("preparation rejects nonexistent selected IDs before probing or extracting", async (t) => {
@@ -407,25 +585,26 @@ test("partial cached extracts are rejected and rendered again", async (t) => {
   assert.deepEqual((await fs.readdir(clipDirectory)).filter((name) => name.includes(".tmp-")), []);
 });
 
-test("report operation aligns Pyash hear SRT and writes separate review artifacts", async (t) => {
+test("report aligns local SRTs, drafts omitted lyrics, and seals transcript hashes", async (t) => {
   const directory = await makeTempDirectory(t);
   const audioFile = path.join(directory, "source.wav");
   const cutsFile = path.join(directory, "cuts.series.pya");
   const montageFile = path.join(directory, "selected.wav");
   const manifestFile = path.join(directory, "selected.series.pya");
   const clipDirectory = path.join(directory, "clips");
-  const asrCaptionsFile = path.join(directory, "asr.srt");
+  const fullTrackAsrBase = path.join(directory, "full-track.srt");
+  const transcriptManifestFile = path.join(directory, "transcript-manifest.pya");
+  const activityReportFile = path.join(directory, "activity-report.pya");
+  const missingCutProposalsFile = path.join(directory, "missing-cuts.series.pya");
   const reportFile = path.join(directory, "audit-report.pya");
   const candidateCaptionsFile = path.join(directory, "candidate.srt");
   const candidateCutsFile = path.join(directory, "candidate.series.pya");
   await fs.writeFile(audioFile, Buffer.from("fake-source-audio"));
   await fs.writeFile(cutsFile, sourceItinerary);
-  await fs.writeFile(asrCaptionsFile, [
-    "1\n00:00:00,200 --> 00:00:00,400\nready\n",
-    "2\n00:00:00,500 --> 00:00:00,700\nnow\n"
-  ].join("\n"));
+  const sourceAudioSnapshot = await fs.readFile(audioFile);
+  const sourceCutsSnapshot = await fs.readFile(cutsFile);
 
-  await prepareSelectedAudio({
+  const prepared = await prepareSelectedAudio({
     audioFile,
     cutsFile,
     selectedCutIds: [2],
@@ -433,19 +612,40 @@ test("report operation aligns Pyash hear SRT and writes separate review artifact
     gapSeconds: 0.9,
     clipDirectory,
     montageFile,
-    manifestFile
+    manifestFile,
+    fullTrackAsrFile: fullTrackAsrBase,
+    transcriptManifestFile,
+    activityReportFile,
+    missingCutProposalsFile
   }, {
     probeAudioDurationSeconds: async (filename) => filename === audioFile ? 10 : 1.8,
     renderAudioChunk: async ({ outputPath }) => {
       await fs.mkdir(path.dirname(outputPath), { recursive: true });
       await fs.writeFile(outputPath, Buffer.alloc(64));
     },
-    concatAudioFiles: async ({ outputFile }) => fs.writeFile(outputFile, Buffer.from("prepared-audio"))
+    concatAudioFiles: async ({ outputFile }) => fs.writeFile(outputFile, Buffer.from("prepared-audio")),
+    ...activityAdapters(activityFixture("vocal-likely", 10))
   });
+  await fs.writeFile(prepared.fullTrackAsrFile, [
+    "1\n00:00:01,200 --> 00:00:01,400\nI\n",
+    "2\n00:00:01,500 --> 00:00:01,700\nam\n",
+    "3\n00:00:03,050 --> 00:00:03,200\nready\n",
+    "4\n00:00:03,300 --> 00:00:03,500\nnow\n",
+    "5\n00:00:05,100 --> 00:00:05,250\nSing\n",
+    "6\n00:00:05,300 --> 00:00:05,400\na\n",
+    "7\n00:00:05,450 --> 00:00:05,700\nsong\n"
+  ].join("\n"));
+  await fs.writeFile(prepared.clips[0].transcriptFile, [
+    "1\n00:00:00,200 --> 00:00:00,400\nready\n",
+    "2\n00:00:00,500 --> 00:00:00,700\nnow\n"
+  ].join("\n"));
 
   const result = await reportAsrTiming({
     manifestFile,
-    asrCaptionsFile,
+    transcriptManifestFile,
+    fullTrackAsrFile: prepared.fullTrackAsrFile,
+    activityReportFile,
+    missingCutProposalsFile,
     reportFile,
     candidateCaptionsFile,
     candidateCutsFile,
@@ -458,27 +658,134 @@ test("report operation aligns Pyash hear SRT and writes separate review artifact
   assert.equal(result.results[0].alignment.exact, true);
   assert.ok(result.results[0].flags.includes("speech-spills-before-cut"));
   assert.ok(Math.abs(result.results[0].segments[0].start - 2.8) < 1e-9);
-  assert.equal(result.candidateCount, 1);
+  assert.equal(result.missingProposals.length, 1);
+  assert.equal(result.missingProposals[0].text, "Sing a song");
+  assert.equal(result.missingProposals[0].cut.index, 3);
+  assert.equal(result.candidateCount, 2);
   assert.equal((await pyaFileToJson(reportFile)).index["audit cut 002 expected lyric"].ob, "ready now");
   assert.match(await fs.readFile(candidateCaptionsFile, "utf8"), /00:00:02,700 --> 00:00:03,450/u);
   assert.match(await fs.readFile(candidateCutsFile, "utf8"), /candidate lyric cuts from timing audit/u);
-
-  await fs.writeFile(asrCaptionsFile, "1\n00:00:00,200 --> 00:00:00,400\nwrong\n\n2\n00:00:00,500 --> 00:00:00,700\nnow\n");
-  const rerun = await reportAsrTiming({
+  const drafts = await pyaFileToJson(missingCutProposalsFile);
+  assert.equal(drafts.index["audit missing cut proposal count"].ob, 1);
+  assert.equal(drafts.index["audit missing cut proposal 001 draft ASR text"].ob, "Sing a song");
+  assert.equal(drafts.index["audit missing cut proposal 001 proposed cut id"].ob, 3);
+  assert.equal((await pyaFileToJson(transcriptManifestFile)).index["audit transcript manifest status"].ob, "sealed");
+  assert.deepEqual(await fs.readFile(audioFile), sourceAudioSnapshot);
+  assert.deepEqual(await fs.readFile(cutsFile), sourceCutsSnapshot);
+  await fs.writeFile(prepared.clips[0].transcriptFile, "1\n00:00:00,200 --> 00:00:00,400\nchanged\n");
+  await assert.rejects(() => reportAsrTiming({
     manifestFile,
-    asrCaptionsFile,
+    transcriptManifestFile,
+    fullTrackAsrFile: prepared.fullTrackAsrFile,
+    activityReportFile,
+    missingCutProposalsFile,
     reportFile,
     candidateCaptionsFile,
-    candidateCutsFile,
-    leadInSeconds: 0.1,
-    tailOutSeconds: 0.15,
-    silenceToleranceSeconds: 0.75,
-    boundaryToleranceSeconds: 0.04
+    candidateCutsFile
+  }), /changed after sealing/u);
+});
+
+test("empty ASR keeps instrumental and silence spans unassigned", async (t) => {
+  const directory = await makeTempDirectory(t);
+  const audioFile = path.join(directory, "source.wav");
+  const cutsFile = path.join(directory, "cuts.series.pya");
+  const manifestFile = path.join(directory, "manifest.pya");
+  const fullTrackAsrBase = path.join(directory, "full-track.srt");
+  const transcriptManifestFile = path.join(directory, "transcript-manifest.pya");
+  const activityReportFile = path.join(directory, "activity-report.pya");
+  const missingCutProposalsFile = path.join(directory, "missing-cuts.pya");
+  const reportFile = path.join(directory, "report.pya");
+  const candidateCaptionsFile = path.join(directory, "candidate.srt");
+  const candidateCutsFile = path.join(directory, "candidate.series.pya");
+  await fs.writeFile(audioFile, Buffer.from("fake-source-audio"));
+  await fs.writeFile(cutsFile, sourceItinerary);
+  const activity = {
+    ...activityFixture("near-silence", 10),
+    frameCount: 3,
+    spans: [
+      { start: 0, end: 1, label: "near-silence", rmsDbfs: -80, pitchHz: 0, periodicity: 0, voiceScore: 0, spectralPeakCount: 0 },
+      { start: 1, end: 2.5, label: "music/no-vocal-likely", rmsDbfs: -20, pitchHz: 220, periodicity: 0.9, voiceScore: 0.1, spectralPeakCount: 2 },
+      { start: 2.5, end: 10, label: "uncertain", rmsDbfs: -25, pitchHz: 180, periodicity: 0.6, voiceScore: 0.2, spectralPeakCount: 2 }
+    ]
+  };
+  const prepared = await prepareSelectedAudio({
+    audioFile,
+    cutsFile,
+    selectedCutIds: [2],
+    analysisPadSeconds: 0.4,
+    gapSeconds: 0.9,
+    clipDirectory: path.join(directory, "clips"),
+    montageFile: path.join(directory, "selected.wav"),
+    manifestFile,
+    fullTrackAsrFile: fullTrackAsrBase,
+    transcriptManifestFile,
+    activityReportFile,
+    missingCutProposalsFile
+  }, {
+    probeAudioDurationSeconds: async (filename) => filename === audioFile ? 10 : 1.8,
+    renderAudioChunk: async ({ outputPath }) => fs.writeFile(outputPath, Buffer.alloc(64)),
+    concatAudioFiles: async ({ outputFile }) => fs.writeFile(outputFile, Buffer.from("prepared-audio")),
+    ...activityAdapters(activity)
   });
-  assert.equal(rerun.candidateCount, 0);
+  await fs.writeFile(prepared.fullTrackAsrFile, "");
+  await fs.writeFile(prepared.clips[0].transcriptFile, "");
+  const result = await reportAsrTiming({
+    manifestFile,
+    transcriptManifestFile,
+    fullTrackAsrFile: prepared.fullTrackAsrFile,
+    activityReportFile,
+    missingCutProposalsFile,
+    reportFile,
+    candidateCaptionsFile,
+    candidateCutsFile
+  });
+  assert.equal(result.missingProposals.length, 0);
+  assert.equal(result.candidateCount, 0);
+  assert.equal((await pyaFileToJson(missingCutProposalsFile)).index["audit missing cut proposal count"].ob, 0);
   assert.match(await fs.readFile(candidateCaptionsFile, "utf8"), /00:00:03,000 --> 00:00:04,000/u);
-  assert.doesNotMatch(await fs.readFile(candidateCaptionsFile, "utf8"), /00:00:02,700 --> 00:00:03,450/u);
-  assert.match(await fs.readFile(candidateCutsFile, "utf8"), /since num 3\.000 until num 4\.000/u);
+  const report = await pyaFileToJson(reportFile);
+  assert.equal(report.index["audit activity span 001 class"].ob, "near-silence");
+  assert.equal(report.index["audit activity span 002 class"].ob, "music/no-vocal-likely");
+  assert.equal(report.index["audit activity span 002 unassigned no-ASR interval"].ob, "true");
+  assert.equal(report.index["audit activity span 003 class"].ob, "uncertain");
+});
+
+test("report rejects activity data changed after preparation", async (t) => {
+  const directory = await makeTempDirectory(t);
+  const audioFile = path.join(directory, "source.wav");
+  const cutsFile = path.join(directory, "cuts.series.pya");
+  const manifestFile = path.join(directory, "manifest.pya");
+  const transcriptManifestFile = path.join(directory, "transcript-manifest.pya");
+  const activityReportFile = path.join(directory, "activity-report.pya");
+  await fs.writeFile(audioFile, Buffer.from("fake-source-audio"));
+  await fs.writeFile(cutsFile, sourceItinerary);
+  const prepared = await prepareSelectedAudio({
+    audioFile,
+    cutsFile,
+    selectedCutIds: [2],
+    analysisPadSeconds: 0.4,
+    gapSeconds: 0.9,
+    clipDirectory: path.join(directory, "clips"),
+    manifestFile,
+    transcriptManifestFile,
+    fullTrackAsrFile: path.join(directory, "full-track.srt"),
+    activityReportFile
+  }, {
+    probeAudioDurationSeconds: async (filename) => filename === audioFile ? 10 : 1.8,
+    renderAudioChunk: async ({ outputPath }) => fs.writeFile(outputPath, Buffer.alloc(64)),
+    concatAudioFiles: async () => {},
+    ...activityAdapters(activityFixture("vocal-likely", 10))
+  });
+  await fs.writeFile(prepared.fullTrackAsrFile, "");
+  await fs.writeFile(prepared.clips[0].transcriptFile, "");
+  await fs.appendFile(activityReportFile, "\n");
+  await assert.rejects(() => reportAsrTiming({
+    manifestFile,
+    transcriptManifestFile,
+    fullTrackAsrFile: prepared.fullTrackAsrFile,
+    activityReportFile,
+    reportFile: path.join(directory, "report.pya")
+  }), /activity report changed after preparation/u);
 });
 
 test("report rejects source audio or cuts changed after preparation", async (t) => {
@@ -486,12 +793,12 @@ test("report rejects source audio or cuts changed after preparation", async (t) 
   const audioFile = path.join(directory, "source.wav");
   const cutsFile = path.join(directory, "cuts.series.pya");
   const manifestFile = path.join(directory, "selected.series.pya");
-  const asrCaptionsFile = path.join(directory, "asr.srt");
+  const transcriptManifestFile = path.join(directory, "transcript-manifest.pya");
+  const activityReportFile = path.join(directory, "activity-report.pya");
   const reportFile = path.join(directory, "audit-report.pya");
   await fs.writeFile(audioFile, Buffer.from("fake-source-audio"));
   await fs.writeFile(cutsFile, sourceItinerary);
-  await fs.writeFile(asrCaptionsFile, "");
-  await prepareSelectedAudio({
+  const prepared = await prepareSelectedAudio({
     audioFile,
     cutsFile,
     selectedCutIds: [2],
@@ -499,16 +806,22 @@ test("report rejects source audio or cuts changed after preparation", async (t) 
     gapSeconds: 0.9,
     clipDirectory: path.join(directory, "clips"),
     montageFile: path.join(directory, "selected.wav"),
-    manifestFile
+    manifestFile,
+    transcriptManifestFile,
+    fullTrackAsrFile: path.join(directory, "full-track.srt"),
+    activityReportFile
   }, {
     probeAudioDurationSeconds: async (filename) => filename === audioFile ? 10 : 1.8,
     renderAudioChunk: async ({ outputPath }) => fs.writeFile(outputPath, Buffer.alloc(64)),
-    concatAudioFiles: async ({ outputFile }) => fs.writeFile(outputFile, Buffer.from("prepared-audio"))
+    concatAudioFiles: async ({ outputFile }) => fs.writeFile(outputFile, Buffer.from("prepared-audio")),
+    ...activityAdapters(activityFixture("vocal-likely", 10))
   });
   await fs.writeFile(cutsFile, sourceItinerary.replace("ready now", "changed now"));
   await assert.rejects(() => reportAsrTiming({
     manifestFile,
-    asrCaptionsFile,
+    transcriptManifestFile,
+    fullTrackAsrFile: prepared.fullTrackAsrFile,
+    activityReportFile,
     reportFile,
     candidateCaptionsFile: path.join(directory, "candidate.srt"),
     candidateCutsFile: path.join(directory, "candidate.series.pya")
@@ -516,17 +829,16 @@ test("report rejects source audio or cuts changed after preparation", async (t) 
   await assert.rejects(() => fs.access(reportFile), { code: "ENOENT" });
 });
 
-test("report rejects candidate output aliases without overwriting ASR captions", async (t) => {
+test("report rejects candidate output aliases without overwriting full-track ASR", async (t) => {
   const directory = await makeTempDirectory(t);
   const audioFile = path.join(directory, "source.wav");
   const cutsFile = path.join(directory, "cuts.series.pya");
   const manifestFile = path.join(directory, "selected.series.pya");
-  const asrCaptionsFile = path.join(directory, "asr.srt");
-  const originalAsr = "1\n00:00:00,200 --> 00:00:00,400\nready\n";
+  const transcriptManifestFile = path.join(directory, "transcript-manifest.pya");
+  const activityReportFile = path.join(directory, "activity-report.pya");
   await fs.writeFile(audioFile, Buffer.from("fake-source-audio"));
   await fs.writeFile(cutsFile, sourceItinerary);
-  await fs.writeFile(asrCaptionsFile, originalAsr);
-  await prepareSelectedAudio({
+  const prepared = await prepareSelectedAudio({
     audioFile,
     cutsFile,
     selectedCutIds: [2],
@@ -534,18 +846,26 @@ test("report rejects candidate output aliases without overwriting ASR captions",
     gapSeconds: 0.9,
     clipDirectory: path.join(directory, "clips"),
     montageFile: path.join(directory, "selected.wav"),
-    manifestFile
+    manifestFile,
+    transcriptManifestFile,
+    fullTrackAsrFile: path.join(directory, "full-track.srt"),
+    activityReportFile
   }, {
     probeAudioDurationSeconds: async (filename) => filename === audioFile ? 10 : 1.8,
     renderAudioChunk: async ({ outputPath }) => fs.writeFile(outputPath, Buffer.alloc(64)),
-    concatAudioFiles: async ({ outputFile }) => fs.writeFile(outputFile, Buffer.from("prepared-audio"))
+    concatAudioFiles: async ({ outputFile }) => fs.writeFile(outputFile, Buffer.from("prepared-audio")),
+    ...activityAdapters(activityFixture("vocal-likely", 10))
   });
+  const originalAsr = "1\n00:00:00,200 --> 00:00:00,400\nready\n";
+  await fs.writeFile(prepared.fullTrackAsrFile, originalAsr);
   await assert.rejects(() => reportAsrTiming({
     manifestFile,
-    asrCaptionsFile,
-    reportFile: asrCaptionsFile,
-    candidateCaptionsFile: path.join(directory, "candidate.srt"),
+    transcriptManifestFile,
+    fullTrackAsrFile: prepared.fullTrackAsrFile,
+    activityReportFile,
+    reportFile: path.join(directory, "audit-report.pya"),
+    candidateCaptionsFile: prepared.fullTrackAsrFile,
     candidateCutsFile: path.join(directory, "candidate.series.pya")
-  }), /report output path aliases ASR captions/u);
-  assert.equal(await fs.readFile(asrCaptionsFile, "utf8"), originalAsr);
+  }), /candidate captions output path aliases full-track ASR captions/u);
+  assert.equal(await fs.readFile(prepared.fullTrackAsrFile, "utf8"), originalAsr);
 });

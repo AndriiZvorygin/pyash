@@ -7,6 +7,28 @@ import { parse } from "../program/understand/index.mjs";
 import { interpret } from "../program/bridge/index.mjs";
 import { doRemember, forget, remember } from "../program/remember/index.mjs";
 import { state } from "../program/bridge/state.mjs";
+import { hear } from "../program/verbs/hear.mjs";
+
+test("Qwen SRT distinguishes explicit zero cues from failed responses", async () => {
+  forget();
+  const dir = await fs.mkdtemp(path.join(process.cwd(), "artifacts", "hear-srt-"));
+  const input = path.join(dir, "input.wav");
+  const output = path.join(dir, "output.srt");
+  await fs.writeFile(input, "audio");
+  const request = parse(`su name test transcript from filename "${input}" become wo srt to filename "${output}" be hear do`);
+  const invoke = (transcribeQwenChunkedFn) => hear(request, {
+    remember: name => name === "hear backend default" ? { ob: { text: "qwen" } } : undefined,
+    transcribeQwenChunkedFn
+  });
+  for (const payload of [undefined, {}, { transcript: "words" }, { transcript: "words", srt: "" }, { srt: "" }]) {
+    await assert.rejects(invoke(async () => payload), /hear defective/);
+  }
+  await assert.rejects(invoke(async () => { throw new Error("backend offline"); }), /backend offline/);
+  await assert.rejects(fs.stat(output), { code: "ENOENT" });
+  await invoke(async () => ({ srt: "", transcript: "" }));
+  assert.equal(await fs.readFile(output, "utf8"), "");
+  assert.equal(JSON.parse(await fs.readFile(`${output}.metadata.json`, "utf8")).backend, "qwen-comfyui");
+});
 
 async function run(line) {
   const sentence = parse(line);
@@ -26,6 +48,25 @@ test("hear become wo srt writes explicit output file with fixture", async () => 
     const srt = await fs.readFile(outputPath, "utf8");
     assert.match(srt, /1\n00:00:00,000 --> 00:00:02,000\nfirst line/u);
     assert.match(srt, /2\n00:00:02,000 --> 00:00:04,000\nsecond line/u);
+  } finally {
+    delete process.env.PYA_HEAR_FIXTURE;
+  }
+});
+
+test("hear become wo srt writes a zero-cue file for blank audio", async () => {
+  forget();
+  const dir = await fs.mkdtemp(path.join(process.cwd(), "artifacts", "hear-srt-"));
+  const inputPath = path.join(dir, "silent.wav");
+  const outputPath = path.join(dir, "silent.srt");
+  await fs.writeFile(inputPath, "fake-silent-audio", "utf8");
+  process.env.PYA_HEAR_FIXTURE = "[BLANK_AUDIO]";
+  try {
+    const result = await run(`su name silent transcript from filename "${inputPath}" become wo srt to filename "${outputPath}" be hear do`);
+    assert.equal(result?.value?.filename, outputPath);
+    assert.equal(await fs.readFile(outputPath, "utf8"), "");
+    const metadata = JSON.parse(await fs.readFile(`${outputPath}.metadata.json`, "utf8"));
+    assert.equal(metadata.format, "srt");
+    assert.equal(metadata.backend, "fixture");
   } finally {
     delete process.env.PYA_HEAR_FIXTURE;
   }

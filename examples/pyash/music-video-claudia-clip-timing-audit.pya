@@ -1,6 +1,3 @@
-exists su name hear backend default ob text "qwen" be default ya
-exists su name hear qwen chunk max seconds ob num 30 be default ya
-
 ob text "node command/music_video_lyric_timing_audit.mjs examples/pyash/music-video-claudia-clip-timing-audit-request.pya" be command do
-from filename "artifacts/music-video-claudia-clip-timing-audit/selected-audio.wav" become wo srt to filename "artifacts/music-video-claudia-clip-timing-audit/asr.srt" be hear do
+ob text "node command/run_pya_program.mjs artifacts/music-video-claudia-clip-timing-audit/hear-batch.pya" be command do
 ob text "node command/music_video_lyric_timing_audit.mjs artifacts/music-video-claudia-clip-timing-audit/report-request.pya" be command do
