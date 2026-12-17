@@ -21,9 +21,12 @@ for measured NVIDIA admission estimates see the
 | Apple Silicon macOS | `command/install-macos.sh` | Installs a user-scoped native Ollama and Housekeeper service; Docker and `sudo` are not used. See [Apple Silicon peer](#apple-silicon-peer). |
 | Kubernetes-managed runtime | [Kubernetes pilot guide](kubernetes/README.md) | Opt-in runtime integration for the documented K3s pilot. |
 
-The Housekeeper API uses port `18886` by default and has no authentication.
-Keep it on loopback or a trusted private/overlay network and restrict inbound
-access with the host firewall. Do not publish it to the public internet.
+The Housekeeper API uses port `18886` by default and is unauthenticated unless
+otherwise noted. The OpenAI-compatible `/v1` endpoints require a bearer token
+when `GPU_HOUSEKEEPER_OPENAI_API_KEY` is set; other Housekeeper routes remain
+unauthenticated. Keep the service on loopback or a trusted private/overlay
+network and restrict inbound access with the host firewall. Do not publish it
+to the public internet.
 
 ## Set up one Linux NVIDIA host
 
@@ -509,20 +512,21 @@ shared baseline; keep it within the smallest GPU's total memory.
 ### llama.cpp server
 
 Set `GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_URL` to the llama-server base URL to
-register the runtime. On Linux, the Housekeeper reaches loopback endpoints
-through its host-network helper; keep llama-server bound to loopback. The
-server must implement `/health`, `/v1/models`, and OpenAI Chat Completions.
-`/runtime/llama.cpp/models` reports its model IDs. Set
-`GPU_HOUSEKEEPER_LLAMACPP_API_KEY` only when the server requires bearer auth.
+register the runtime. On Linux, Housekeeper reaches host-loopback endpoints
+through its host-network helper. When `containerName` is set and the runtime
+shares a Compose network with Housekeeper, use its internal DNS name and do not
+publish its API port on the host. The server must implement `/health`,
+`/v1/models`, and OpenAI Chat Completions. `/runtime/llama.cpp/models` reports
+its model IDs. Set `GPU_HOUSEKEEPER_LLAMACPP_API_KEY` only when the server
+requires bearer auth.
 
 For lifecycle control, set `GPU_HOUSEKEEPER_LLAMACPP_CONTAINER` to a Docker
 container name; Housekeeper can then start it and stop it after the safe idle
 grace. A host process managed outside Docker remains queryable and GPU-admitted,
-but Housekeeper will not stop it. If the server is in Docker, publish its API
-on host loopback (for example `127.0.0.1:8082:8082`). Configure llama-server's
-GPU offload, such as `--n-gpu-layers`, when starting it. Chat jobs must declare
-an explicit `resourceRequest.vramRequiredMb`; Pyash uses
-`PYA_LLAMACPP_VRAM_REQUIRED_MB` for that value.
+but Housekeeper will not stop it. Configure llama-server's GPU offload, such as
+`--n-gpu-layers`, when starting it. Chat jobs must declare an explicit
+`resourceRequest.vramRequiredMb`; Pyash uses `PYA_LLAMACPP_VRAM_REQUIRED_MB`
+for that value.
 
 Housekeeper can also own a native server process with
 `GPU_HOUSEKEEPER_LLAMACPP_COMMAND` and `GPU_HOUSEKEEPER_LLAMACPP_ARGS`, where
@@ -530,6 +534,29 @@ the latter is a JSON array of `llama-server` arguments. The executable, model,
 and accelerator libraries must be available inside the Housekeeper container;
 in this mode its runtime URL should be `http://127.0.0.1:8082`. Leave the
 command unset to connect to an independently managed server.
+
+The Mriczo Swift replacement is the clean stock
+[JakeATX Qwen4 ATX 24 GB 4.6 bpw GGUF](https://huggingface.co/jakeatx/Swift-Qwen4-35B-A3B-ATX-24GB-4.6bpw-GGUF),
+based on [UkisAI Swift Qwen4](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B).
+It requires llamAmpere v0.8.2.2 or newer and uses the shared Qwen4 PLE table;
+the BF16 vision projector is mounted to preserve image/video support.
+
+### OpenAI-compatible Housekeeper endpoint
+
+When a local `llama.cpp` runtime is registered, Housekeeper exposes the
+`/v1/models` and `/v1/chat/completions` endpoints on port `18886`, serving model
+ID `qwen4`. Each chat request is submitted as a managed local
+`llama.cpp-chat` job and waits for its queued result. `stream: true` returns
+OpenAI SSE events. This façade uses the Housekeeper queue and admission gate; it
+is not the multi-host Strata `qwen4` pool. The LlamAmpere runtime is temporarily
+disabled while replacing weights; use Strata until it is re-enabled.
+
+For a DSH custom model provider, use base URL `http://mriczo:18886/v1`, protocol
+**OpenAI Chat Completions**, and model ID `qwen4`. In **Settings → Models → Add
+model provider → Custom model API**, a lowercase provider ID such as
+`mriczo-qwen4` is suitable. If `GPU_HOUSEKEEPER_OPENAI_API_KEY` is configured,
+enter that bearer key; otherwise the endpoint is unauthenticated. Restrict
+port `18886` to a trusted network in either case.
 
 On Apple Silicon, `command/install-macos.sh` accepts the same settings. Pass
 `GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_URL` with `GPU_HOUSEKEEPER_LLAMACPP_COMMAND`

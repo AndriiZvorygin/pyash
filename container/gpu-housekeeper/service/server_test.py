@@ -243,6 +243,150 @@ class HousekeeperServerConfigTests(unittest.TestCase):
     self.assertEqual(payload["options"]["num_ctx"], 32768)
 
 
+class HousekeeperOpenAIEndpointTests(unittest.TestCase):
+  def setUp(self):
+    self.previous_registry = server.Handler.runtime_registry
+    self.previous_host_id = server.Handler.host_id
+    server.Handler.runtime_registry = {
+      "llama.cpp": {
+        "runtimeName": "llama.cpp",
+        "runtimeUrl": "http://llamampere-qwen4:8082",
+        "containerName": "llamampere-qwen4",
+        "minimumVramRequiredMb": 22500,
+        "deviceId": "gpu0"
+      }
+    }
+    server.Handler.host_id = "mriczo"
+    self.listener = server.create_housekeeper_server("127.0.0.1", 0)
+    self.thread = threading.Thread(target=self.listener.serve_forever, daemon=True)
+    self.thread.start()
+    self.root = f"http://127.0.0.1:{self.listener.server_address[1]}"
+
+  def tearDown(self):
+    self.listener.shutdown()
+    self.listener.server_close()
+    self.thread.join(timeout=2)
+    server.Handler.runtime_registry = self.previous_registry
+    server.Handler.host_id = self.previous_host_id
+
+  def test_models_and_chat_completion_use_the_managed_queue(self):
+    completion = {
+      "id": "chatcmpl-test",
+      "object": "chat.completion",
+      "model": "backend-name",
+      "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}]
+    }
+    with patch.dict(os.environ, {"GPU_HOUSEKEEPER_OPENAI_API_KEY": ""}), \
+         patch.object(server, "startup_status", return_value={"ready": True}), \
+         patch.object(server, "submit_job", return_value={
+           "accepted": True, "remoteJobId": "job-openai", "forwarded": False
+         }) as submit_job, \
+         patch.object(server, "start_registered_job") as start_job, \
+         patch.object(server, "wait_job_status", return_value={
+           "status": "success", "result": completion
+         }) as wait_job:
+      with urlopen(f"{self.root}/v1/models", timeout=2) as response:
+        catalog = json.loads(response.read())
+      request = Request(
+        f"{self.root}/v1/chat/completions",
+        data=json.dumps({
+          "model": "qwen4",
+          "messages": [{"role": "user", "content": "hello"}],
+          "temperature": 0.2
+        }).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST"
+      )
+      with urlopen(request, timeout=2) as response:
+        result = json.loads(response.read())
+
+    self.assertEqual(catalog["data"][0]["id"], "qwen4")
+    self.assertEqual(result["model"], "qwen4")
+    self.assertEqual(result["choices"][0]["message"]["content"], "hello")
+    submitted = submit_job.call_args.args[0]
+    self.assertEqual(submitted["runtimeName"], "llama.cpp")
+    self.assertEqual(submitted["profileName"], "qwen4")
+    self.assertEqual(submitted["targetHostId"], "mriczo")
+    self.assertEqual(submitted["jobSpec"]["kind"], "llama.cpp-chat")
+    self.assertEqual(submitted["jobSpec"]["resourceRequest"], {"vramRequiredMb": 22500, "deviceId": "gpu0"})
+    self.assertEqual(submitted["jobSpec"]["payload"]["model"], "qwen4")
+    self.assertFalse(submitted["jobSpec"]["payload"]["stream"])
+    self.assertEqual(submitted["jobSpec"]["payload"]["temperature"], 0.2)
+    start_job.assert_called_once_with("job-openai", server.Handler.runtime_registry)
+    wait_job.assert_called_once_with("job-openai", timeout_ms=25000)
+
+  def test_streaming_completion_forwards_queued_sse_chunks(self):
+    chunks = [
+      {"object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"content": "hi"}, "finish_reason": None}]},
+      {"object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+    ]
+    statuses = [
+      {"status": "running", "chunks": [chunks[0]]},
+      {"status": "success", "chunks": [chunks[1]], "result": {"choices": []}}
+    ]
+    with patch.dict(os.environ, {"GPU_HOUSEKEEPER_OPENAI_API_KEY": ""}), \
+         patch.object(server, "startup_status", return_value={"ready": True}), \
+         patch.object(server, "submit_job", return_value={
+           "accepted": True, "remoteJobId": "job-openai-stream", "forwarded": False
+         }) as submit_job, \
+         patch.object(server, "start_registered_job"), \
+         patch.object(server, "wait_job_status", side_effect=statuses) as wait_job:
+      request = Request(
+        f"{self.root}/v1/chat/completions",
+        data=json.dumps({
+          "model": "qwen4",
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream": True
+        }).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST"
+      )
+      with urlopen(request, timeout=2) as response:
+        body = response.read().decode()
+
+    self.assertIn("text/event-stream", response.headers.get("Content-Type", ""))
+    events = [line[6:] for line in body.splitlines() if line.startswith("data: ")]
+    parsed = [json.loads(event) for event in events if event != "[DONE]"]
+    self.assertEqual(parsed[0]["choices"][0]["delta"]["role"], "assistant")
+    self.assertEqual(parsed[1]["choices"][0]["delta"]["content"], "hi")
+    self.assertEqual(parsed[-1]["choices"][0]["finish_reason"], "stop")
+    self.assertTrue(all(event["model"] == "qwen4" for event in parsed))
+    self.assertTrue(submit_job.call_args.args[0]["jobSpec"]["payload"]["stream"])
+    self.assertEqual([call.kwargs["after"] for call in wait_job.call_args_list], [0, 1])
+    self.assertEqual(events[-1], "[DONE]")
+
+  def test_openai_endpoint_checks_configured_bearer_token(self):
+    with patch.dict(os.environ, {"GPU_HOUSEKEEPER_OPENAI_API_KEY": "test-secret"}):
+      with self.assertRaises(HTTPError) as rejected:
+        urlopen(f"{self.root}/v1/models", timeout=2)
+      self.assertEqual(rejected.exception.code, 401)
+      self.assertIn("invalid_api_key", rejected.exception.read().decode())
+      request = Request(f"{self.root}/v1/models", headers={"Authorization": "Bearer test-secret"})
+      with urlopen(request, timeout=2) as response:
+        catalog = json.loads(response.read())
+    self.assertEqual(catalog["data"][0]["id"], "qwen4")
+
+  def test_terminal_job_still_returns_unread_openai_stream_chunks(self):
+    remote_job_id = "job-openai-final-chunk"
+    chunk = {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+    with server._LOCK:
+      server._JOBS[remote_job_id] = {
+        "remoteJobId": remote_job_id,
+        "runtimeName": "llama.cpp",
+        "profileName": "qwen4",
+        "status": "success",
+        "result": {"choices": []}
+      }
+      server._JOB_CHUNKS[remote_job_id] = server.OrderedDict([(0, chunk)])
+    try:
+      status = server.wait_job_status(remote_job_id, timeout_ms=0, after=0)
+    finally:
+      with server._LOCK:
+        server._JOBS.pop(remote_job_id, None)
+        server._JOB_CHUNKS.pop(remote_job_id, None)
+    self.assertEqual(status["chunks"], [chunk])
+
+
 class HousekeeperDurableQueueTests(unittest.TestCase):
   def setUp(self):
     self.original_pya_dir = os.environ.get("GPU_HOUSEKEEPER_PYA_DIR")
@@ -3718,6 +3862,97 @@ class HousekeeperLlamaCppTests(unittest.TestCase):
     self.assertEqual(entry["minimumVramRequiredMb"], 8000)
     self.assertEqual(entry["activityProbe"], "llama.cpp-housekeeper")
     self.assertEqual(entry["dischargeKind"], "")
+
+  def test_llama_cpp_runtime_registers_dedicated_container_actions(self):
+    raw = json.dumps([{
+      "runtimeName": "llama.cpp",
+      "runtimeMode": "llama.cpp-openai",
+      "runtimeUrl": "http://llamampere-qwen4:8082",
+      "containerName": "llamampere-qwen4",
+      "defaultContextLength": 262144
+    }])
+    with patch.dict(os.environ, {
+      "GPU_HOUSEKEEPER_RUNTIME_REGISTRY": raw,
+      "GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_URL": "http://llamampere-qwen4:8082",
+      "GPU_HOUSEKEEPER_LLAMACPP_CONTAINER": "llamampere-qwen4",
+      "GPU_HOUSEKEEPER_LLAMACPP_COMMAND": "",
+      "GPU_HOUSEKEEPER_LLAMACPP_ARGS": "[]"
+    }):
+      entry = server.load_runtime_registry()["llama.cpp"]
+
+    self.assertEqual(entry["containerName"], "llamampere-qwen4")
+    self.assertEqual(entry["beginAction"], ["start", "llamampere-qwen4"])
+    self.assertEqual(entry["stopAction"], ["stop", "llamampere-qwen4"])
+    self.assertEqual(entry["defaultContextLength"], 262144)
+    self.assertNotEqual(entry.get("actionDriver"), "native-process")
+
+  def test_llama_cpp_container_endpoint_uses_compose_network_directly(self):
+    class FakeResponse:
+      def __enter__(self):
+        return self
+
+      def __exit__(self, *_args):
+        return None
+
+      def read(self):
+        return b'{"status":"ok"}'
+
+    runtime_entry = {
+      "runtimeName": "llama.cpp",
+      "runtimeUrl": "http://llamampere-qwen4:8082",
+      "containerName": "llamampere-qwen4"
+    }
+    with patch.dict(os.environ, {"GPU_HOUSEKEEPER_LLAMACPP_API_KEY": ""}), \
+         patch.object(server, "urlopen", return_value=FakeResponse()) as urlopen, \
+         patch.object(server, "run_docker") as run_docker:
+      result = server.request_llama_cpp_json("/health", None, runtime_entry=runtime_entry)
+
+    self.assertEqual(result, {"status": "ok"})
+    self.assertEqual(urlopen.call_args.args[0].full_url, "http://llamampere-qwen4:8082/health")
+    run_docker.assert_not_called()
+
+  def test_llama_cpp_container_streams_openai_chunks_to_the_managed_job(self):
+    class FakeResponse:
+      def __enter__(self):
+        return self
+
+      def __exit__(self, *_args):
+        return False
+
+      def __iter__(self):
+        events = [
+          {"id": "upstream", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}]},
+          {"id": "upstream", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"content": "hello"}, "finish_reason": None}]},
+          {"id": "upstream", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+        ]
+        for event in events:
+          yield f"data: {json.dumps(event)}\n".encode()
+          yield b"\n"
+        yield b"data: [DONE]\n"
+        yield b"\n"
+
+    seen = []
+    runtime_entry = {
+      "runtimeName": "llama.cpp",
+      "runtimeUrl": "http://llamampere-qwen4:8082",
+      "containerName": "llamampere-qwen4"
+    }
+    with patch.dict(os.environ, {"GPU_HOUSEKEEPER_LLAMACPP_API_KEY": ""}), \
+         patch.object(server._JOB_CONTEXT, "on_chunk", seen.append, create=True), \
+         patch.object(server, "urlopen", return_value=FakeResponse()) as urlopen:
+      result = server.request_llama_cpp_json(
+        "/v1/chat/completions",
+        {"model": "qwen4", "messages": [{"role": "user", "content": "hello"}], "stream": True},
+        runtime_entry=runtime_entry
+      )
+
+    self.assertEqual(urlopen.call_args.args[0].get_header("Accept"), "text/event-stream")
+    sent_payload = json.loads(urlopen.call_args.args[0].data)
+    self.assertTrue(sent_payload["stream"])
+    self.assertEqual(len(seen), 3)
+    self.assertEqual(seen[1]["choices"][0]["delta"]["content"], "hello")
+    self.assertEqual(result["choices"][0]["message"]["content"], "hello")
+    self.assertEqual(result["choices"][0]["finish_reason"], "stop")
 
   def test_llama_cpp_catalog_reads_openai_model_ids(self):
     entry = {"runtimeName": "llama.cpp", "runtimeUrl": "http://127.0.0.1:8082"}

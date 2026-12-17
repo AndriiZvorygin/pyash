@@ -1,4 +1,62 @@
 services:
+  llamampere-qwen4:
+    container_name: llamampere-qwen4
+    image: liberit/gpu-housekeeper:latest
+    entrypoint: ["/opt/llamampere/llama-server"]
+    command:
+      - --model
+      - /models/qwen4-swift/Swift-Qwen4-35B-A3B-ATX-24GB-4.6bpw.gguf
+      - --alias
+      - qwen4
+      - --ple
+      - /models/qwen4-swift/qwen4_ple_q8_0.gguf
+      - --mmproj
+      - /models/qwen4-swift/mmproj-Qwen4-35B-A3B-BF16.gguf
+      - --preset
+      - auto
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8082"
+      - --ctx-size
+      - "262144"
+      - --kv-tier
+      - auto
+      - --n-gpu-layers
+      - all
+      - --parallel
+      - "1"
+      - --flash-attn
+      - on
+      - --no-webui
+    networks:
+      - default
+    expose:
+      - "8082"
+    restart: unless-stopped
+    runtime: nvidia
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    environment:
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+    volumes:
+      - type: bind
+        source: ${GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_DIR:-/tmp}
+        target: /opt/llamampere
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${GPU_HOUSEKEEPER_QWEN4_MODEL_DIR:-/tmp}
+        target: /models/qwen4-swift
+        read_only: true
+        bind:
+          create_host_path: false
   gpu-housekeeper:
     container_name: gpu-housekeeper
     build:
@@ -12,6 +70,9 @@ services:
       - default
       - ollama
       - comfyui
+    depends_on:
+      llamampere-qwen4:
+        condition: service_started
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python3", "-c", "import json,urllib.request; response=urllib.request.urlopen('http://127.0.0.1:18886/health', timeout=4); assert json.load(response).get('ready') is True"]
@@ -45,6 +106,7 @@ services:
       - GPU_HOUSEKEEPER_QWEN4_RUNTIME=${GPU_HOUSEKEEPER_QWEN4_RUNTIME:-}
       - GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_URL=${GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_URL:-}
       - GPU_HOUSEKEEPER_LLAMACPP_API_KEY=${GPU_HOUSEKEEPER_LLAMACPP_API_KEY:-}
+      - GPU_HOUSEKEEPER_OPENAI_API_KEY=${GPU_HOUSEKEEPER_OPENAI_API_KEY:-}
       - GPU_HOUSEKEEPER_LLAMACPP_CONTAINER=${GPU_HOUSEKEEPER_LLAMACPP_CONTAINER:-}
       - GPU_HOUSEKEEPER_LLAMACPP_COMMAND=${GPU_HOUSEKEEPER_LLAMACPP_COMMAND:-}
       - GPU_HOUSEKEEPER_LLAMACPP_ARGS=${GPU_HOUSEKEEPER_LLAMACPP_ARGS:-[]}
@@ -100,18 +162,6 @@ services:
       - type: bind
         source: ../../../configure
         target: /run/pyash/configure
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_DIR:-/tmp}
-        target: /opt/llamampere
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${GPU_HOUSEKEEPER_QWEN4_MODEL_DIR:-/tmp}
-        target: /models/qwen4-swift
         read_only: true
         bind:
           create_host_path: false

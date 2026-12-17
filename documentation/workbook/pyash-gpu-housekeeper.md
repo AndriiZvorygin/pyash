@@ -59,12 +59,57 @@ setup and host-specific URLs.
 For another complete text-duty source example, see
 [`teaching-video-gpu-queue-mind-duty.pya`](../../examples/pyash/teaching-video-gpu-queue-mind-duty.pya).
 
-## Multi-host Qwen4 Strata pool
+## Use Swift Qwen4 through Housekeeper
 
-The Qwen4 pool is a Strata runtime selected by the logical alias `qwen4`. A
-plain-text `gpu mind` duty defaults to the Ollama runtime; it does not select
-this pool. For an explicit pool duty, provide a Strata chat job spec with both
-`profileName` and `payload.model` set to `qwen4`:
+When enabled on Mriczo, LlamAmpere runs in its own `llamampere-qwen4` container.
+Its API is private to the Compose network; agents must submit work to GPU
+Housekeeper and must not call the runtime endpoint directly. The replacement
+artifact is JakeATX's clean stock Swift Qwen4 ATX 24 GB 4.6 bpw build, based on
+UkisAI's `Swift-Qwen4-35B-A3B`. It uses the shared Qwen4 PLE table; the BF16
+`mmproj` companion is mounted for image/video requests. While this runtime is
+disabled for weight replacement, local Qwen4 requests route to Strata. To target
+the local Swift runtime once re-enabled, submit an explicit `llama.cpp-chat` job
+with alias `qwen4`:
+
+```pyash
+su name "qwen4" ob text "{\"runtimeName\":\"llama.cpp\",\"profileName\":\"qwen4\",\"kind\":\"llama.cpp-chat\",\"payload\":{\"model\":\"qwen4\",\"messages\":[{\"role\":\"user\",\"content\":\"Explain the requested topic.\"}],\"stream\":false}}" vyah start future be gpu mind do
+
+accordingto text "qwen4" during num 1800000 vyah await be gpu do
+```
+
+Point the worker at Mriczo's Housekeeper (`PYA_GPU_HOUSEKEEPER_URL=http://mriczo:18886`)
+when you need to target Swift specifically. Do not point an agent at port `8082`;
+that is private to the runtime and Housekeeper network. Housekeeper owns
+admission, durable queueing, and runtime health control.
+
+## OpenAI-compatible client access
+
+Once the local `llama.cpp` runtime is enabled, OpenAI-compatible clients can use
+Housekeeper's `/v1` façade instead of calling the runtime container. Set the base
+URL to `http://mriczo:18886/v1`, use model ID `qwen4`, and send chat requests to
+`/chat/completions`. Housekeeper converts each request into a managed
+`llama.cpp-chat` job, waits for the queue result, and supports SSE responses
+when `stream` is `true`. The runtime's port `8082` remains unpublished on the
+host.
+
+If `GPU_HOUSEKEEPER_OPENAI_API_KEY` is configured, send it as a bearer token.
+When it is unset, this endpoint is unauthenticated like the other Housekeeper
+routes; keep port `18886` restricted to a trusted network. During the replacement
+window the OpenAI façade is not available because the LlamAmpere runtime is
+disabled.
+
+To add it to DSH, open **Settings → Models → Add model provider → Custom model
+API**, set provider ID `mriczo-qwen4`, base URL `http://mriczo:18886/v1`, and API
+protocol **OpenAI Chat Completions**, then add model ID `qwen4`. Enter the bearer
+key only if the Housekeeper key is configured. The model then appears in DSH's
+ordinary model picker.
+
+## Multi-host Qwen4 pool
+
+The multi-host pool uses the logical alias `qwen4`. A plain-text `gpu mind`
+duty defaults to the Ollama runtime; it does not select this pool. For an
+explicit pool duty, submit a Strata-compatible chat job with both `profileName`
+and `payload.model` set to `qwen4`:
 
 ```pyash
 su name "teaching video message duty" ob text "{\"runtimeName\":\"strata\",\"profileName\":\"qwen4\",\"kind\":\"strata-chat\",\"payload\":{\"model\":\"qwen4\",\"messages\":[{\"role\":\"user\",\"content\":\"In one sentence, explain what the Qwen4 pool does.\"}],\"stream\":false}}" vyah start future be gpu mind do
@@ -72,8 +117,10 @@ su name "teaching video message duty" ob text "{\"runtimeName\":\"strata\",\"pro
 accordingto text "teaching video message duty" during num 1800000 vyah await be gpu do
 ```
 
-`runtimeName` and `kind` select the managed Strata chat path; Housekeeper
-resolves the logical `qwen4` request to each eligible host's exact model ID.
+`runtimeName` and `kind` select the pool's Strata-compatible request contract.
+When enabled, Mriczo maps local Qwen4 work to the Swift `llama.cpp` container;
+during the replacement window it routes local Qwen4 to Strata instead. Other
+eligible peers may serve their configured Strata model.
 
 This submits one real managed inference. The GPU worker must already be running
 for the same `world`, with a reachable entry Housekeeper configured as shown
@@ -101,8 +148,7 @@ GPU_HOUSEKEEPER_STRATA_MODEL_ALIASES='{"qwen4":"<exact-strata-model-id>"}'
 The alias resolves to that host's exact model ID, so variants/quantizations may
 differ. Keep the request name exactly `qwen4`; do not pin `qwen4-<host>`, set a
 preferred residence, or include `housekeeperTargetHostId` when you want pool
-balancing. This example uses Strata, not the separate `qwen4_fast` runtime or
-Ollama.
+balancing. This example uses the Housekeeper-managed Qwen4 pool, not Ollama.
 Only peers advertising the alias are candidates; check that `/snapshot` reports
 the expected hosts before relying on the full pool.
 

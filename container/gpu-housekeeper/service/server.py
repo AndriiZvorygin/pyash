@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 import copy
 from collections import OrderedDict, deque
 from hashlib import sha256
+import hmac
 import http.client
 import ipaddress
 import json
@@ -1441,6 +1442,38 @@ def read_json_body(handler: BaseHTTPRequestHandler) -> Dict[str, Any]:
   if isinstance(payload, dict):
     return payload
   return {}
+
+
+def openai_error_payload(message: str, error_type: str = "invalid_request_error", code: Optional[str] = None) -> Dict[str, Any]:
+  error = {"message": normalize_text(message), "type": error_type}
+  if code:
+    error["code"] = code
+  return {"error": error}
+
+
+def openai_api_authorized(handler: BaseHTTPRequestHandler) -> bool:
+  expected = normalize_text(os.environ.get("GPU_HOUSEKEEPER_OPENAI_API_KEY"))
+  if not expected:
+    return True
+  authorization = normalize_text(handler.headers.get("Authorization"))
+  scheme, separator, token = authorization.partition(" ")
+  return bool(
+    separator
+    and scheme.lower() == "bearer"
+    and hmac.compare_digest(token.strip(), expected)
+  )
+
+
+def openai_model_catalog(runtime_registry: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+  models = []
+  if "llama.cpp" in runtime_registry:
+    models.append({
+      "id": "qwen4",
+      "object": "model",
+      "created": 0,
+      "owned_by": "gpu-housekeeper"
+    })
+  return {"object": "list", "data": models}
 
 
 def parse_nvidia_smi() -> Dict[str, Any]:
@@ -5182,17 +5215,23 @@ def wait_job_status(remote_job_id: str, timeout_ms: int = 20000, after: Optional
     # Capture the wakeup and cursor under the same lock as the producer.
     with _LOCK:
       job = _JOBS.get(remote_job_id)
-      if not job or job.get("status") in {"success", "fail", "cancelled"}:
+      if not job:
         break
       forwarded = job.get("forwarded")
+      terminal = job.get("status") in {"success", "fail", "cancelled"}
       if not forwarded:
         window = _JOB_CHUNKS.get(remote_job_id)
         if after is not None and window and after in window:
           chunks = [window[i] for i in range(after, next(reversed(window)) + 1)]
           break
+      if not terminal and not forwarded:
         event = _JOB_STATUS_EVENTS.get(remote_job_id)
         if event is None or event.is_set():
           event = _JOB_STATUS_EVENTS[remote_job_id] = threading.Event()
+    if terminal:
+      if forwarded and after is not None:
+        chunks = refresh_forwarded_job(remote_job_id, 0, after)
+      break
     remaining = deadline - time.monotonic()
     if forwarded:
       chunks = refresh_forwarded_job(remote_job_id, max(0, int(remaining * 1000)), after)
@@ -7342,8 +7381,8 @@ def merge_strata_stream_delta(message: Dict[str, Any], delta: Dict[str, Any]) ->
       message[key] = copy.deepcopy(value)
 
 
-def strata_stream_response(lines, on_chunk) -> Dict[str, Any]:
-  """Forward Strata OpenAI SSE chunks and assemble the ordinary Chat Completions result."""
+def openai_stream_response(lines, on_chunk, runtime_name: str = "OpenAI") -> Dict[str, Any]:
+  """Forward OpenAI SSE chunks and assemble the ordinary Chat Completions result."""
   metadata: Dict[str, Any] = {}
   choices: Dict[int, Dict[str, Any]] = {}
   usage = None
@@ -7354,13 +7393,13 @@ def strata_stream_response(lines, on_chunk) -> Dict[str, Any]:
     try:
       chunk = json.loads(data)
     except (TypeError, json.JSONDecodeError) as err:
-      raise RuntimeError("Strata returned invalid OpenAI streaming JSON") from err
+      raise RuntimeError(f"{runtime_name} returned invalid OpenAI streaming JSON") from err
     if not isinstance(chunk, dict):
-      raise RuntimeError("Strata OpenAI streaming event must be a JSON object")
+      raise RuntimeError(f"{runtime_name} OpenAI streaming event must be a JSON object")
     if chunk.get("error"):
       error = chunk["error"]
       detail = normalize_text(error.get("message") if isinstance(error, dict) else error)
-      raise RuntimeError(f"Strata streaming request failed: {detail or 'upstream error'}")
+      raise RuntimeError(f"{runtime_name} streaming request failed: {detail or 'upstream error'}")
 
     event_count += 1
     on_chunk(chunk)
@@ -7401,9 +7440,9 @@ def strata_stream_response(lines, on_chunk) -> Dict[str, Any]:
             target_logprobs[key] = copy.deepcopy(value)
 
   if not event_count:
-    raise RuntimeError("Strata returned an empty OpenAI streaming response")
+    raise RuntimeError(f"{runtime_name} returned an empty OpenAI streaming response")
   if not choices or any(choice["finish_reason"] is None for choice in choices.values()):
-    raise RuntimeError("incomplete Strata streaming response")
+    raise RuntimeError(f"incomplete {runtime_name} streaming response")
   response: Dict[str, Any] = {**metadata, "object": "chat.completion"}
   response["choices"] = [
     {"index": index, **choice}
@@ -7447,7 +7486,7 @@ def request_strata_json(pathname: str, payload: Optional[Dict[str, Any]] = None,
     try:
       with urlopen(request, timeout=max(1, int(timeout_sec))) as response:
         if streaming:
-          return strata_stream_response(response, callback)
+          return openai_stream_response(response, callback, "Strata")
         raw = response.read().decode("utf-8")
     except HTTPError as err:
       detail = err.read().decode("utf-8", errors="replace")
@@ -7687,7 +7726,22 @@ def request_llama_cpp_json(
   """Call the configured llama.cpp server's OpenAI-compatible HTTP API."""
   url = f"{llama_cpp_runtime_url(runtime_entry)}/{pathname.lstrip('/')}"
   method = "GET" if payload is None else "POST"
-  body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+  direct_access = (
+    accelerator_memory_backend() == "apple-unified"
+    or normalize_text((runtime_entry or {}).get("actionDriver")).lower() == "native-process"
+    or normalize_text((runtime_entry or {}).get("containerName"))
+  )
+  callback = getattr(_JOB_CONTEXT, "on_chunk", None)
+  request_payload = dict(payload) if isinstance(payload, dict) else payload
+  streaming = bool(
+    request_payload
+    and request_payload.get("stream") is True
+    and callable(callback)
+    and direct_access
+  )
+  if isinstance(request_payload, dict) and request_payload.get("stream") is True and not streaming:
+    request_payload["stream"] = False
+  body = json.dumps(request_payload, ensure_ascii=False, separators=(",", ":"))
   api_key = normalize_text(os.environ.get("GPU_HOUSEKEEPER_LLAMACPP_API_KEY"))
 
   def parse_response(raw: str) -> Dict[str, Any]:
@@ -7703,11 +7757,10 @@ def request_llama_cpp_json(
       raise RuntimeError(f"llama.cpp API request failed ({status}): {detail or 'HTTP error'}")
     return response
 
-  if (
-    accelerator_memory_backend() == "apple-unified"
-    or normalize_text((runtime_entry or {}).get("actionDriver")).lower() == "native-process"
-  ):
+  if direct_access:
     headers = {"Content-Type": "application/json"}
+    if streaming:
+      headers["Accept"] = "text/event-stream"
     if api_key:
       headers["Authorization"] = f"Bearer {api_key}"
     request = Request(
@@ -7718,6 +7771,8 @@ def request_llama_cpp_json(
     )
     try:
       with urlopen(request, timeout=max(1, int(timeout_sec))) as response:
+        if streaming:
+          return openai_stream_response(response, callback, "llama.cpp")
         raw = response.read().decode("utf-8")
     except HTTPError as err:
       detail = err.read().decode("utf-8", errors="replace")
@@ -9784,7 +9839,7 @@ def execute_llama_cpp_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[
 
   request = dict(payload)
   request["model"] = model
-  request["stream"] = False
+  request["stream"] = payload.get("stream") is True and callable(getattr(_JOB_CONTEXT, "on_chunk", None))
   timeout_sec = int(job_spec.get("timeoutSec") or os.environ.get("LLAMACPP_RUNTIME_TIMEOUT_SEC", "1800"))
   result = request_llama_cpp_json(
     "/v1/chat/completions",
@@ -11082,7 +11137,177 @@ class Handler(BaseHTTPRequestHandler):
     finally:
       slots.release()
 
+  def write_openai_sse(self, payload: Any) -> bool:
+    try:
+      data = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+      self.wfile.write(f"data: {data}\n\n".encode("utf-8"))
+      self.wfile.flush()
+      return True
+    except OSError:
+      return False
+
+  def stream_openai_job(self, remote_job_id: str) -> None:
+    completion_id = f"chatcmpl-{uuid.uuid4().hex}"
+    created = int(time.time())
+    self.close_connection = True
+    self.send_response(200)
+    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+    self.send_header("Cache-Control", "no-cache")
+    self.send_header("Connection", "close")
+    self.end_headers()
+
+    def write_chunk(chunk: Dict[str, Any]) -> bool:
+      outgoing = copy.deepcopy(chunk)
+      outgoing["id"] = completion_id
+      outgoing["object"] = "chat.completion.chunk"
+      outgoing["created"] = created
+      outgoing["model"] = "qwen4"
+      return self.write_openai_sse(outgoing)
+
+    if not write_chunk({
+      "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}]
+    }):
+      return
+
+    cursor = 0
+    while True:
+      status = wait_job_status(remote_job_id, timeout_ms=25000, after=cursor)
+      if status is None:
+        self.write_openai_sse(openai_error_payload("Housekeeper lost the queued completion", "server_error"))
+        self.write_openai_sse("[DONE]")
+        return
+      chunks = status.get("chunks") if isinstance(status.get("chunks"), list) else []
+      for chunk in chunks:
+        cursor += 1
+        if isinstance(chunk, dict) and not write_chunk(chunk):
+          return
+
+      state = normalize_text(status.get("status")).lower()
+      if state in {"success", "fail", "cancelled"}:
+        if state == "success":
+          if cursor == 0:
+            result = status.get("result") if isinstance(status.get("result"), dict) else {}
+            choices = result.get("choices") if isinstance(result.get("choices"), list) else []
+            choice = choices[0] if choices and isinstance(choices[0], dict) else {}
+            message = choice.get("message") if isinstance(choice.get("message"), dict) else {}
+            if message:
+              write_chunk({"choices": [{
+                "index": 0,
+                "delta": message,
+                "finish_reason": choice.get("finish_reason") or "stop"
+              }]})
+          self.write_openai_sse("[DONE]")
+        else:
+          message = normalize_text(status.get("error", {}).get("message") if isinstance(status.get("error"), dict) else "")
+          self.write_openai_sse(openai_error_payload(message or status.get("message") or f"job {state}", "server_error"))
+          self.write_openai_sse("[DONE]")
+        return
+      if not chunks and not self.write_openai_sse(": keep-alive"):
+        return
+
+  def handle_openai_chat_completion(self) -> None:
+    if not openai_api_authorized(self):
+      json_response(
+        self, 401,
+        openai_error_payload("Invalid bearer token", "authentication_error", "invalid_api_key"),
+        headers={"WWW-Authenticate": "Bearer"}
+      )
+      return
+    startup = startup_status()
+    if not startup["ready"]:
+      json_response(
+        self, 503,
+        openai_error_payload("Housekeeper is restoring its durable queue", "server_error", "housekeeper_starting"),
+        headers={"Retry-After": "2"}
+      )
+      return
+
+    payload = read_json_body(self)
+    model = normalize_text(payload.get("model"))
+    if model != "qwen4":
+      json_response(self, 404, openai_error_payload(f"Model not found: {model or '(missing)'}", "invalid_request_error", "model_not_found"))
+      return
+    if not isinstance(payload.get("messages"), list) or not payload["messages"]:
+      json_response(self, 400, openai_error_payload("messages must be a non-empty array"))
+      return
+    if payload.get("stream") is not None and not isinstance(payload.get("stream"), bool):
+      json_response(self, 400, openai_error_payload("stream must be a boolean"))
+      return
+    if "llama.cpp" not in self.runtime_registry:
+      json_response(self, 503, openai_error_payload("Qwen4 runtime is not configured", "server_error", "runtime_unavailable"))
+      return
+
+    stream = payload.get("stream") is True
+    request_payload = dict(payload)
+    request_payload["model"] = "qwen4"
+    request_payload["stream"] = stream
+    runtime_entry = self.runtime_registry.get("llama.cpp") or {}
+    try:
+      vram_required_mb = max(0, int(runtime_entry.get("minimumVramRequiredMb") or 0))
+    except (TypeError, ValueError):
+      vram_required_mb = 0
+    resource_request = {}
+    if vram_required_mb:
+      resource_request = {
+        "vramRequiredMb": vram_required_mb,
+        "deviceId": normalize_text(runtime_entry.get("deviceId")) or "gpu0"
+      }
+    job_spec = {"kind": "llama.cpp-chat", "payload": request_payload}
+    if resource_request:
+      job_spec["resourceRequest"] = resource_request
+    job_payload = {
+      "handleId": f"openai-{uuid.uuid4().hex}",
+      "runtimeName": "llama.cpp",
+      "profileName": "qwen4",
+      "targetHostId": self.host_id,
+      "jobSpec": job_spec
+    }
+    accepted = submit_job(job_payload, self.runtime_registry, self.host_id, self.client_address[0])
+    if not accepted.get("accepted"):
+      code = 503 if accepted.get("retryable") else 400
+      json_response(self, code, openai_error_payload(accepted.get("error") or "Housekeeper rejected the completion", "server_error" if code == 503 else "invalid_request_error"), headers={"Retry-After": "1"} if code == 503 else None)
+      return
+
+    remote_job_id = normalize_text(accepted.get("remoteJobId"))
+    if not remote_job_id:
+      json_response(self, 502, openai_error_payload("Housekeeper accepted a completion without a job id", "server_error"))
+      return
+    if not accepted.get("forwarded"):
+      start_registered_job(remote_job_id, self.runtime_registry)
+    if stream:
+      self.stream_openai_job(remote_job_id)
+      return
+
+    while True:
+      status = wait_job_status(remote_job_id, timeout_ms=25000)
+      if status is None:
+        json_response(self, 502, openai_error_payload("Housekeeper lost the queued completion", "server_error"))
+        return
+      state = normalize_text(status.get("status")).lower()
+      if state in {"success", "fail", "cancelled"}:
+        if state == "success" and isinstance(status.get("result"), dict):
+          result = dict(status["result"])
+          result["model"] = "qwen4"
+          json_response(self, 200, result)
+        else:
+          error = status.get("error") if isinstance(status.get("error"), dict) else {}
+          message = normalize_text(error.get("message") or status.get("message") or f"job {state}")
+          json_response(self, 502, openai_error_payload(message, "server_error"))
+        return
+
   def do_GET(self) -> None:
+    request_path = urlsplit(self.path).path
+    if request_path == "/v1/models":
+      if not openai_api_authorized(self):
+        json_response(
+          self, 401,
+          openai_error_payload("Invalid bearer token", "authentication_error", "invalid_api_key"),
+          headers={"WWW-Authenticate": "Bearer"}
+        )
+        return
+      json_response(self, 200, openai_model_catalog(self.runtime_registry))
+      return
+
     if self.path == "/health":
       startup = startup_status()
       if not startup["ready"]:
@@ -11198,6 +11423,9 @@ class Handler(BaseHTTPRequestHandler):
     json_response(self, 404, {"error": "not found"})
 
   def do_POST(self) -> None:
+    if urlsplit(self.path).path == "/v1/chat/completions":
+      self.handle_openai_chat_completion()
+      return
     if self.path in {"/cancel", "/prioritize"} and getattr(_JOB_CONTEXT, "peer_hops", 0) > MAX_ROUTE_FORWARD_DEPTH:
       self.close_connection = True
       json_response(self, 200, {"accepted": False, "error": "job forwarding depth exceeded"})
