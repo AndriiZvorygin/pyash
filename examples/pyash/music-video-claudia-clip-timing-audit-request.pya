@@ -1,0 +1,18 @@
+exists su name audit operation ob text "prepare" be default ya
+exists su name audit audio file ob filename "artifacts/az-i-am-refinery-claudia-refined-20261217-v1/audio.wav" be default ya
+exists su name audit cuts file ob filename "artifacts/az-i-am-refinery-claudia-refined-20261217-v1/lyric-cuts.series.pya" be default ya
+exists su name audit selected cut ids ob ve num 35 47 be vector ya
+exists su name audit padding seconds ob num 0.600 be default ya
+exists su name audit gap seconds ob num 0.900 be default ya
+exists su name audit clip directory ob filename "artifacts/music-video-claudia-clip-timing-audit/windows" be default ya
+exists su name audit montage file ob filename "artifacts/music-video-claudia-clip-timing-audit/selected-audio.wav" be default ya
+exists su name audit manifest file ob filename "artifacts/music-video-claudia-clip-timing-audit/selected-clips.series.pya" be default ya
+exists su name audit report request file ob filename "artifacts/music-video-claudia-clip-timing-audit/report-request.pya" be default ya
+exists su name audit ASR captions file ob filename "artifacts/music-video-claudia-clip-timing-audit/asr.srt" be default ya
+exists su name audit report file ob filename "artifacts/music-video-claudia-clip-timing-audit/timing-audit.pya" be default ya
+exists su name audit candidate captions file ob filename "artifacts/music-video-claudia-clip-timing-audit/candidate-cuts.srt" be default ya
+exists su name audit candidate cuts file ob filename "artifacts/music-video-claudia-clip-timing-audit/candidate-cuts.series.pya" be default ya
+exists su name audit lead in seconds ob num 0.120 be default ya
+exists su name audit tail out seconds ob num 0.180 be default ya
+exists su name audit silence tolerance seconds ob num 0.750 be default ya
+exists su name audit boundary tolerance seconds ob num 0.040 be default ya
