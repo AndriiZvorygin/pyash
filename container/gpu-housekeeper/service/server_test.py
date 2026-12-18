@@ -402,6 +402,61 @@ class HousekeeperOpenAIEndpointTests(unittest.TestCase):
     self.assertIn("model_not_found", rejected.exception.read().decode())
     submit_job.assert_not_called()
 
+  def test_embeddings_route_proxies_installed_ollama_model(self):
+    server.Handler.runtime_registry = {
+      "ollama": {
+        "runtimeName": "ollama",
+        "runtimeMode": "native-ollama",
+        "runtimeUrl": "http://127.0.0.1:11434"
+      }
+    }
+    embeddings = {
+      "object": "list",
+      "model": "mxbai-embed-large",
+      "data": [{"object": "embedding", "index": 0, "embedding": [0.1, 0.2]}]
+    }
+    with patch.dict(os.environ, {"GPU_HHOUSEKEEPER_OPENAI_API_KEY": ""}), \
+         patch.object(server, "startup_status", return_value={"ready": True}), \
+         patch.object(server, "ollama_model_catalog", return_value={"models": [{"name": "mxbai-embed-large"}]}), \
+         patch.object(server, "request_ollama_json", return_value=embeddings) as request_ollama:
+      request = Request(
+        f"{self.root}/v1/embeddings",
+        data=json.dumps({"model": "mxbai-embed-large", "input": "hello"}).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST"
+      )
+      with urlopen(request, timeout=2) as response:
+        result = json.loads(response.read())
+
+    self.assertEqual(result["model"], "mxbai-embed-large")
+    self.assertEqual(result["data"][0]["embedding"], [0.1, 0.2])
+    self.assertEqual(request_ollama.call_args.args[0], "/v1/embeddings")
+    self.assertEqual(request_ollama.call_args.args[1]["model"], "mxbai-embed-large")
+
+  def test_embeddings_route_rejects_models_missing_from_ollama_catalog(self):
+    server.Handler.runtime_registry = {
+      "ollama": {
+        "runtimeName": "ollama",
+        "runtimeMode": "native-ollama",
+        "runtimeUrl": "http://127.0.0.1:11434"
+      }
+    }
+    with patch.dict(os.environ, {"GPU_HHOUSEKEEPER_OPENAI_API_KEY": ""}), \
+         patch.object(server, "startup_status", return_value={"ready": True}), \
+         patch.object(server, "ollama_model_catalog", return_value={"models": []}), \
+         patch.object(server, "request_ollama_json") as request_ollama:
+      request = Request(
+        f"{self.root}/v1/embeddings",
+        data=json.dumps({"model": "missing-model", "input": "hello"}).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST"
+      )
+      with self.assertRaises(HTTPError) as rejected:
+        urlopen(request, timeout=2)
+    self.assertEqual(rejected.exception.code, 404)
+    self.assertIn("model_not_found", rejected.exception.read().decode())
+    request_ollama.assert_not_called()
+
   def test_terminal_job_still_returns_unread_openai_stream_chunks(self):
     remote_job_id = "job-openai-final-chunk"
     chunk = {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}

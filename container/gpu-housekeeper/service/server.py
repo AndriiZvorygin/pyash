@@ -11225,6 +11225,52 @@ class Handler(BaseHTTPRequestHandler):
           json_response(self, 502, openai_error_payload(message, "server_error"))
         return
 
+  def handle_openai_embeddings(self) -> None:
+    if not openai_api_authorized(self):
+      json_response(
+        self, 401,
+        openai_error_payload("Invalid bearer token", "authentication_error", "invalid_api_key"),
+        headers={"WWW-Authenticate": "Bearer"}
+      )
+      return
+    startup = startup_status()
+    if not startup["ready"]:
+      json_response(
+        self, 503,
+        openai_error_payload("Housekeeper is restoring its durable queue", "server_error", "housekeeper_starting"),
+        headers={"Retry-After": "2"}
+      )
+      return
+    payload = read_json_body(self)
+    model = normalize_text(payload.get("model"))
+    if not model:
+      json_response(self, 400, openai_error_payload("model is required"))
+      return
+    if "input" not in payload:
+      json_response(self, 400, openai_error_payload("input is required"))
+      return
+    if "ollama" not in self.runtime_registry:
+      json_response(self, 503, openai_error_payload("Ollama runtime is not configured", "server_error", "runtime_unavailable"))
+      return
+    try:
+      installed = ollama_model_entry(model)
+    except Exception as err:
+      json_response(self, 503, openai_error_payload(normalize_text(err) or "Ollama model catalog is unavailable", "server_error"))
+      return
+    if installed is None:
+      json_response(self, 404, openai_error_payload(f"Model not found: {model}", "invalid_request_error", "model_not_found"))
+      return
+    try:
+      result = request_ollama_json(
+        "/v1/embeddings",
+        dict(payload),
+        timeout_sec=int(os.environ.get("OLLAMA_EMBEDDINGS_TIMEOUT_SEC", "120"))
+      )
+    except Exception as err:
+      json_response(self, 502, openai_error_payload(normalize_text(err) or "Ollama embeddings request failed", "server_error"))
+      return
+    json_response(self, 200, result)
+
   def do_GET(self) -> None:
     request_path = urlsplit(self.path).path
     if request_path == "/v1/models":
@@ -11355,6 +11401,9 @@ class Handler(BaseHTTPRequestHandler):
   def do_POST(self) -> None:
     if urlsplit(self.path).path == "/v1/chat/completions":
       self.handle_openai_chat_completion()
+      return
+    if urlsplit(self.path).path == "/v1/embeddings":
+      self.handle_openai_embeddings()
       return
     if self.path in {"/cancel", "/prioritize"} and getattr(_JOB_CONTEXT, "peer_hops", 0) > MAX_ROUTE_FORWARD_DEPTH:
       self.close_connection = True
