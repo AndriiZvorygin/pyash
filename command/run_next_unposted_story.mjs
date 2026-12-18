@@ -440,8 +440,11 @@ function eligibleUpcomingAgendaStates(states, timezone, cfg = {}) {
 
 function hasAgendaSource(state) {
   const payload = state?.row?.payload || {};
-  return [payload.agenda, payload.agenda_cover, payload.minutes]
-    .some((values) => Array.isArray(values) && values.some((value) => String(value || '').trim()));
+  // A cover page or minutes alone do not establish the canonical agenda item
+  // sequence used by transcript segmentation. Require the agenda document or
+  // structured agenda route itself when this adapter opts into the gate.
+  return Array.isArray(payload.agenda)
+    && payload.agenda.some((value) => String(value || '').trim());
 }
 
 function pickCandidate(states, timezone, cfg = {}) {
