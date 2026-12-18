@@ -9762,11 +9762,17 @@ def execute_llama_cpp_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[
     message = normalize_text(err)
     if "Failed to parse tool call arguments as JSON" not in message:
       raise
-    # The model emitted malformed tool call JSON before streaming; one fresh
-    # sample may complete the call without duplicating client-visible chunks.
+    # The model emitted malformed tool call JSON before streaming. An unchanged
+    # request reproduces the identical sample, so retry with a fresh seed and a
+    # sampling temperature when the original was greedy.
+    retry_request = dict(request)
+    retry_request["seed"] = int.from_bytes(os.urandom(4), "big")
+    temperature = retry_request.get("temperature")
+    if not isinstance(temperature, (int, float)) or temperature <= 0:
+      retry_request["temperature"] = 0.7
     result = request_llama_cpp_json(
       "/v1/chat/completions",
-      request,
+      retry_request,
       timeout_sec=timeout_sec,
       runtime_entry=runtime_entry
     )

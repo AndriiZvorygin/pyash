@@ -4137,6 +4137,9 @@ class HousekeeperLlamaCppTests(unittest.TestCase):
           server._PROFILES["qwen3.8:9b"] = previous_profile
 
     self.assertEqual(request.call_count, 2)
+    retried = request.call_args_list[1].args[1]
+    self.assertIn("seed", retried)
+    self.assertEqual(retried["temperature"], 0.7)
     self.assertEqual(result, answer)
 
   def test_llama_cpp_chat_does_not_retry_unrelated_runtime_failures(self):
