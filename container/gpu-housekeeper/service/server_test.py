@@ -4156,6 +4156,7 @@ class HousekeeperLlamaCppTests(unittest.TestCase):
     repair_request = request.call_args_list[1].args[1]
     self.assertNotIn("tools", repair_request)
     self.assertFalse(repair_request["stream"])
+    self.assertEqual(repair_request["reasoning_effort"], "none")
     tool_call = result["choices"][0]["message"]["tool_calls"][0]
     self.assertEqual(tool_call["function"]["name"], "write_file")
     self.assertEqual(

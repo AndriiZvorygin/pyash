@@ -9784,10 +9784,15 @@ def repair_malformed_tool_call(
 ) -> Dict[str, Any]:
   partial = extract_truncated_tool_arguments(message)
   if not partial:
+    print("gpu housekeeper tool-call repair: no truncated-arguments fragment in error; rejecting", flush=True)
     raise RuntimeError(message)
+  print(f"gpu housekeeper tool-call repair: re-emitting after truncated arguments ({len(partial)} chars, {len(request.get('messages') or [])} messages)", flush=True)
   repair_request = dict(request)
   repair_request.pop("tools", None)
   repair_request["stream"] = False
+  # The repair only needs to re-emit the tool call, so suppress the think block:
+  # a long reasoning block starves the answer budget and truncates the arguments.
+  repair_request["reasoning_effort"] = "none"
   repair_messages = list(request.get("messages") or []) + [
     {"role": "assistant", "content": partial},
     {"role": "user", "content": (
@@ -9808,7 +9813,9 @@ def repair_malformed_tool_call(
   content = (choices[0].get("message") or {}).get("content") if choices else ""
   tool_call = parse_repaired_tool_call(content or "")
   if not tool_call:
+    print(f"gpu housekeeper tool-call repair: repair response not a parseable tool call (finish={ (choices[0].get('finish_reason') if choices else None) }, content {len(content or '')} chars): {repr((content or '')[:240])}", flush=True)
     raise RuntimeError(message)
+  print(f"gpu housekeeper tool-call repair: recovered tool call '{tool_call['function']['name']}' ({len(tool_call['function']['arguments'])} chars)", flush=True)
   return {
     "choices": [{
       "message": {
