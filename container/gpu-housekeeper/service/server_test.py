@@ -417,7 +417,7 @@ class HousekeeperOpenAIEndpointTests(unittest.TestCase):
     }
     with patch.dict(os.environ, {"GPU_HHOUSEKEEPER_OPENAI_API_KEY": ""}), \
          patch.object(server, "startup_status", return_value={"ready": True}), \
-         patch.object(server, "ollama_model_catalog", return_value={"models": [{"name": "mxbai-embed-large"}]}), \
+         patch.object(server, "ollama_model_catalog", return_value={"models": [{"name": "mxbai-embed-large:latest"}]}), \
          patch.object(server, "request_ollama_json", return_value=embeddings) as request_ollama:
       request = Request(
         f"{self.root}/v1/embeddings",

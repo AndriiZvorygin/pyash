@@ -11254,6 +11254,8 @@ class Handler(BaseHTTPRequestHandler):
       return
     try:
       installed = ollama_model_entry(model)
+      if installed is None and ":" not in model:
+        installed = ollama_model_entry(f"{model}:latest")
     except Exception as err:
       json_response(self, 503, openai_error_payload(normalize_text(err) or "Ollama model catalog is unavailable", "server_error"))
       return
