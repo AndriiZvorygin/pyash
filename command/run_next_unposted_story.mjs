@@ -438,16 +438,24 @@ function eligibleUpcomingAgendaStates(states, timezone, cfg = {}) {
     .sort((a, b) => a.since_date - b.since_date);
 }
 
+function hasAgendaSource(state) {
+  const payload = state?.row?.payload || {};
+  return [payload.agenda, payload.agenda_cover, payload.minutes]
+    .some((values) => Array.isArray(values) && values.some((value) => String(value || '').trim()));
+}
+
 function pickCandidate(states, timezone, cfg = {}) {
   const now = nowLocalDate(timezone);
   const backfill = /^(1|true|yes|on)$/iu.test(String(cfg.backfill || ""));
   const skipped = skippedMeetingIds(cfg);
+  const requireAgendaSource = /^(1|true|yes|on)$/iu.test(String(cfg.require_agenda_source_for_transcript || "0"));
   const notPostedPastVideo = states
     .filter((s) => !s.posted_transcript && s.since_date instanceof Date)
     .filter((s) => !skipped.has(String(s?.row?.payload?.meeting_id || "").trim()));
 
   const pastWithVideo = notPostedPastVideo
     .filter((s) => s.has_video && s.since_date < now)
+    .filter((s) => !requireAgendaSource || hasAgendaSource(s))
     .filter((s) => !backfill || historicalBackfillEligible(s, cfg))
     .sort((a, b) => b.since_date - a.since_date);
   const recentPastMaxAgeDays = Math.max(0, Number(cfg.prefer_past_video_max_age_days || 14));
@@ -596,6 +604,7 @@ async function pickCandidateWithRemoteProbe(states, timezone, cfg) {
   const pastWithVideo = states
     .filter((s) => s.since_date instanceof Date)
     .filter((s) => s.has_video && s.since_date < now)
+    .filter((s) => !/^(1|true|yes|on)$/iu.test(String(cfg.require_agenda_source_for_transcript || "0")) || hasAgendaSource(s))
     .filter((s) => !/^(1|true|yes|on)$/iu.test(String(cfg.backfill || "")) || historicalBackfillEligible(s, cfg))
     .sort((a, b) => b.since_date - a.since_date)
     .map((s) => ({ mode: 'past_video', state: s }));

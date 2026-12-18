@@ -64,6 +64,25 @@ export function buildEscribeAgendaHtmlDownloadCommand({ commandPath, pageUrl, ht
   return ["node", command, sourceUrl, targetPath].map(shellQuote).join(" ");
 }
 
+/**
+ * A meeting workspace is keyed by the stable eScribe meeting ID, so a
+ * previously downloaded structured agenda is safe to reuse when the remote
+ * page is temporarily unavailable.  Keep this check deliberately narrow:
+ * player/error pages do not contain a rendered AgendaItemCounter element.
+ */
+export function hasUsableAgendaHtmlFile(htmlPath = "") {
+  const outputPath = String(htmlPath || "").trim();
+  if (!outputPath) return false;
+  try {
+    const stat = fs.statSync(outputPath);
+    if (!stat.isFile() || stat.size < 64) return false;
+    const html = fs.readFileSync(outputPath, "utf8");
+    return /<(?:div|section|li)\b[^>]*\bclass\s*=\s*(["'])[^"']*\bAgendaItemCounter\b[^"']*\1/iu.test(html);
+  } catch {
+    return false;
+  }
+}
+
 function isUsablePdfFile(filePath = "") {
   let descriptor;
   try {
@@ -155,6 +174,9 @@ export async function downloadPdfThroughBrowser({ url, pdfPath, pageUrl, browser
 export async function downloadAgendaHtmlThroughBrowser({ pageUrl, htmlPath, browserState = {} }) {
   const targetPageUrl = canonicalEscribeAgendaHtmlUrl(pageUrl);
   if (!targetPageUrl) throw new Error("eScribe agenda page URL is not an official meeting URL");
+  if (hasUsableAgendaHtmlFile(htmlPath)) {
+    return { htmlPath: String(htmlPath), agendaItemCount: null, cached: true };
+  }
   const page = await ensureBrowserPage(browserState);
   await navigateMeetingPage(page, targetPageUrl, browserState);
   await page.waitForLoadState("domcontentloaded", { timeout: 30_000 }).catch(() => {});
