@@ -9730,106 +9730,6 @@ def execute_strata_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str
   return result
 
 
-def extract_truncated_tool_arguments(message: str) -> Optional[str]:
-  # The llama.cpp 500 embeds the truncated tool call arguments in the
-  # "last read: '<content>'" fragment of the JSON parse error.
-  body_match = re.search(r"\{.*\}", message, re.DOTALL)
-  if not body_match:
-    return None
-  try:
-    body = json.loads(body_match.group(0))
-  except (json.JSONDecodeError, TypeError):
-    return None
-  inner = (body.get("error") or {}).get("message") or ""
-  read_match = re.search(r"last read: '(.*)'", inner, re.DOTALL)
-  if not read_match:
-    return None
-  return read_match.group(1)
-
-
-def parse_repaired_tool_call(content: str) -> Optional[Dict[str, Any]]:
-  text = content.strip()
-  fence = re.search(r"```(?:json)?\s*(.*?)\s*```", text, re.DOTALL)
-  if fence:
-    text = fence.group(1).strip()
-  if not text.startswith("{"):
-    start = text.find("{")
-    end = text.rfind("}")
-    if start >= 0 and end > start:
-      text = text[start:end + 1]
-  try:
-    obj = json.loads(text)
-  except (json.JSONDecodeError, TypeError):
-    return None
-  if not isinstance(obj, dict):
-    return None
-  name = obj.get("name")
-  arguments = obj.get("arguments")
-  if isinstance(arguments, dict):
-    arguments = json.dumps(arguments)
-  if not isinstance(name, str) or not name or not isinstance(arguments, str):
-    return None
-  return {
-    "id": "call_repaired_" + uuid.uuid4().hex[:12],
-    "type": "function",
-    "function": {"name": name, "arguments": arguments}
-  }
-
-
-def repair_malformed_tool_call(
-  request: Dict[str, Any],
-  runtime_entry: Dict[str, Any],
-  timeout_sec: int,
-  message: str
-) -> Dict[str, Any]:
-  partial = extract_truncated_tool_arguments(message)
-  if not partial:
-    print("gpu housekeeper tool-call repair: no truncated-arguments fragment in error; rejecting", flush=True)
-    raise RuntimeError(message)
-  print(f"gpu housekeeper tool-call repair: re-emitting after truncated arguments ({len(partial)} chars, {len(request.get('messages') or [])} messages)", flush=True)
-  repair_request = dict(request)
-  repair_request.pop("tools", None)
-  repair_request["stream"] = False
-  # The repair only needs to re-emit the tool call, so suppress the think block:
-  # a long reasoning block starves the answer budget and truncates the arguments.
-  repair_request["reasoning_effort"] = "none"
-  repair_messages = list(request.get("messages") or []) + [
-    {"role": "assistant", "content": partial},
-    {"role": "user", "content": (
-      "Your tool call arguments JSON was truncated mid-string. Re-emit the "
-      "complete tool call as a single valid JSON object with keys \"name\" and "
-      "\"arguments\", continuing the content exactly from where the partial above "
-      "left off so nothing is lost. Output only the JSON object, no prose."
-    )}
-  ]
-  repair_request["messages"] = repair_messages
-  result = request_llama_cpp_json(
-    "/v1/chat/completions",
-    repair_request,
-    timeout_sec=timeout_sec,
-    runtime_entry=runtime_entry
-  )
-  choices = result.get("choices") or []
-  content = (choices[0].get("message") or {}).get("content") if choices else ""
-  tool_call = parse_repaired_tool_call(content or "")
-  if not tool_call:
-    print(f"gpu housekeeper tool-call repair: repair response not a parseable tool call (finish={ (choices[0].get('finish_reason') if choices else None) }, content {len(content or '')} chars): {repr((content or '')[:240])}", flush=True)
-    raise RuntimeError(message)
-  print(f"gpu housekeeper tool-call repair: recovered tool call '{tool_call['function']['name']}' ({len(tool_call['function']['arguments'])} chars)", flush=True)
-  return {
-    "choices": [{
-      "message": {
-        "role": "assistant",
-        "content": None,
-        "tool_calls": [tool_call]
-      },
-      "finish_reason": "tool_calls"
-    }],
-    "model": result.get("model") or request.get("model"),
-    "usage": result.get("usage")
-  }
-
-
 def execute_llama_cpp_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
   job_spec = job.get("jobSpec")
   if not isinstance(job_spec, dict) or normalize_text(job_spec.get("kind")).lower() != "llama.cpp-chat":
@@ -9862,16 +9762,30 @@ def execute_llama_cpp_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[
     message = normalize_text(err)
     if "Failed to parse tool call arguments as JSON" not in message:
       raise
-    # The model emitted malformed tool call JSON before streaming. Send the
-    # truncated arguments back to the model in a raw-text repair request (no
-    # tools, so no tool-call end token truncates it) and have it re-emit the
-    # complete tool call; only reject if the repair also fails to parse.
-    result = repair_malformed_tool_call(
-      request,
-      runtime_entry,
-      timeout_sec=timeout_sec,
-      message=message
-    )
+    # The model's tool call arguments were truncated (the content was too long
+    # for a single tool call). Failing the job here kills the agent's turn with
+    # an opaque 500. Instead return a normal completion carrying an assistant
+    # message: the harness treats it as a model response, the turn ends
+    # gracefully, and the message lands in the conversation so the agent can
+    # adapt on the next turn (e.g. write the file in smaller chunks).
+    result = {
+      "choices": [{
+        "message": {
+          "role": "assistant",
+          "content": (
+            "The tool call I attempted was truncated: its JSON arguments were "
+            "cut off mid-string because the file content was too long for a "
+            "single tool call, so nothing was written. To avoid this, write the "
+            "file in smaller pieces — create it with a first chunk, then append "
+            "the rest with follow-up tool calls, keeping each call's content "
+            "well under a few thousand tokens."
+          )
+        },
+        "finish_reason": "stop"
+      }],
+      "model": model,
+      "usage": None
+    }
   profile_name = normalize_text(job.get("profileName")) or model
   with _LOCK:
     _PROFILES[profile_name] = {

@@ -4108,7 +4108,7 @@ class HousekeeperLlamaCppTests(unittest.TestCase):
     self.assertEqual(result, answer)
     self.assertTrue(profile_after["loaded"])
 
-  def test_llama_cpp_chat_repairs_malformed_tool_call_arguments(self):
+  def test_llama_cpp_chat_returns_recoverable_message_on_truncated_tool_call(self):
     runtime_entry = {
       "runtimeName": "llama.cpp", "runtimeMode": "llama.cpp-openai",
       "runtimeUrl": "http://127.0.0.1:8082", "gpuExpected": True
@@ -4131,20 +4131,10 @@ class HousekeeperLlamaCppTests(unittest.TestCase):
       "column 4549: invalid string: missing closing quote; last read: "
       "'\\\"#!/usr/bin/env bash\\\\nphase one'\"}}"
     )
-    repaired = {
-      "choices": [{"message": {"content": (
-        "{\"name\": \"write_file\", \"arguments\": "
-        "\"{\\\"path\\\": \\\"/tmp/x.sh\\\", \\\"content\\\": \\\"phase one done\\\"}\"}"
-      )}}],
-      "model": "qwen3.8:9b", "usage": {"completion_tokens": 10}
-    }
     previous_profile = server._PROFILES.pop("qwen3.8:9b", None)
     with patch.object(server, "ensure_runtime_ready"), \
          patch.object(server, "parse_runtime_status", return_value={"status": "running", "loaded": True}), \
-         patch.object(server, "request_llama_cpp_json", side_effect=[
-           RuntimeError(parse_error),
-           repaired
-         ]) as request:
+         patch.object(server, "request_llama_cpp_json", side_effect=RuntimeError(parse_error)) as request:
       try:
         result = server.execute_llama_cpp_job(job, registry)
       finally:
@@ -4152,71 +4142,16 @@ class HousekeeperLlamaCppTests(unittest.TestCase):
         if previous_profile is not None:
           server._PROFILES["qwen3.8:9b"] = previous_profile
 
-    self.assertEqual(request.call_count, 2)
-    repair_request = request.call_args_list[1].args[1]
-    self.assertNotIn("tools", repair_request)
-    self.assertFalse(repair_request["stream"])
-    self.assertEqual(repair_request["reasoning_effort"], "none")
-    tool_call = result["choices"][0]["message"]["tool_calls"][0]
-    self.assertEqual(tool_call["function"]["name"], "write_file")
-    self.assertEqual(
-      json.loads(tool_call["function"]["arguments"]),
-      {"path": "/tmp/x.sh", "content": "phase one done"}
-    )
-    self.assertEqual(result["choices"][0]["finish_reason"], "tool_calls")
-
-  def test_llama_cpp_chat_raises_when_repair_response_is_not_valid_tool_call(self):
-    runtime_entry = {
-      "runtimeName": "llama.cpp", "runtimeMode": "llama.cpp-openai",
-      "runtimeUrl": "http://127.0.0.1:8082", "gpuExpected": True
-    }
-    registry = {"llama.cpp": runtime_entry}
-    job = {
-      "runtimeName": "llama.cpp", "profileName": "qwen3.8:9b",
-      "jobSpec": {
-        "kind": "llama.cpp-chat",
-        "payload": {"model": "qwen3.8:9b", "messages": [{"role": "user", "content": "hello"}]}
-      }
-    }
-    parse_error = (
-      "llama.cpp API request failed (500): {\"error\":{\"code\":500,\"message\":"
-      "\"Failed to parse tool call arguments as JSON: last read: '\\\"abc'\"}}"
-    )
-    bad_repair = {"choices": [{"message": {"content": "not a tool call"}}]}
-    with patch.object(server, "ensure_runtime_ready"), \
-         patch.object(server, "parse_runtime_status", return_value={"status": "running", "loaded": True}), \
-         patch.object(server, "request_llama_cpp_json", side_effect=[
-           RuntimeError(parse_error), bad_repair
-         ]) as request:
-      with self.assertRaises(RuntimeError):
-        server.execute_llama_cpp_job(job, registry)
-
-    self.assertEqual(request.call_count, 2)
-
-  def test_extract_truncated_tool_arguments_reads_last_read_fragment(self):
-    message = (
-      "llama.cpp API request failed (500): {\"error\":{\"code\":500,\"message\":"
-      "\"Failed to parse tool call arguments as JSON: column 4549; last read: "
-      "'\\\"#!/usr/bin/env bash\\\\nphase one'\"}}"
-    )
-    partial = server.extract_truncated_tool_arguments(message)
-    self.assertEqual(partial, '"#!/usr/bin/env bash\\nphase one')
-    self.assertIsNone(server.extract_truncated_tool_arguments("no json here"))
-
-  def test_parse_repaired_tool_call_handles_fences_and_object_arguments(self):
-    fenced = (
-      "```json\n"
-      "{\"name\": \"write_file\", \"arguments\": {\"path\": \"/tmp/x.sh\", \"content\": \"hi\"}}\n"
-      "```"
-    )
-    tool_call = server.parse_repaired_tool_call(fenced)
-    self.assertIsNotNone(tool_call)
-    self.assertEqual(tool_call["function"]["name"], "write_file")
-    self.assertEqual(
-      json.loads(tool_call["function"]["arguments"]),
-      {"path": "/tmp/x.sh", "content": "hi"}
-    )
-    self.assertIsNone(server.parse_repaired_tool_call("plain prose, no object"))
+    # A truncated tool call must not fail the job or trigger a rescue request.
+    # It returns a normal completion carrying actionable guidance so the agent's
+    # turn survives and the agent can adapt (e.g. write the file in chunks).
+    self.assertEqual(request.call_count, 1)
+    choice = result["choices"][0]
+    message = choice["message"]
+    self.assertEqual(message["role"], "assistant")
+    self.assertNotIn("tool_calls", message)
+    self.assertTrue(message["content"])
+    self.assertEqual(choice["finish_reason"], "stop")
 
   def test_llama_cpp_chat_does_not_retry_unrelated_runtime_failures(self):
     runtime_entry = {
