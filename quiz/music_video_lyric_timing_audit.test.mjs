@@ -11,6 +11,11 @@ import {
   alignTimedTokens,
   parseSelectedCutIds,
   prepareSelectedAudio,
+  recutFromAsrPhrases,
+  recutFromAlignedLyrics,
+  retimeCutsFromAsr,
+  recoverUncoveredLyricRuns,
+  reportAsrRetime,
   reconcileCandidateIntervals,
   readAuditRequest,
   reportAsrTiming
@@ -868,4 +873,289 @@ test("report rejects candidate output aliases without overwriting full-track ASR
     candidateCutsFile: path.join(directory, "candidate.series.pya")
   }), /candidate captions output path aliases full-track ASR captions/u);
   assert.equal(await fs.readFile(prepared.fullTrackAsrFile, "utf8"), originalAsr);
+});
+
+test("retimeCutsFromAsr re-times cuts to matched full-track ASR tokens", () => {
+  const cuts = [
+    { index: 1, since: 1.0, until: 2.0, obText: "I am" },
+    { index: 2, since: 3.0, until: 4.0, obText: "ready now" }
+  ];
+  const segments = [
+    { start: 1.2, end: 1.4, text: "I" },
+    { start: 1.5, end: 1.7, text: "am" },
+    { start: 3.05, end: 3.2, text: "ready" },
+    { start: 3.3, end: 3.5, text: "now" }
+  ];
+  const result = retimeCutsFromAsr({ cuts, segments, audioDuration: 10, leadInSeconds: 0.1, tailOutSeconds: 0.15 });
+  assert.equal(result.retimed.length, 2);
+  assert.equal(result.retimed[0].status, "retimed");
+  assert.ok(Math.abs(result.retimed[0].since - 1.1) < 1e-9);
+  assert.ok(Math.abs(result.retimed[0].until - 1.85) < 1e-9);
+  assert.equal(result.retimed[1].status, "retimed");
+  assert.ok(Math.abs(result.retimed[1].since - 2.95) < 1e-9);
+  assert.ok(Math.abs(result.retimed[1].until - 3.65) < 1e-9);
+});
+
+test("retimeCutsFromAsr keeps unmatched cuts at original timing", () => {
+  const cuts = [{ index: 1, since: 5.0, until: 6.0, obText: "missing words" }];
+  const segments = [{ start: 1.2, end: 1.4, text: "I" }];
+  const result = retimeCutsFromAsr({ cuts, segments, audioDuration: 10 });
+  assert.equal(result.retimed[0].status, "unverified");
+  assert.equal(result.retimed[0].since, 5.0);
+  assert.equal(result.retimed[0].until, 6.0);
+});
+
+test("recutFromAsrPhrases partitions at pauses and splits dense runs by word count", () => {
+  const segments = [
+    { start: 1.0, end: 1.2, text: "I" },
+    { start: 1.3, end: 1.5, text: "am" },
+    { start: 2.0, end: 2.15, text: "w0" },
+    { start: 2.2, end: 2.35, text: "w1" },
+    { start: 2.4, end: 2.55, text: "w2" },
+    { start: 2.6, end: 2.75, text: "w3" },
+    { start: 2.8, end: 2.95, text: "w4" },
+    { start: 3.0, end: 3.15, text: "w5" },
+    { start: 3.2, end: 3.35, text: "w6" },
+    { start: 3.4, end: 3.55, text: "w7" },
+    { start: 3.6, end: 3.75, text: "w8" },
+    { start: 3.8, end: 3.95, text: "w9" },
+    { start: 4.0, end: 4.15, text: "w10" },
+    { start: 4.2, end: 4.35, text: "w11" },
+    { start: 4.4, end: 4.55, text: "w12" },
+    { start: 4.6, end: 4.75, text: "w13" },
+    { start: 4.8, end: 4.95, text: "w14" }
+  ];
+  const result = recutFromAsrPhrases({ segments, originalCuts: [], audioDuration: 10, maxWordsPerPhrase: 8 });
+  assert.equal(result.cuts.length, 3);
+  assert.equal(result.cuts[0].obText, "I am");
+  assert.equal(result.cuts[1].obText.split(/\s+/).length, 8);
+  assert.equal(result.cuts[2].obText.split(/\s+/).length, 7);
+});
+
+test("recutFromAsrPhrases keeps a sustained note as a single cut", () => {
+  const segments = [
+    { start: 1.0, end: 6.0, text: "Love" },
+    { start: 6.5, end: 7.0, text: "light" }
+  ];
+  const result = recutFromAsrPhrases({ segments, originalCuts: [], audioDuration: 10 });
+  assert.equal(result.cuts.length, 2);
+  assert.equal(result.cuts[0].obText, "Love");
+  assert.equal(result.cuts[1].obText, "light");
+});
+
+test("recutFromAsrPhrases correlates phrase text to the matching original lyric", () => {
+  const segments = [
+    { start: 1.0, end: 1.2, text: "love" },
+    { start: 1.3, end: 1.5, text: "creates" },
+    { start: 1.6, end: 1.8, text: "and" },
+    { start: 1.9, end: 2.1, text: "love" },
+    { start: 2.2, end: 2.4, text: "devours" }
+  ];
+  const originalCuts = [{ index: 1, since: 0.9, until: 2.5, obText: "Love creates and love devours" }];
+  const result = recutFromAsrPhrases({ segments, originalCuts, audioDuration: 10 });
+  assert.equal(result.cuts.length, 1);
+  assert.equal(result.cuts[0].obText, "Love creates and love devours");
+  assert.equal(result.cuts[0].source, "recut-correlated");
+});
+
+test("recutFromAlignedLyrics re-times each cut to its matched ASR span", () => {
+  const originalCuts = [
+    { index: 1, since: 10.0, until: 12.0, obText: "I am unity" },
+    { index: 2, since: 13.0, until: 15.0, obText: "love light" }
+  ];
+  // ASR hears the words well before the stale original windows.
+  const segments = [
+    { start: 5.0, end: 5.2, text: "I" },
+    { start: 5.3, end: 5.5, text: "am" },
+    { start: 5.6, end: 6.0, text: "unity" },
+    { start: 8.0, end: 8.4, text: "love" },
+    { start: 8.5, end: 8.9, text: "light" }
+  ];
+  const result = recutFromAlignedLyrics({ originalCuts, segments, audioDuration: 20 });
+  assert.equal(result.cuts.length, 2);
+  assert.equal(result.cuts[0].since, 5.0);
+  assert.equal(result.cuts[0].until, 6.0);
+  assert.equal(result.cuts[0].status, "recut");
+  assert.equal(result.cuts[1].since, 8.0);
+  assert.equal(result.cuts[1].until, 8.9);
+  assert.equal(result.cuts[1].status, "recut");
+});
+
+test("recutFromAlignedLyrics keeps an unmatched cut at its original window", () => {
+  const originalCuts = [
+    { index: 1, since: 10.0, until: 12.0, obText: "I am unity" },
+    { index: 2, since: 13.0, until: 15.0, obText: "never sung here" }
+  ];
+  const segments = [
+    { start: 5.0, end: 5.2, text: "I" },
+    { start: 5.3, end: 5.5, text: "am" },
+    { start: 5.6, end: 6.0, text: "unity" }
+  ];
+  const result = recutFromAlignedLyrics({ originalCuts, segments, audioDuration: 20 });
+  assert.equal(result.cuts.length, 2);
+  const unmatched = result.cuts.find((cut) => cut.index === 2);
+  assert.equal(unmatched.status, "unmatched");
+  assert.equal(unmatched.since, 13.0);
+  assert.equal(unmatched.until, 15.0);
+});
+
+test("recutFromAlignedLyrics keeps a weakly-matched cut at its original window", () => {
+  const originalCuts = [
+    { index: 1, since: 182.4, until: 185.2, obText: "I am unity, I am infinity" },
+    { index: 2, since: 186.0, until: 188.6, obText: "The stars attend my shoulders" }
+  ];
+  // The ASR dropped the sung phrase and only caught the single tail word, so the matched span is a
+  // 0.04s sliver far below the source window. A weak match must not collapse the cut onto it.
+  const segments = [
+    { start: 188.38, end: 188.42, text: "infinity" },
+    { start: 188.7, end: 189.1, text: "stars" },
+    { start: 189.1, end: 190.0, text: "attend" }
+  ];
+  const result = recutFromAlignedLyrics({ originalCuts, segments, audioDuration: 200 });
+  const weak = result.cuts.find((cut) => cut.index === 1);
+  assert.equal(weak.status, "unmatched");
+  assert.equal(weak.since, 182.4);
+  assert.equal(weak.until, 185.2);
+});
+
+test("recutFromAlignedLyrics merges a lead-in fragment into the next cut", () => {
+  const originalCuts = [
+    { index: 1, since: 10.0, until: 10.5, obText: "I am" },
+    { index: 2, since: 10.5, until: 12.0, obText: "I am what I see" }
+  ];
+  const segments = [
+    { start: 10.0, end: 10.5, text: "I am" },
+    { start: 10.5, end: 12.0, text: "I am what I see" }
+  ];
+  const result = recutFromAlignedLyrics({ originalCuts, segments, audioDuration: 20 });
+  // Cut 1 "I am" is a lead-in fragment; cut 2 already starts with "I am", so they merge.
+  assert.equal(result.cuts.length, 1);
+  assert.equal(result.cuts[0].obText, "I am what I see");
+  assert.equal(result.cuts[0].since, 10.0);
+});
+
+test("recoverUncoveredLyricRuns proposes only vocal-backed gap runs", () => {
+  const retimedCuts = [
+    { index: 1, since: 1.1, until: 1.85 },
+    { index: 2, since: 2.95, until: 3.65 }
+  ];
+  const segments = [
+    { start: 5.1, end: 5.2, text: "Sing" },
+    { start: 5.3, end: 5.4, text: "a" },
+    { start: 5.45, end: 5.7, text: "song" }
+  ];
+  const recovered = recoverUncoveredLyricRuns({
+    retimedCuts,
+    segments,
+    activitySegments: activityFixture("vocal-likely", 10).spans,
+    audioDuration: 10,
+    leadInSeconds: 0.1,
+    tailOutSeconds: 0.15,
+    startIndex: 2
+  });
+  assert.equal(recovered.length, 1);
+  assert.equal(recovered[0].obText, "Sing a song");
+  assert.equal(recovered[0].index, 3);
+  assert.ok(Math.abs(recovered[0].since - 5.0) < 1e-9);
+  assert.ok(Math.abs(recovered[0].until - 5.85) < 1e-9);
+});
+
+test("recoverUncoveredLyricRuns ignores runs inside existing cuts", () => {
+  const retimedCuts = [{ index: 1, since: 1.0, until: 6.0 }];
+  const segments = [{ start: 2.0, end: 2.2, text: "inside" }];
+  const recovered = recoverUncoveredLyricRuns({
+    retimedCuts,
+    segments,
+    activitySegments: activityFixture("vocal-likely", 10).spans,
+    audioDuration: 10,
+    startIndex: 1
+  });
+  assert.equal(recovered.length, 0);
+});
+
+test("recoverUncoveredLyricRuns drops runs that overlap retimed cuts after padding", () => {
+  const retimedCuts = [{ index: 1, since: 5.0, until: 5.2 }];
+  const segments = [
+    { start: 4.9, end: 5.0, text: "edge" },
+    { start: 5.05, end: 5.15, text: "word" }
+  ];
+  const recovered = recoverUncoveredLyricRuns({
+    retimedCuts,
+    segments,
+    activitySegments: activityFixture("vocal-likely", 10).spans,
+    audioDuration: 10,
+    leadInSeconds: 0.1,
+    tailOutSeconds: 0.15,
+    startIndex: 1
+  });
+  assert.equal(recovered.length, 0);
+});
+
+test("retime operation writes retimed series and leaves source untouched", async (t) => {
+  const directory = await makeTempDirectory(t);
+  const audioFile = path.join(directory, "source.wav");
+  const cutsFile = path.join(directory, "cuts.series.pya");
+  const manifestFile = path.join(directory, "manifest.pya");
+  const fullTrackAsrBase = path.join(directory, "full-track.srt");
+  const transcriptManifestFile = path.join(directory, "transcript-manifest.pya");
+  const activityReportFile = path.join(directory, "activity-report.pya");
+  const missingCutProposalsFile = path.join(directory, "missing-cuts.pya");
+  await fs.writeFile(audioFile, Buffer.from("fake-source-audio"));
+  await fs.writeFile(cutsFile, sourceItinerary);
+  const sourceAudioSnapshot = await fs.readFile(audioFile);
+  const sourceCutsSnapshot = await fs.readFile(cutsFile);
+  const prepared = await prepareSelectedAudio({
+    audioFile,
+    cutsFile,
+    selectedCutIds: [1, 2],
+    analysisPadSeconds: 0.4,
+    gapSeconds: 0.9,
+    clipDirectory: path.join(directory, "clips"),
+    montageFile: path.join(directory, "selected.wav"),
+    manifestFile,
+    fullTrackAsrFile: fullTrackAsrBase,
+    transcriptManifestFile,
+    activityReportFile,
+    missingCutProposalsFile
+  }, {
+    probeAudioDurationSeconds: async (filename) => filename === audioFile ? 10 : 1.8,
+    renderAudioChunk: async ({ outputPath }) => fs.writeFile(outputPath, Buffer.alloc(64)),
+    concatAudioFiles: async ({ outputFile }) => fs.writeFile(outputFile, Buffer.from("prepared-audio")),
+    ...activityAdapters(activityFixture("vocal-likely", 10))
+  });
+  await fs.writeFile(prepared.fullTrackAsrFile, [
+    "1\n00:00:01,200 --> 00:00:01,400\nI\n",
+    "2\n00:00:01,500 --> 00:00:01,700\nam\n",
+    "3\n00:00:03,050 --> 00:00:03,200\nready\n",
+    "4\n00:00:03,300 --> 00:00:03,500\nnow\n",
+    "5\n00:00:05,100 --> 00:00:05,250\nSing\n",
+    "6\n00:00:05,300 --> 00:00:05,400\na\n",
+    "7\n00:00:05,450 --> 00:00:05,700\nsong\n"
+  ].join("\n"));
+  await fs.writeFile(prepared.clips[0].transcriptFile, "1\n00:00:00,200 --> 00:00:00,400\nI am\n");
+  await fs.writeFile(prepared.clips[1].transcriptFile, "1\n00:00:00,200 --> 00:00:00,400\nready now\n");
+  const retimedCutsFile = path.join(directory, "retimed.series.pya");
+  const retimedCaptionsFile = path.join(directory, "retimed.srt");
+  const realignmentReportFile = path.join(directory, "realignment.pya");
+  const result = await reportAsrRetime({
+    manifestFile,
+    fullTrackAsrFile: prepared.fullTrackAsrFile,
+    activityReportFile,
+    retimedCutsFile,
+    retimedCaptionsFile,
+    realignmentReportFile,
+    leadInSeconds: 0.1,
+    tailOutSeconds: 0.15
+  });
+  assert.equal(result.retimed.length, 2);
+  assert.equal(result.recovered.length, 1);
+  assert.equal(result.recovered[0].obText, "Sing a song");
+  const seriesText = await fs.readFile(retimedCutsFile, "utf8");
+  assert.match(seriesText, /retimed lyric cuts from full-track ASR/u);
+  assert.match(seriesText, /Sing a song/u);
+  const report = await pyaFileToJson(realignmentReportFile);
+  assert.match(report.index["realignment summary"].ob, /recovered 1 lyric runs/u);
+  assert.match(await fs.readFile(retimedCaptionsFile, "utf8"), /Sing a song/u);
+  assert.deepEqual(await fs.readFile(audioFile), sourceAudioSnapshot);
+  assert.deepEqual(await fs.readFile(cutsFile), sourceCutsSnapshot);
 });

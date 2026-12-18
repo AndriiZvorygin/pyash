@@ -122,8 +122,8 @@ export function parseSelectedCutIds(value) {
 
 export function readAuditRequest(payload, { baseDirectory = process.cwd() } = {}) {
   const operation = String(getValue(payload, "audit operation", "")).trim().toLowerCase();
-  if (operation !== "prepare" && operation !== "report") {
-    throw new Error("lyric timing audit defective: audit operation must be prepare or report");
+  if (operation !== "prepare" && operation !== "report" && operation !== "retime") {
+    throw new Error("lyric timing audit defective: audit operation must be prepare, report, or retime");
   }
   const scope = String(getValue(payload, "audit scope", "selected")).trim().toLowerCase();
   if (scope !== "all" && scope !== "selected") {
@@ -159,7 +159,11 @@ export function readAuditRequest(payload, { baseDirectory = process.cwd() } = {}
     reportRequestFile: resolvePath(getValue(payload, "audit report request file"), baseDirectory),
     reportFile: resolvePath(getValue(payload, "audit report file"), baseDirectory),
     candidateCaptionsFile: resolvePath(getValue(payload, "audit candidate captions file"), baseDirectory),
-    candidateCutsFile: resolvePath(getValue(payload, "audit candidate cuts file"), baseDirectory)
+    candidateCutsFile: resolvePath(getValue(payload, "audit candidate cuts file"), baseDirectory),
+    retimedCutsFile: resolvePath(getValue(payload, "audit retimed cuts file"), baseDirectory),
+    retimedCaptionsFile: resolvePath(getValue(payload, "audit retimed captions file"), baseDirectory),
+    realignmentReportFile: resolvePath(getValue(payload, "audit realignment report file"), baseDirectory),
+    minMatchRatio: Math.max(0, Math.min(1, finiteNumber(getValue(payload, "audit minimum match ratio"), 0.5)))
   };
 
   if (operation === "prepare") {
@@ -189,6 +193,13 @@ export function readAuditRequest(payload, { baseDirectory = process.cwd() } = {}
     }
     if (!request.clipDirectory) request.clipDirectory = path.join(path.dirname(request.manifestFile), "clips");
     if (!request.transcriptDirectory) request.transcriptDirectory = path.join(path.dirname(request.manifestFile), "transcripts");
+  } else if (operation === "retime") {
+    for (const [field, label] of [["manifestFile", "audit manifest file"], ["fullTrackAsrFile", "audit full track ASR captions file"], ["activityReportFile", "audit activity report file"]]) {
+      if (!request[field]) throw new Error(`lyric timing audit defective: missing ${label}`);
+    }
+    if (!request.retimedCutsFile) request.retimedCutsFile = path.join(path.dirname(request.manifestFile), "retimed-cuts.series.pya");
+    if (!request.retimedCaptionsFile) request.retimedCaptionsFile = path.join(path.dirname(request.manifestFile), "retimed-cuts.srt");
+    if (!request.realignmentReportFile) request.realignmentReportFile = path.join(path.dirname(request.manifestFile), "realignment-report.pya");
   } else {
     for (const [field, label] of [["manifestFile", "audit manifest file"], ["transcriptManifestFile", "audit transcript manifest file"], ["fullTrackAsrFile", "audit full track ASR captions file"], ["activityReportFile", "audit activity report file"], ["reportFile", "audit report file"]]) {
       if (!request[field]) throw new Error(`lyric timing audit defective: missing ${label}`);
@@ -282,7 +293,12 @@ function expectedTimePenalty(actual, expected, scaleSeconds) {
     : midpoint > expected.until
       ? midpoint - expected.until
       : 0;
-  return distance > 0 ? Math.min(0.95, distance / scaleSeconds) : 0;
+  // Penalize out-of-window tokens so a distant wrong-cut match is more expensive than a
+  // substitution, but do NOT add a flat base: a token just outside the (often stale) original
+  // window is the signature of a cut that must move earlier, and a flat base would make that
+  // correct early match lose to a shifted substitution. The retime guards still block
+  // cross-cut consumption; this penalty only biases the DP toward the closest occurrence.
+  return distance > 0 ? Math.min(3.0, distance / scaleSeconds) : 0;
 }
 
 export function alignTimedTokens(expectedWords = [], actualWords = [], { timePenaltyScaleSeconds = 2 } = {}) {
@@ -450,7 +466,12 @@ export function discoverUnmatchedLyricCuts({
     until: cut.until
   })));
   const actualWords = transcriptWords(segments);
-  const alignment = alignTimedTokens(expectedWords, actualWords);
+  // The time penalty only biases the DP toward the closest occurrence; it must NOT anchor to the
+  // stale original windows, because retimeCutsFromAsr exists precisely to move those windows. A
+  // tight scale made a run of tokens that shifted earlier together lose to a scattered in-window
+  // occurrence (e.g. "I am unity, I am infinity" sung ~3s before its stale window). A wide scale
+  // keeps the penalty as a weak tiebreaker for repeated lyrics while letting contiguous runs win.
+  const alignment = alignTimedTokens(expectedWords, actualWords, { timePenaltyScaleSeconds: 8 });
   const unmatched = alignment.extra
     .map((operation) => ({ ...actualWords[operation.actualIndex], alignmentAmbiguous: operation.ambiguous }))
     .filter(Boolean);
@@ -569,6 +590,22 @@ function tokensForSegments(segments, windowStart, cut) {
     contextBefore,
     contextAfter
   };
+}
+
+function tokensWithinCut(segments, windowStart, cut) {
+  const timedTokens = [];
+  for (const [segmentIndex, segment] of segments.entries()) {
+    const start = segment.start + windowStart;
+    const end = segment.end + windowStart;
+    const segmentTokens = tokenize(segment.text);
+    if (!segmentTokens.length) continue;
+    const midpoint = (start + end) / 2;
+    // Only include tokens whose midpoint falls within the cut's actual time window.
+    if (midpoint >= cut.since && midpoint < cut.until) {
+      for (const token of segmentTokens) timedTokens.push({ token, start, end, segmentIndex });
+    }
+  }
+  return timedTokens;
 }
 
 function filterContextExtras(alignment, timedTokens) {
@@ -1663,6 +1700,471 @@ async function readAndValidateActivityReport(request, manifest) {
   return activity;
 }
 
+export function retimeCutsFromAsr({
+  cuts = [],
+  segments = [],
+  audioDuration = Infinity,
+  leadInSeconds = DEFAULT_LEAD_IN_SECONDS,
+  tailOutSeconds = DEFAULT_TAIL_OUT_SECONDS,
+  minMatchRatio = 0.5,
+  boundaryToleranceSeconds = DEFAULT_BOUNDARY_TOLERANCE_SECONDS
+}) {
+  const normalizedCuts = normalizeCuts(cuts, { allowEmpty: true });
+  const expectedWords = normalizedCuts.flatMap((cut) => tokenize(cut.obText).map((token) => ({
+    token,
+    cutId: cut.index,
+    since: cut.since,
+    until: cut.until
+  })));
+  const actualWords = transcriptWords(segments);
+  const alignment = alignTimedTokens(expectedWords, actualWords);
+  const timingByCut = new Map();
+  for (const operation of alignment.operations) {
+    if (operation.type !== "match" && operation.type !== "substitution") continue;
+    const expected = expectedWords[operation.expectedIndex];
+    const actual = actualWords[operation.actualIndex];
+    if (!expected || !actual) continue;
+    const bucket = timingByCut.get(expected.cutId) ?? { starts: [], ends: [], matchedStarts: [], matchedEnds: [], matched: 0, substituted: 0, ambiguous: false };
+    bucket.starts.push(actual.start);
+    bucket.ends.push(actual.end);
+    // Only exact matches anchor the window; a substitution means the ASR heard a different
+    // word, which is evidence of misalignment rather than a trustworthy timing anchor.
+    if (operation.type === "match") {
+      bucket.matchedStarts.push(actual.start);
+      bucket.matchedEnds.push(actual.end);
+    }
+    if (operation.type === "match") bucket.matched += 1;
+    else bucket.substituted += 1;
+    if (operation.ambiguous) bucket.ambiguous = true;
+    timingByCut.set(expected.cutId, bucket);
+  }
+  // Pass 1: derive each cut's candidate window straight from its matched ASR span. The
+  // alignment already tags every token with its cut, so no stale original-window filter is
+  // needed here; filtering by the original window discarded the leading words that prove a
+  // cut must move earlier.
+  const candidateByCut = new Map();
+  for (const cut of normalizedCuts) {
+    const bucket = timingByCut.get(cut.index);
+    if (!bucket || bucket.matchedStarts.length === 0) {
+      candidateByCut.set(cut.index, { since: cut.since, until: cut.until });
+      continue;
+    }
+    candidateByCut.set(cut.index, {
+      since: Math.max(0, Math.min(...bucket.matchedStarts) - leadInSeconds),
+      until: Math.min(Number(audioDuration), Math.max(...bucket.matchedEnds) + tailOutSeconds)
+    });
+  }
+  const retimed = normalizedCuts.map((cut, position) => {
+    const expectedCount = tokenize(cut.obText).length;
+    const bucket = timingByCut.get(cut.index);
+    const matchedCount = bucket ? bucket.matched + bucket.substituted : 0;
+    const matchRatio = expectedCount > 0 ? matchedCount / expectedCount : 0;
+    const candidate = candidateByCut.get(cut.index);
+    const candidateSince = candidate.since;
+    const candidateUntil = candidate.until;
+    const ratioOk = Boolean(bucket) && matchedCount > 0 && matchRatio >= minMatchRatio && !bucket.ambiguous;
+    const previousCandidate = position > 0 ? candidateByCut.get(normalizedCuts[position - 1].index) : null;
+    const nextCandidate = position < normalizedCuts.length - 1 ? candidateByCut.get(normalizedCuts[position + 1].index) : null;
+    const tolerance = nonNegativeNumber(boundaryToleranceSeconds, DEFAULT_BOUNDARY_TOLERANCE_SECONDS);
+    // Trust a re-time when the matched ASR span is contiguous with the preceding cut's candidate,
+    // not merely when it overlaps the stale original window. A cut whose lyric is sung earlier than
+    // its stale window lands entirely before that window; requiring overlap rejected exactly the
+    // early-start corrections this pass exists to make. Cross-cut jumps are still blocked by
+    // keepsNeighbours below, which compares candidate windows on both sides.
+    const matchedIsPlausible = Boolean(bucket)
+      && Math.min(...bucket.starts) < cut.until
+      && (!previousCandidate || Math.min(...bucket.starts) >= previousCandidate.until - tolerance);
+    // Compare neighbours on their CANDIDATE windows, not the stale originals: a run of cuts
+    // that all shift earlier together must not be rejected for overlapping the pre-shift map.
+    const keepsNeighbours = (!previousCandidate || candidateSince >= previousCandidate.until - tolerance)
+      && (!nextCandidate || candidateUntil <= nextCandidate.since + tolerance);
+    const verified = ratioOk && matchedIsPlausible && keepsNeighbours;
+    const since = verified ? candidateSince : cut.since;
+    const until = verified ? candidateUntil : cut.until;
+    const moved = Math.abs(since - cut.since) > 0.001 || Math.abs(until - cut.until) > 0.001;
+    return {
+      ...cut,
+      originalSince: cut.since,
+      originalUntil: cut.until,
+      since,
+      until,
+      expectedCount,
+      matchedCount,
+      matchRatio,
+      ambiguous: Boolean(bucket?.ambiguous),
+      matchedIsPlausible,
+      status: !verified ? "unverified" : moved ? "retimed" : "unchanged"
+    };
+  });
+  // Reconciliation: padding can make adjacent cuts overlap. Sort by start time and clamp
+  // each cut's end to the next cut's start so the corrected series stays monotonic.
+  retimed.sort((a, b) => a.since - b.since || a.index - b.index);
+  for (let index = 0; index < retimed.length - 1; index += 1) {
+    const nextStart = retimed[index + 1].since;
+    if (retimed[index].until > nextStart) retimed[index].until = nextStart;
+  }
+  return { alignment, expectedWords, actualWords, retimed };
+}
+
+export function recoverUncoveredLyricRuns({
+  retimedCuts = [],
+  segments = [],
+  activitySegments = [],
+  audioDuration = Infinity,
+  maxGapSeconds = DEFAULT_UNMATCHED_GAP_SECONDS,
+  minVocalCoverageRatio = 0.5,
+  leadInSeconds = DEFAULT_LEAD_IN_SECONDS,
+  tailOutSeconds = DEFAULT_TAIL_OUT_SECONDS,
+  boundaryToleranceSeconds = DEFAULT_BOUNDARY_TOLERANCE_SECONDS,
+  startIndex = 1
+}) {
+  const actualWords = transcriptWords(segments);
+  const intervals = retimedCuts.map((cut) => ({ since: Number(cut.since), until: Number(cut.until) }));
+  const uncovered = actualWords.filter((word) => !intervals.some((interval) => word.start < interval.until && word.end > interval.since));
+  const clusters = [];
+  for (const word of uncovered) {
+    const current = clusters.at(-1);
+    if (current && word.start - current.words.at(-1).end <= maxGapSeconds) current.words.push(word);
+    else clusters.push({ words: [word] });
+  }
+  const minCoverage = Math.min(1, Math.max(0, Number(minVocalCoverageRatio) || 0));
+  let nextId = Math.max(startIndex, ...retimedCuts.map((cut) => Number(cut.index) || 0)) + 1;
+  const recovered = [];
+  for (const { words } of clusters) {
+    const sinceWord = Math.min(...words.map((word) => word.start));
+    const untilWord = Math.max(...words.map((word) => word.end));
+    const coverage = activityCoverage(sinceWord, untilWord, activitySegments);
+    const wordLevel = words.every((word) => word.segmentWordCount === 1);
+    const vocalConfirmed = coverage.vocalRatio >= minCoverage && coverage.vocalSeconds > 0;
+    const hasAudioEvidence = coverage.activeRatio >= 0.5 && coverage.activeSeconds > 0;
+    const sufficientRun = words.length >= 2 || (untilWord - sinceWord >= 0.35 && vocalConfirmed);
+    if (!hasAudioEvidence || !sufficientRun || !wordLevel) continue;
+    const since = Math.max(0, sinceWord - leadInSeconds);
+    const until = Math.min(Number(audioDuration), untilWord + tailOutSeconds);
+    if (until <= since) continue;
+    const tolerance = nonNegativeNumber(boundaryToleranceSeconds, DEFAULT_BOUNDARY_TOLERANCE_SECONDS);
+    const overlapsRetimed = intervals.some((interval) => since < interval.until - tolerance && until > interval.since + tolerance);
+    if (overlapsRetimed) continue;
+    recovered.push({
+      index: nextId,
+      name: `cut ${String(nextId).padStart(3, "0")}`,
+      since,
+      until,
+      obText: words.map((word) => word.surface).join(" "),
+      source: "recovered",
+      matchRatio: 1,
+      matchedCount: words.length,
+      expectedCount: words.length,
+      ambiguous: false,
+      status: "recovered",
+      vocalRatio: coverage.vocalRatio,
+      activeRatio: coverage.activeRatio
+    });
+    nextId += 1;
+  }
+  return recovered;
+}
+
+function partitionAsrPhrases(words, pauseThresholdSeconds) {
+  const phrases = [];
+  let current = [words[0]];
+  for (let i = 1; i < words.length; i += 1) {
+    if (words[i].start - words[i - 1].end >= pauseThresholdSeconds) {
+      phrases.push(current);
+      current = [words[i]];
+    } else {
+      current.push(words[i]);
+    }
+  }
+  phrases.push(current);
+  return phrases;
+}
+
+function splitPhraseByWordCount(phrase, maxWords) {
+  if (phrase.length <= maxWords) return [phrase];
+  let bestGap = -1;
+  let bestIndex = -1;
+  for (let i = 1; i < phrase.length; i += 1) {
+    const gap = phrase[i].start - phrase[i - 1].end;
+    if (gap > bestGap) {
+      bestGap = gap;
+      bestIndex = i;
+    }
+  }
+  if (bestIndex > 0 && bestGap >= 0.1) {
+    return [
+      ...splitPhraseByWordCount(phrase.slice(0, bestIndex), maxWords),
+      ...splitPhraseByWordCount(phrase.slice(bestIndex), maxWords)
+    ];
+  }
+  const chunks = [];
+  for (let i = 0; i < phrase.length; i += maxWords) chunks.push(phrase.slice(i, i + maxWords));
+  return chunks;
+}
+
+function correlateRecutPhraseText(phrase, originalCuts) {
+  const phraseTokens = phrase.map((word) => normalizeToken(word.surface)).filter(Boolean);
+  let bestCut = null;
+  let bestScore = 0;
+  for (const cut of originalCuts) {
+    const cutTokens = tokenize(cut.obText);
+    if (!cutTokens.length) continue;
+    const cutSet = new Set(cutTokens);
+    const overlap = phraseTokens.filter((token) => cutSet.has(token)).length;
+    const score = overlap / Math.max(phraseTokens.length, cutTokens.length);
+    if (score > bestScore) {
+      bestScore = score;
+      bestCut = cut;
+    }
+  }
+  if (bestCut && bestScore >= 0.5) {
+    return { text: bestCut.obText, source: "recut-correlated" };
+  }
+  return { text: phrase.map((word) => word.surface).join(" "), source: "recut-asr" };
+}
+
+export function recutFromAsrPhrases({
+  segments = [],
+  originalCuts = [],
+  audioDuration = Infinity,
+  pauseThresholdSeconds = 0.25,
+  maxWordsPerPhrase = 12,
+  // The recut series is contiguous, so pad to the exact matched ASR span; padding pushes cuts
+  // into their neighbours (matches the retime path's zero-padding choice).
+  leadInSeconds = 0,
+  tailOutSeconds = 0,
+  startIndex = 1
+}) {
+  const words = transcriptWords(segments);
+  if (!words.length) return { cuts: [], phrases: [] };
+  const phrases = partitionAsrPhrases(words, pauseThresholdSeconds);
+  const capped = phrases.flatMap((phrase) => splitPhraseByWordCount(phrase, maxWordsPerPhrase));
+  const cuts = capped.map((phrase, position) => {
+    const index = startIndex + position;
+    const text = correlateRecutPhraseText(phrase, originalCuts);
+    return {
+      index,
+      name: `cut ${String(index).padStart(3, "0")}`,
+      since: Math.max(0, phrase[0].start - nonNegativeNumber(leadInSeconds, DEFAULT_LEAD_IN_SECONDS)),
+      until: Math.min(Number(audioDuration), phrase.at(-1).end + nonNegativeNumber(tailOutSeconds, DEFAULT_TAIL_OUT_SECONDS)),
+      obText: text.text,
+      source: text.source,
+      matchRatio: 1,
+      matchedCount: phrase.length,
+      expectedCount: phrase.length,
+      ambiguous: false,
+      status: "recut"
+    };
+  });
+  return { cuts, phrases: capped };
+}
+
+// Recut driven by known-lyric → ASR alignment instead of the ASR's own transcription. The lyric
+// supplies the cut structure and text; alignTimedTokens maps each lyric word onto the ASR word
+// stream, and each cut is re-timed to the span of its matched ASR words. Substitutions are not
+// trusted as timing anchors (they mean the ASR heard a different word). Cuts whose lyric never
+// matched keep their original window so the series stays complete.
+export function recutFromAlignedLyrics({
+  originalCuts = [],
+  segments = [],
+  audioDuration = Infinity,
+  leadInSeconds = 0,
+  tailOutSeconds = 0
+}) {
+  const normalizedCuts = normalizeCuts(originalCuts, { allowEmpty: true });
+  const expectedWords = normalizedCuts.flatMap((cut) => tokenize(cut.obText).map((token) => ({
+    token,
+    cutId: cut.index
+  })));
+  const actualWords = transcriptWords(segments);
+  const alignment = alignTimedTokens(expectedWords, actualWords);
+  const matchedByCut = new Map();
+  for (const operation of alignment.operations) {
+    if (operation.type !== "match") continue;
+    const expected = expectedWords[operation.expectedIndex];
+    const actual = actualWords[operation.actualIndex];
+    if (!expected || !actual) continue;
+    const bucket = matchedByCut.get(expected.cutId) ?? { starts: [], ends: [] };
+    bucket.starts.push(actual.start);
+    bucket.ends.push(actual.end);
+    matchedByCut.set(expected.cutId, bucket);
+  }
+  const cuts = normalizedCuts.map((cut) => {
+    const bucket = matchedByCut.get(cut.index);
+    const expectedCount = tokenize(cut.obText).length;
+    const matchedCount = bucket ? bucket.starts.length : 0;
+    const matchRatio = expectedCount > 0 ? matchedCount / expectedCount : 0;
+    // A match is only trusted when it covers most of the cut's words. When the ASR skipped a sung
+    // phrase and only caught a stray tail word, the matched span is a sliver; keep the proven source
+    // window instead of collapsing the cut onto it.
+    const hasMatch = Boolean(bucket) && bucket.starts.length > 0 && matchRatio >= 0.5;
+    return {
+      index: cut.index,
+      name: cut.name,
+      since: hasMatch ? Math.max(0, Math.min(...bucket.starts) - nonNegativeNumber(leadInSeconds, 0)) : cut.since,
+      until: hasMatch ? Math.min(Number(audioDuration), Math.max(...bucket.ends) + nonNegativeNumber(tailOutSeconds, 0)) : cut.until,
+      obText: cut.obText,
+      matchRatio,
+      matchedCount,
+      expectedCount,
+      status: hasMatch ? "recut" : "unmatched"
+    };
+  });
+  // Merge a lead-in fragment into the following cut when the next lyric already starts with the
+  // fragment's words (e.g. "I am" right before "I am what I see, I see what I am"). Applied in
+  // original cut order so the re-timed ordering never drives the merge.
+  const merged = [];
+  for (let index = 0; index < cuts.length; index += 1) {
+    const current = cuts[index];
+    const next = cuts[index + 1];
+    const currentTokens = tokenize(current.obText);
+    const nextTokens = tokenize(next?.obText ?? "");
+    const isLeadIn = Boolean(next)
+      && currentTokens.length > 0
+      && nextTokens.length >= currentTokens.length
+      && currentTokens.every((token, position) => nextTokens[position] === token);
+    if (isLeadIn) {
+      merged.push({ ...next, since: Math.min(current.since, next.since) });
+      index += 1;
+    } else {
+      merged.push(current);
+    }
+  }
+  merged.sort((a, b) => a.since - b.since || a.index - b.index);
+  for (let index = 0; index < merged.length - 1; index += 1) {
+    const nextStart = merged[index + 1].since;
+    if (merged[index].until > nextStart) merged[index].until = nextStart;
+  }
+  return { cuts: merged, alignment };
+}
+
+function renderRealignmentReportPya({ request, retimed, recovered, alignment, audioDuration }) {
+  const retimedCount = retimed.filter((cut) => cut.status === "retimed").length;
+  const unchangedCount = retimed.filter((cut) => cut.status === "unchanged").length;
+  const unverifiedCount = retimed.filter((cut) => cut.status === "unverified").length;
+  const lines = [];
+  pushTextFact(lines, "realignment summary", `Re-timed ${retimedCount} cuts; ${unchangedCount} unchanged; ${unverifiedCount} unverified; recovered ${recovered.length} lyric runs from full-track ASR.`);
+  pushTextFact(lines, "realignment source audio", request.sourceAudioFile ?? "");
+  pushTextFact(lines, "realignment source cuts", request.sourceCutsFile ?? "");
+  pushTextFact(lines, "realignment full track ASR", request.fullTrackAsrFile ?? "");
+  pushTextFact(lines, "realignment retimed cuts file", request.retimedCutsFile ?? "");
+  pushNumberFact(lines, "realignment source duration seconds", audioDuration);
+  pushNumberFact(lines, "realignment global expected tokens", alignment.expectedWords.length);
+  pushNumberFact(lines, "realignment global ASR tokens", alignment.actualWords.length);
+  pushNumberFact(lines, "realignment global matched tokens", alignment.alignment.matched.length);
+  pushTextFact(lines, "realignment global alignment ambiguous", alignment.alignment.ambiguous ? "true" : "false");
+  pushIdsFact(lines, "realignment cut ids", retimed.map((cut) => cut.index));
+  for (const cut of retimed) {
+    const prefix = `realignment cut ${String(cut.index).padStart(3, "0")}`;
+    pushTextFact(lines, `${prefix} status`, cut.status);
+    pushTextFact(lines, `${prefix} expected lyric`, cut.obText);
+    pushNumberFact(lines, `${prefix} original start seconds`, cut.originalSince);
+    pushNumberFact(lines, `${prefix} original end seconds`, cut.originalUntil);
+    pushNumberFact(lines, `${prefix} retimed start seconds`, cut.since);
+    pushNumberFact(lines, `${prefix} retimed end seconds`, cut.until);
+    pushNumberFact(lines, `${prefix} match ratio`, cut.matchRatio);
+    pushTextFact(lines, `${prefix} alignment ambiguous`, cut.ambiguous ? "true" : "false");
+  }
+  pushIdsFact(lines, "realignment recovered ids", recovered.map((cut) => cut.index));
+  for (const cut of recovered) {
+    const prefix = `realignment recovered ${String(cut.index).padStart(3, "0")}`;
+    pushTextFact(lines, `${prefix} draft ASR text`, cut.obText);
+    pushNumberFact(lines, `${prefix} start seconds`, cut.since);
+    pushNumberFact(lines, `${prefix} end seconds`, cut.until);
+    pushNumberFact(lines, `${prefix} vocal likely ratio`, cut.vocalRatio);
+    pushNumberFact(lines, `${prefix} active audio ratio`, cut.activeRatio);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+export async function reportAsrRetime(request, adapters = {}) {
+  const readFile = adapters.readFile ?? fs.readFile;
+  const writeFile = adapters.writeFile ?? fs.writeFile;
+  const mkdir = adapters.mkdir ?? fs.mkdir;
+  const manifestPayload = await pyaFileToJson(request.manifestFile);
+  const manifest = readPreparedManifest(manifestPayload);
+  if (!manifest.clips.length) throw new Error("lyric timing audit defective: prepared manifest has no selected clips");
+  if (request.audioFile && path.resolve(request.audioFile) !== path.resolve(manifest.sourceAudioFile)) {
+    throw new Error("lyric timing audit defective: retime source audio differs from preparation");
+  }
+  if (request.cutsFile && path.resolve(request.cutsFile) !== path.resolve(manifest.sourceCutsFile)) {
+    throw new Error("lyric timing audit defective: retime source cuts differ from preparation");
+  }
+  await assertDistinctPaths([
+    { label: "source audio", filename: manifest.sourceAudioFile },
+    { label: "source cuts", filename: manifest.sourceCutsFile },
+    { label: "full-track ASR captions", filename: request.fullTrackAsrFile },
+    { label: "activity report", filename: request.activityReportFile },
+    { label: "retimed cuts output", filename: request.retimedCutsFile },
+    { label: "retimed captions output", filename: request.retimedCaptionsFile },
+    { label: "realignment report output", filename: request.realignmentReportFile }
+  ]);
+  if (!manifest.sourceAudioSha256 || !manifest.sourceCutsSha256) {
+    throw new Error("lyric timing audit defective: prepared manifest is missing source fingerprints");
+  }
+  const [currentAudioHash, sourceCutsText] = await Promise.all([
+    sha256File(manifest.sourceAudioFile),
+    readFile(manifest.sourceCutsFile, "utf8")
+  ]);
+  if (currentAudioHash !== manifest.sourceAudioSha256 || sha256Text(sourceCutsText) !== manifest.sourceCutsSha256) {
+    throw new Error("lyric timing audit defective: source audio or cut series changed after preparation");
+  }
+  const activity = await readAndValidateActivityReport(request, manifest);
+  const fullTrackSegments = parseSrtSegments(await readFile(request.fullTrackAsrFile, "utf8"));
+  const allCuts = normalizeCuts(parseExpectedCuts(sourceCutsText, manifest.sourceCutsFile));
+  const retime = retimeCutsFromAsr({
+    cuts: allCuts,
+    segments: fullTrackSegments,
+    audioDuration: manifest.sourceDurationSeconds,
+    // The corrected series is contiguous, so re-time to the exact matched ASR span.
+    // Lead-in/tail-out padding would push cuts into their neighbours.
+    leadInSeconds: 0,
+    tailOutSeconds: 0,
+    minMatchRatio: request.minMatchRatio,
+    boundaryToleranceSeconds: request.boundaryToleranceSeconds
+  });
+  const recovered = recoverUncoveredLyricRuns({
+    retimedCuts: retime.retimed,
+    segments: fullTrackSegments,
+    activitySegments: activity.spans,
+    audioDuration: manifest.sourceDurationSeconds,
+    maxGapSeconds: request.unmatchedGapSeconds ?? manifest.unmatchedGapSeconds ?? DEFAULT_UNMATCHED_GAP_SECONDS,
+    minVocalCoverageRatio: request.minVocalCoverageRatio ?? manifest.minVocalCoverageRatio ?? 0.5,
+    leadInSeconds: request.leadInSeconds,
+    tailOutSeconds: request.tailOutSeconds,
+    boundaryToleranceSeconds: request.boundaryToleranceSeconds,
+    startIndex: allCuts.reduce((maximum, cut) => Math.max(maximum, cut.index), 0)
+  });
+  const seriesCuts = [...retime.retimed, ...recovered].sort((a, b) => a.since - b.since || a.index - b.index);
+  await mkdir(path.dirname(request.retimedCutsFile), { recursive: true });
+  await writeFile(request.retimedCutsFile, renderItineraryPya({
+    itineraryName: "retimed lyric cuts from full-track ASR",
+    cuts: seriesCuts
+  }), "utf8");
+  await mkdir(path.dirname(request.retimedCaptionsFile), { recursive: true });
+  await writeFile(request.retimedCaptionsFile, renderSrt(seriesCuts), "utf8");
+  await mkdir(path.dirname(request.realignmentReportFile), { recursive: true });
+  await writeFile(request.realignmentReportFile, renderRealignmentReportPya({
+    request: {
+      sourceAudioFile: manifest.sourceAudioFile,
+      sourceCutsFile: manifest.sourceCutsFile,
+      fullTrackAsrFile: request.fullTrackAsrFile,
+      retimedCutsFile: request.retimedCutsFile
+    },
+    retimed: retime.retimed,
+    recovered,
+    alignment: retime,
+    audioDuration: manifest.sourceDurationSeconds
+  }), "utf8");
+  return {
+    retimed: retime.retimed,
+    recovered,
+    retimedCutsFile: request.retimedCutsFile,
+    retimedCaptionsFile: request.retimedCaptionsFile,
+    realignmentReportFile: request.realignmentReportFile
+  };
+}
+
 export async function reportAsrTiming(request, adapters = {}) {
   const readFile = adapters.readFile ?? fs.readFile;
   const writeFile = adapters.writeFile ?? fs.writeFile;
@@ -1829,6 +2331,7 @@ export async function reportAsrTiming(request, adapters = {}) {
 export async function runAuditRequest(request, adapters = {}) {
   if (request.operation === "prepare") return prepareSelectedAudio(request, adapters);
   if (request.operation === "report") return reportAsrTiming(request, adapters);
+  if (request.operation === "retime") return reportAsrRetime(request, adapters);
   throw new Error(`lyric timing audit defective: unknown operation ${String(request.operation)}`);
 }
 
@@ -1846,7 +2349,12 @@ async function main() {
     : await pyaTextToJson(await readStdin());
   const request = readAuditRequest(payload);
   const result = await runAuditRequest(request);
-  process.stdout.write(`${request.operation}: ${request.operation === "prepare" ? result.hearBatchFile : result.reportFile}\n`);
+  const primary = request.operation === "prepare"
+    ? result.hearBatchFile
+    : request.operation === "retime"
+      ? result.retimedCutsFile
+      : result.reportFile;
+  process.stdout.write(`${request.operation}: ${primary}\n`);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
