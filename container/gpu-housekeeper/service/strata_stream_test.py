@@ -231,9 +231,9 @@ class StrataStreamingTests(unittest.TestCase):
   def test_partial_stream_is_not_a_success_and_null_fields_are_not_deltas(self):
     partial = b'data: {"choices":[{"delta":{"content":null,"reasoning_content":"plan"}}]}\n\n'
     with self.assertRaisesRegex(RuntimeError, "incomplete"):
-      server.strata_stream_response(io.BytesIO(partial), lambda chunk: None)
+      server.openai_stream_response(io.BytesIO(partial), lambda chunk: None)
     complete = partial + b'data: {"choices":[{"delta":{"content":"answer","reasoning_content":null},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
-    result = server.strata_stream_response(io.BytesIO(complete), lambda chunk: None)
+    result = server.openai_stream_response(io.BytesIO(complete), lambda chunk: None)
     self.assertEqual(result["choices"][0]["message"], {"role": "assistant", "content": "answer", "reasoning_content": "plan"})
 
   def test_stream_assembler_merges_tool_call_argument_fragments(self):
@@ -248,7 +248,7 @@ class StrataStreamingTests(unittest.TestCase):
     ]
     sse = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in call_chunks) + "data: [DONE]\n\n"
     delivered = []
-    result = server.strata_stream_response(io.BytesIO(sse.encode("utf-8")), delivered.append)
+    result = server.openai_stream_response(io.BytesIO(sse.encode("utf-8")), delivered.append)
     self.assertEqual(delivered, call_chunks)
     self.assertEqual(result["choices"][0]["message"]["tool_calls"], [{
       "id": "call_1",

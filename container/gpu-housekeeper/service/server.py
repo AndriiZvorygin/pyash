@@ -7480,7 +7480,7 @@ def request_strata_json(pathname: str, payload: Optional[Dict[str, Any]] = None,
       process.stdin.write(body.encode("utf-8"))
       process.stdin.close()
       try:
-        response = strata_stream_response(process.stdout, callback)
+        response = openai_stream_response(process.stdout, callback, "Strata")
       except Exception:
         if process.poll() is None:
           process.kill()
