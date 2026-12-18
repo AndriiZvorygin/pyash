@@ -4153,6 +4153,55 @@ class HousekeeperLlamaCppTests(unittest.TestCase):
     self.assertTrue(message["content"])
     self.assertEqual(choice["finish_reason"], "stop")
 
+  def test_llama_cpp_chat_returns_recoverable_message_on_unsupported_image_input(self):
+    runtime_entry = {
+      "runtimeName": "llama.cpp", "runtimeMode": "llama.cpp-openai",
+      "runtimeUrl": "http://127.0.0.1:8082", "gpuExpected": True
+    }
+    registry = {"llama.cpp": runtime_entry}
+    job = {
+      "runtimeName": "llama.cpp", "profileName": "qwen3.8:9b",
+      "jobSpec": {
+        "kind": "llama.cpp-chat",
+        "payload": {
+          "model": "qwen3.8:9b",
+          "messages": [{
+            "role": "user",
+            "content": [
+              {"type": "text", "text": "what is this?"},
+              {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}}
+            ]
+          }]
+        }
+      }
+    }
+    image_error = (
+      "llama.cpp API request failed (500): {\"error\":{\"code\":500,\"message\":"
+      "\"image input is not supported - hint: if this is unexpected, you may "
+      "need to provide the mmproj\",\"type\":\"server_error\"}}"
+    )
+    previous_profile = server._PROFILES.pop("qwen3.8:9b", None)
+    with patch.object(server, "ensure_runtime_ready"), \
+         patch.object(server, "parse_runtime_status", return_value={"status": "running", "loaded": True}), \
+         patch.object(server, "request_llama_cpp_json", side_effect=RuntimeError(image_error)) as request:
+      try:
+        result = server.execute_llama_cpp_job(job, registry)
+      finally:
+        server._PROFILES.pop("qwen3.8:9b", None)
+        if previous_profile is not None:
+          server._PROFILES["qwen3.8:9b"] = previous_profile
+
+    # An image request to a model without a vision projector must not fail the
+    # job with an opaque 500. It returns a normal completion with an assistant
+    # message so the turn survives and the agent can adapt (continue with text).
+    self.assertEqual(request.call_count, 1)
+    choice = result["choices"][0]
+    message = choice["message"]
+    self.assertEqual(message["role"], "assistant")
+    self.assertNotIn("tool_calls", message)
+    self.assertTrue(message["content"])
+    self.assertEqual(choice["finish_reason"], "stop")
+
   def test_llama_cpp_chat_does_not_retry_unrelated_runtime_failures(self):
     runtime_entry = {
       "runtimeName": "llama.cpp", "runtimeMode": "llama.cpp-openai",

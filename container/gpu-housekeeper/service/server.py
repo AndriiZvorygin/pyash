@@ -9760,32 +9760,55 @@ def execute_llama_cpp_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[
     )
   except RuntimeError as err:
     message = normalize_text(err)
-    if "Failed to parse tool call arguments as JSON" not in message:
+    if "image input is not supported" in message:
+      # This llama.cpp model was loaded without a multimodal projector (mmproj),
+      # so it cannot process images. Failing the job with an opaque 500 kills
+      # the agent's turn. Instead return a normal completion carrying an
+      # assistant message: the harness treats it as a model response, the turn
+      # ends gracefully, and the agent can adapt (continue with text only).
+      result = {
+        "choices": [{
+          "message": {
+            "role": "assistant",
+            "content": (
+              "I could not process the image in this request: the model handling "
+              "it was loaded without a vision projector, so it accepts text "
+              "only. Please continue without the image, or describe what the "
+              "image shows in text."
+            )
+          },
+          "finish_reason": "stop"
+        }],
+        "model": model,
+        "usage": None
+      }
+    elif "Failed to parse tool call arguments as JSON" in message:
+      # The model's tool call arguments were truncated (the content was too long
+      # for a single tool call). Failing the job here kills the agent's turn with
+      # an opaque 500. Instead return a normal completion carrying an assistant
+      # message: the harness treats it as a model response, the turn ends
+      # gracefully, and the message lands in the conversation so the agent can
+      # adapt on the next turn (e.g. write the file in smaller chunks).
+      result = {
+        "choices": [{
+          "message": {
+            "role": "assistant",
+            "content": (
+              "The tool call I attempted was truncated: its JSON arguments were "
+              "cut off mid-string because the file content was too long for a "
+              "single tool call, so nothing was written. To avoid this, write "
+              "the file in smaller pieces — create it with a first chunk, then "
+              "append the rest with follow-up tool calls, keeping each call's "
+              "content well under a few thousand tokens."
+            )
+          },
+          "finish_reason": "stop"
+        }],
+        "model": model,
+        "usage": None
+      }
+    else:
       raise
-    # The model's tool call arguments were truncated (the content was too long
-    # for a single tool call). Failing the job here kills the agent's turn with
-    # an opaque 500. Instead return a normal completion carrying an assistant
-    # message: the harness treats it as a model response, the turn ends
-    # gracefully, and the message lands in the conversation so the agent can
-    # adapt on the next turn (e.g. write the file in smaller chunks).
-    result = {
-      "choices": [{
-        "message": {
-          "role": "assistant",
-          "content": (
-            "The tool call I attempted was truncated: its JSON arguments were "
-            "cut off mid-string because the file content was too long for a "
-            "single tool call, so nothing was written. To avoid this, write the "
-            "file in smaller pieces — create it with a first chunk, then append "
-            "the rest with follow-up tool calls, keeping each call's content "
-            "well under a few thousand tokens."
-          )
-        },
-        "finish_reason": "stop"
-      }],
-      "model": model,
-      "usage": None
-    }
   profile_name = normalize_text(job.get("profileName")) or model
   with _LOCK:
     _PROFILES[profile_name] = {
