@@ -9751,12 +9751,25 @@ def execute_llama_cpp_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[
   request["model"] = model
   request["stream"] = payload.get("stream") is True and callable(getattr(_JOB_CONTEXT, "on_chunk", None))
   timeout_sec = int(job_spec.get("timeoutSec") or os.environ.get("LLAMACPP_RUNTIME_TIMEOUT_SEC", "1800"))
-  result = request_llama_cpp_json(
-    "/v1/chat/completions",
-    request,
-    timeout_sec=timeout_sec,
-    runtime_entry=runtime_entry
-  )
+  try:
+    result = request_llama_cpp_json(
+      "/v1/chat/completions",
+      request,
+      timeout_sec=timeout_sec,
+      runtime_entry=runtime_entry
+    )
+  except RuntimeError as err:
+    message = normalize_text(err)
+    if "Failed to parse tool call arguments as JSON" not in message:
+      raise
+    # The model emitted malformed tool call JSON before streaming; one fresh
+    # sample may complete the call without duplicating client-visible chunks.
+    result = request_llama_cpp_json(
+      "/v1/chat/completions",
+      request,
+      timeout_sec=timeout_sec,
+      runtime_entry=runtime_entry
+    )
   profile_name = normalize_text(job.get("profileName")) or model
   with _LOCK:
     _PROFILES[profile_name] = {

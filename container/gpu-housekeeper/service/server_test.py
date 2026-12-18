@@ -4108,6 +4108,60 @@ class HousekeeperLlamaCppTests(unittest.TestCase):
     self.assertEqual(result, answer)
     self.assertTrue(profile_after["loaded"])
 
+  def test_llama_cpp_chat_retries_malformed_tool_call_arguments_once(self):
+    runtime_entry = {
+      "runtimeName": "llama.cpp", "runtimeMode": "llama.cpp-openai",
+      "runtimeUrl": "http://127.0.0.1:8082", "gpuExpected": True
+    }
+    registry = {"llama.cpp": runtime_entry}
+    job = {
+      "runtimeName": "llama.cpp", "profileName": "qwen3.8:9b",
+      "jobSpec": {
+        "kind": "llama.cpp-chat",
+        "payload": {"model": "qwen3.8:9b", "messages": [{"role": "user", "content": "hello"}]}
+      }
+    }
+    answer = {"choices": [{"message": {"content": "recovered"}}]}
+    previous_profile = server._PROFILES.pop("qwen3.8:9b", None)
+    with patch.object(server, "ensure_runtime_ready"), \
+         patch.object(server, "parse_runtime_status", return_value={"status": "running", "loaded": True}), \
+         patch.object(server, "request_llama_cpp_json", side_effect=[
+           RuntimeError("llama.cpp API request failed (500): Failed to parse tool call arguments as JSON: parse error"),
+           answer
+         ]) as request:
+      try:
+        result = server.execute_llama_cpp_job(job, registry)
+      finally:
+        server._PROFILES.pop("qwen3.8:9b", None)
+        if previous_profile is not None:
+          server._PROFILES["qwen3.8:9b"] = previous_profile
+
+    self.assertEqual(request.call_count, 2)
+    self.assertEqual(result, answer)
+
+  def test_llama_cpp_chat_does_not_retry_unrelated_runtime_failures(self):
+    runtime_entry = {
+      "runtimeName": "llama.cpp", "runtimeMode": "llama.cpp-openai",
+      "runtimeUrl": "http://127.0.0.1:8082", "gpuExpected": True
+    }
+    registry = {"llama.cpp": runtime_entry}
+    job = {
+      "runtimeName": "llama.cpp", "profileName": "qwen3.8:9b",
+      "jobSpec": {
+        "kind": "llama.cpp-chat",
+        "payload": {"model": "qwen3.8:9b", "messages": [{"role": "user", "content": "hello"}]}
+      }
+    }
+    with patch.object(server, "ensure_runtime_ready"), \
+         patch.object(server, "parse_runtime_status", return_value={"status": "running", "loaded": True}), \
+         patch.object(server, "request_llama_cpp_json", side_effect=RuntimeError(
+           "llama.cpp API request failed (503): model is loading"
+         )) as request:
+      with self.assertRaises(RuntimeError):
+        server.execute_llama_cpp_job(job, registry)
+
+    self.assertEqual(request.call_count, 1)
+
   def test_llama_cpp_discharge_refuses_an_active_server(self):
     entry = {"runtimeName": "llama.cpp", "dischargeKind": "llama.cpp"}
     with patch.object(server, "observe_runtime_activity", return_value={"state": "active"}), \
