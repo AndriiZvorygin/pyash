@@ -24,6 +24,7 @@ import {
   governingBodyDefects,
   namedCouncilActorDefects,
   previewTemporalDefects,
+  requestOllamaChat,
   rewriteChunkWithoutForbiddenActors,
   summarizeWholeMeetingArtifacts,
 } from "../program/library/reporter_shared/whole-meeting-synthesis.mjs";
@@ -396,6 +397,20 @@ test("whole-meeting agenda coverage topics retain source detail and reject incom
   assert.match(prompts[0], /Preserve names, figures, and decision status exactly/iu);
 });
 
+test("whole-meeting agenda coverage recovers fenced checklist output and bounded retries", async () => {
+  let calls = 0;
+  const result = await buildFinalAgendaCoveragePlan({
+    priorityItems: [{ index: 7, heading: "6.a Draft Budget Documents", summary: "The budget package lists a proposed housing coordinator and capital forecast figures." }],
+    ask: async () => {
+      calls += 1;
+      if (calls <= 5) return '{"topics":[]}';
+      return '<think>formatting</think>```json\n{"topics":[{"topic":"Housing coordinator proposal","source_detail":"The budget package lists a proposed housing coordinator."}]}\n```';
+    },
+  });
+  assert.equal(calls, 6);
+  assert.equal(result[0].topics[0].topic, "Housing coordinator proposal");
+});
+
 test("whole-meeting agenda bullet bank retries missing topic rows and preserves model prose", async () => {
   const prompts = [];
   let calls = 0;
@@ -489,6 +504,65 @@ test("whole-meeting editorial frame accepts heading-keyed LLM JSON without weake
   assert.equal(calls, 1);
   assert.equal(frame.why_it_matters.length, 2);
   assert.deepEqual(frame.watch_next, ["No explicit follow-up was recorded."]);
+});
+
+test("whole-meeting editorial frame rejects arrays and retries inside JSON mode", async () => {
+  let calls = 0;
+  let firstPrompt = "";
+  const frame = await buildFinalSummaryFrame({
+    chunkSource: "Source-grounded chunk summary.",
+    agendaCoveragePlan: [],
+    ask: async (messages, options) => {
+      calls += 1;
+      assert.equal(options.format, "json");
+      if (calls === 1) {
+        firstPrompt = JSON.stringify(messages);
+        return JSON.stringify(["Opening paragraph.", "Impact one.", "Impact two.", "Follow-up."]);
+      }
+      if (calls === 2) {
+        assert.equal(JSON.stringify(messages), firstPrompt);
+        return "";
+      }
+      if (calls === 3) assert.equal(JSON.stringify(messages), firstPrompt);
+      return JSON.stringify({
+        opening_paragraph: "The recap covers a local service report and its proposal.",
+        why_it_matters: ["The report addresses a local service need.", "The proposal affects municipal administration."],
+        watch_next: ["No explicit follow-up was recorded."],
+      });
+    },
+  });
+
+  assert.equal(calls, 3);
+  assert.equal(frame.opening_paragraph, "The recap covers a local service report and its proposal.");
+  assert.equal(frame.why_it_matters.length, 2);
+});
+
+test("reporter JSON schemas reach the Ollama request transport", async () => {
+  let requestBody;
+  const result = await requestOllamaChat(
+    [{ role: "user", content: "Return the editorial frame." }],
+    {
+      env: { PYA_TEXT_BACKEND: "ollama", PYA_GPU_MANAGER_ALLOW_DIRECT: "1" },
+      format: { type: "object", required: ["opening_paragraph"], properties: { opening_paragraph: { type: "string" } } },
+      fetchImpl: async (_url, options = {}) => {
+        requestBody = JSON.parse(options.body);
+        return {
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          headers: { get() { return null; } },
+          async json() { return { message: { content: '{"opening_paragraph":"Grounded frame."}' } }; },
+        };
+      },
+    },
+  );
+
+  assert.deepEqual(requestBody.format, {
+    type: "object",
+    required: ["opening_paragraph"],
+    properties: { opening_paragraph: { type: "string" } },
+  });
+  assert.equal(result, '{"opening_paragraph":"Grounded frame."}');
 });
 
 test("agenda bullet generation retries an incomplete section as isolated LLM topic calls", async () => {

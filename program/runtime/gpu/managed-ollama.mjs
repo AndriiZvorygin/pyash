@@ -40,6 +40,25 @@ function text(value) {
   return String(value ?? "").trim();
 }
 
+// OpenAI-compatible providers normally return a string, but some Strata
+// versions represent message content as an array of text blocks. Normalize
+// that transport detail once so structured-output callers see the same text
+// shape regardless of the selected managed backend.
+export function normalizeManagedMessageContent(value) {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) {
+    return value.map((part) => {
+      if (typeof part === "string") return part;
+      if (part && typeof part === "object") return part.text ?? part.content ?? "";
+      return "";
+    }).join("");
+  }
+  if (value && typeof value === "object") {
+    return value.text ?? value.content ?? "";
+  }
+  return text(value);
+}
+
 function sourceFields({ hostId = "", username = "", workerId = "pyash-managed-gpu" } = {}) {
   const identity = resolveGpuSourceIdentity({ hostId, username });
   return {
@@ -612,9 +631,8 @@ async function requestManagedStrataChat({
     },
   });
   const message = result?.choices?.[0]?.message ?? {};
-  const content = typeof message.content === "string"
-    ? message.content
-    : text(result?.response);
+  const content = normalizeManagedMessageContent(message.content)
+    || normalizeManagedMessageContent(result?.response);
   return {
     response: content,
     message: {
@@ -732,6 +750,12 @@ export async function requestManagedOllamaChat({
       timeoutMs,
       signal,
     });
+    if (direct?.message && typeof direct.message === "object") {
+      direct.message.content = normalizeManagedMessageContent(direct.message.content);
+    }
+    if (direct && Object.prototype.hasOwnProperty.call(direct, "response")) {
+      direct.response = normalizeManagedMessageContent(direct.response);
+    }
     return direct;
   }
 

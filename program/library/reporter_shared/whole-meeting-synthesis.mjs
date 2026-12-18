@@ -14,6 +14,7 @@ import {
   auditFinancialClaim,
   containsFinancialClaimText,
 } from "./financial-claim-audit.mjs";
+import { parseStage3JsonObject } from "./agenda-stage3-summary-renderer.mjs";
 import { requestManagedOllamaChat } from "../../runtime/gpu/managed-ollama.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -217,6 +218,8 @@ function waitMs(durationMs) {
 
 export async function requestOllamaChat(messages, {
   numPredict = 520,
+  format = "",
+  env = process.env,
   fetchImpl = globalThis.fetch,
   retryAttempts = OLLAMA_RETRY_ATTEMPTS,
   retryDelayMs = OLLAMA_RETRY_DELAY_MS,
@@ -232,6 +235,8 @@ export async function requestOllamaChat(messages, {
         ollamaUrl: OLLAMA_URL,
         managerUrl: process.env.PYA_GPU_HOUSEKEEPER_URL || "",
         messages,
+        format,
+        env,
         think: false,
         keepAlive: 300,
         options: { num_predict: numPredict },
@@ -1113,6 +1118,8 @@ export async function adjudicateFinalReviews({
 }
 
 function parseJsonObject(text = "") {
+  const shared = parseStage3JsonObject(text);
+  if (shared) return shared;
   const value = String(text || "").replace(/^```(?:json)?\s*/iu, "").replace(/\s*```$/u, "").trim();
   const candidates = [];
   const objectStart = value.indexOf("{");
@@ -1199,12 +1206,53 @@ export async function buildFinalAgendaCoveragePlan({ priorityItems = [], ask }) 
       if (checklist && Array.isArray(checklist.topics) && checklist.topics.length) break;
     }
     const rawTopics = Array.isArray(checklist) ? checklist : (Array.isArray(checklist?.topics) ? checklist.topics : []);
-    const topics = normalizeAgendaCoverageTopicRows(rawTopics);
+    let topics = normalizeAgendaCoverageTopicRows(rawTopics);
     if (topics.length !== rawTopics.length) {
       throw new Error(`meeting summary retryable: agenda coverage checklist for ${sourceId} contains a topic without source detail`);
     }
     if (!topics.length) {
-      throw new Error(`meeting summary retryable: agenda coverage checklist for ${sourceId} did not return a substantive topic`);
+      // A long ranked section can occasionally make Qwen return a valid but
+      // empty checklist even after the ordinary retries. Re-ask over bounded
+      // source windows so the coverage gate remains LLM-derived without
+      // inventing a deterministic topic or dropping later source material.
+      const windowSize = 10_000;
+      const sourceWindows = [];
+      for (let offset = 0; offset < sourceText.length; offset += windowSize) {
+        sourceWindows.push(sourceText.slice(offset, offset + windowSize));
+      }
+      const windowRows = [];
+      for (let windowIndex = 0; windowIndex < sourceWindows.length; windowIndex += 1) {
+        const windowSource = sourceWindows[windowIndex];
+        const windowPrompt = `${buildAgendaCoverageChecklistPrompt(`${sourceId} window ${windowIndex + 1}/${sourceWindows.length}`, windowSource)}\n\nThis is a bounded window from a ranked substantive item. Return at least one source-grounded topic when this window contains substantive information; return an empty topics array only when this window is entirely routine or procedural.`;
+        for (let windowAttempt = 1; windowAttempt <= 3; windowAttempt += 1) {
+          const windowRaw = await ask([
+            checklistMessages[0],
+            { role: "user", content: windowPrompt },
+          ], {
+            numPredict: Math.max(500, Math.min(1200, Math.ceil(windowSource.length / 14))),
+          });
+          const windowChecklist = parseJsonObject(windowRaw);
+          const windowRawTopics = Array.isArray(windowChecklist) ? windowChecklist : (Array.isArray(windowChecklist?.topics) ? windowChecklist.topics : []);
+          const normalizedWindowRows = normalizeAgendaCoverageTopicRows(windowRawTopics);
+          if (normalizedWindowRows.length === windowRawTopics.length) {
+            windowRows.push(...normalizedWindowRows);
+            break;
+          }
+          if (windowAttempt === 3 && normalizedWindowRows.length) {
+            throw new Error(`meeting summary retryable: agenda coverage checklist for ${sourceId} window ${windowIndex + 1} contains a topic without source detail`);
+          }
+        }
+      }
+      const seenWindowTopics = new Set();
+      topics = windowRows.filter((row) => {
+        const key = row.topic.toLocaleLowerCase();
+        if (seenWindowTopics.has(key)) return false;
+        seenWindowTopics.add(key);
+        return true;
+      });
+      if (!topics.length) {
+        throw new Error(`meeting summary retryable: agenda coverage checklist for ${sourceId} did not return a substantive topic`);
+      }
     }
     plan.push({
       "source id": sourceId,
@@ -1498,10 +1546,29 @@ function buildFinalSummaryFramePrompt({
   jurisdiction,
   feedback = "",
 }) {
+  const compactPlan = (Array.isArray(agendaCoveragePlan) ? agendaCoveragePlan : [])
+    .map((row) => {
+      const sourceId = String(row?.["source id"] || "agenda section").trim();
+      const topics = (Array.isArray(row?.topics) ? row.topics : [])
+        .map((topic) => `${String(topic?.topic || "").trim()}: ${String(topic?.source_detail || "").trim().slice(0, 650)}`)
+        .filter((value) => !/^:\s*$/u.test(value))
+        .join("\n");
+      return topics ? `${sourceId}\n${topics}` : "";
+    })
+    .filter(Boolean)
+    .join("\n\n");
+  // A long attachment can make the full checklist exceed the model's useful
+  // context even though the frame only needs the verified topic evidence.
+  // Keep every topic label and bounded supporting detail, while preferring the
+  // already-generated bullet bank for the prose frame.
+  const frameEvidence = [
+    "VERIFIED_AGENDA_TOPICS:\n" + compactPlan.slice(0, 36000),
+    "VERIFIED_COVERAGE_BULLETS:\n" + String(coverageBulletBank || "(none)").slice(0, 24000),
+  ].join("\n\n");
   return [
     "Write only the short editorial frame for a complete civic meeting recap; its required Top News bullets are already generated and will be inserted unchanged.",
-    "Return strict JSON only with this shape: {\"opening_paragraph\":\"two or three concise sentences\",\"why_it_matters\":[\"one direct impact\",\"another direct impact\"],\"watch_next\":[\"one explicit follow-up\"]}.",
-    "The opening paragraph must identify the meeting focus and its most consequential supported development without repeating a list of agenda topics. Why It Matters must contain 2 to 4 direct service, financial, regulatory, land-use, or safety impacts explicitly present in the sources. Watch Next must include only explicit unresolved decisions, applications, or staff follow-ups; if none are explicit, return one plain sentence that says no explicit follow-up was recorded.",
+    "Return exactly one JSON object with exactly these keys: opening_paragraph (one sentence, 12-20 words), why_it_matters (exactly two strings, 6-12 words each), watch_next (exactly one string, 6-12 words). Keep the entire object under 90 output tokens. Do not add any other keys or prose.",
+    "The opening paragraph must identify the meeting focus and one consequential supported development without listing every agenda topic. Why It Matters must contain two concise direct service, financial, regulatory, land-use, or safety impacts explicitly present in the sources. Watch Next must include only an explicit unresolved decision, application, or staff follow-up; if none is explicit, say no explicit follow-up was recorded.",
     "Use only facts in the numbered agenda topics and their source details below. Do not introduce names, figures, dates, causes, effects, or outcomes. Do not mention individual councillors or movers.",
     `Governing body: ${bodyLabel || "unknown"}`,
     `Jurisdiction: ${jurisdiction || "unknown"}`,
@@ -1509,7 +1576,7 @@ function buildFinalSummaryFramePrompt({
       ? "This meeting has not happened yet. Frame current agenda actions as scheduled or proposed. Never say that the governing body already reviewed, considered, approved, adopted, voted, directed, received, confirmed, transitioned, or discussed an item. For historical actions in prior minutes or reports, make that document the sentence subject (for example, 'the minutes record the appointment') instead of writing 'the Board appointed'."
       : "This meeting has happened. Preserve recorded action and decision status; do not present proposals as completed outcomes.",
     "NUMBERED_AGENDA_TOPICS_WITH_SOURCE_DETAILS:",
-    formatAgendaCoveragePlan(agendaCoveragePlan) || "(none)",
+    frameEvidence || "(none)",
     feedback ? `RETRY_FEEDBACK: ${feedback}` : "",
   ].filter(Boolean).join("\n\n");
 }
@@ -1525,7 +1592,7 @@ export async function buildFinalSummaryFrame({
 } = {}) {
   let feedback = "";
   let lastValidation = "no response";
-  const maxFrameAttempts = Math.max(3, MAX_ATTEMPTS);
+  const maxFrameAttempts = Math.max(5, MAX_ATTEMPTS);
   for (let attempt = 1; attempt <= maxFrameAttempts; attempt += 1) {
     const prompt = attempt === 1
       ? buildFinalSummaryFramePrompt({
@@ -1538,25 +1605,39 @@ export async function buildFinalSummaryFrame({
       })
       : [
         "Return a fresh strict JSON civic-news frame from the verified agenda topics below.",
-        "Use exactly this shape: {\"opening_paragraph\":\"two or three concise sentences\",\"why_it_matters\":[\"direct impact\",\"direct impact\"],\"watch_next\":[\"explicit follow-up or no explicit follow-up was recorded\"]}.",
+        "Use exactly this shape: {\"opening_paragraph\":\"12-20 words\",\"why_it_matters\":[\"6-12 words\",\"6-12 words\"],\"watch_next\":[\"6-12 words\"]}. Keep the entire object under 90 output tokens.",
         "Use only the numbered agenda topics and coverage bullets as evidence. Do not mention the date, jurisdiction, or governing body unless they appear in those sources. Do not add names, figures, causes, effects, or outcomes.",
         "This meeting has happened; preserve proposal-versus-decision status exactly.",
-        formatAgendaCoveragePlan(agendaCoveragePlan) || "(none)",
-        String(coverageBulletBank || "(none)"),
+        buildFinalSummaryFramePrompt({
+          chunkSource: "",
+          agendaCoveragePlan,
+          coverageBulletBank,
+          bodyLabel,
+          jurisdiction,
+          feedback,
+        }),
         feedback ? `RETRY_FEEDBACK: ${feedback}` : "",
       ].filter(Boolean).join("\n\n");
     const frameMessages = [
-      { role: "system", content: "Write a restrained, source-grounded civic news frame. Return strict JSON only." },
+      { role: "system", content: "Write a restrained, source-grounded civic news frame. Return one JSON object, never a JSON array." },
       { role: "user", content: prompt },
     ];
     let raw = "";
     // A blank model response is a transient failure, not a valid frame. Retry
     // the same bounded prompt before consuming the next repair strategy.
     for (let responseAttempt = 1; responseAttempt <= 3; responseAttempt += 1) {
-      raw = await ask(frameMessages, { numPredict: 700 });
-      if (parseJsonObject(raw)) break;
+      // Ollama's generic JSON mode is more portable across the managed
+      // backends than a nested response-format schema. The prompt still
+      // supplies the exact object contract, and parseJsonObject remains the
+      // authoritative shape gate.
+      raw = await ask(frameMessages, { numPredict: 180, format: "json" });
+      const candidate = parseJsonObject(raw);
+      if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) break;
     }
-    const parsed = parseJsonObject(raw);
+    const candidate = parseJsonObject(raw);
+    const parsed = candidate && typeof candidate === "object" && !Array.isArray(candidate)
+      ? candidate
+      : null;
     const readStringField = (keys) => {
       for (const key of keys) {
         const value = parsed?.[key];
@@ -1583,7 +1664,10 @@ export async function buildFinalSummaryFrame({
       return { opening_paragraph: opening, why_it_matters: why, watch_next: watch };
     }
     lastValidation = `keys=${Object.keys(parsed || {}).join(",") || "none"} opening=${opening ? "yes" : "no"} why=${why.length} watch=${watch.length} temporal=${temporalDefects.join("|") || "none"}`;
-    log(`[meeting-summary][final][frame] rejected attempt=${attempt} ${lastValidation}`);
+    const rawText = String(raw || "").replace(/\s+/gu, " ").trim();
+    const rawPreview = rawText.slice(0, 360);
+    const rawTail = rawText.length > 460 ? rawText.slice(-100) : "";
+    log(`[meeting-summary][final][frame] rejected attempt=${attempt} ${lastValidation} raw_len=${rawText.length} raw=${rawPreview || "(empty)"}${rawTail ? ` ...tail=${rawTail}` : ""}`);
     feedback = [
       "Return non-empty opening_paragraph, 2 to 4 why_it_matters strings, and at least one watch_next string in the required JSON shape.",
       temporalDefects.length ? `Rewrite upcoming-preview tense defects: ${temporalDefects.join(", ")}.` : "",

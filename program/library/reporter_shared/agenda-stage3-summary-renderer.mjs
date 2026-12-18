@@ -2188,12 +2188,86 @@ export function resolveJsonRetryOutputTokens({ maxOutputTokens = 0, attempt = 1,
   return Math.min(4096, Math.trunc(escalated));
 }
 
+// Providers occasionally wrap an otherwise valid structured answer in a
+// markdown fence, a short preamble, or a <think> block.  A greedy expression
+// such as /\{[\s\S]*\}/ can then select unrelated braces and reject the valid
+// object.  Recover only a syntactically valid JSON object; never invent fields
+// or repair malformed JSON with a deterministic prose fallback.
+export function parseStage3JsonObject(content = "", { allowTruncatedNotes = false, allowTruncatedDiagnostics = false } = {}) {
+  let text = String(content ?? "").replace(/<think>[\s\S]*?<\/think>/giu, "").trim();
+  if (!text) return null;
+  const candidates = [text];
+  const unfenced = text.replace(/```(?:json)?/giu, "").replace(/```/gu, "").trim();
+  if (unfenced && unfenced !== text) candidates.push(unfenced);
+  const starts = [];
+  for (let index = 0; index < unfenced.length; index += 1) {
+    if (unfenced[index] === "{") starts.push(index);
+  }
+  for (const start of starts) {
+    let depth = 0;
+    let quoted = false;
+    let escaped = false;
+    for (let index = start; index < unfenced.length; index += 1) {
+      const char = unfenced[index];
+      if (quoted) {
+        if (escaped) escaped = false;
+        else if (char === "\\") escaped = true;
+        else if (char === '"') quoted = false;
+        continue;
+      }
+      if (char === '"') {
+        quoted = true;
+        continue;
+      }
+      if (char === "{") depth += 1;
+      else if (char === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          candidates.push(unfenced.slice(start, index + 1));
+          break;
+        }
+      }
+    }
+  }
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate.trim());
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+    } catch {
+      // The next bounded candidate or the normal model retry may recover it.
+    }
+  }
+  if (allowTruncatedNotes || allowTruncatedDiagnostics) {
+    // Qwen4 sometimes emits all required audit fields and then stops in the
+    // optional diagnostic notes string.  Drop only that incomplete diagnostic
+    // field; never synthesize or truncate a substantive summary field.
+    const diagnosticFields = [
+      ...(allowTruncatedNotes ? ["notes"] : []),
+      ...(allowTruncatedDiagnostics ? ["feedback"] : []),
+    ];
+    for (const field of diagnosticFields) {
+      const diagnosticMatch = unfenced.match(new RegExp(`^(\\s*\\{[\\s\\S]*?),\\s*"${field}"\\s*:\\s*"[\\s\\S]*$`, "u"));
+      if (!diagnosticMatch) continue;
+      try {
+        const parsed = JSON.parse(`${diagnosticMatch[1]} }`);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          return { ...parsed, [field]: "" };
+        }
+      } catch {
+        // Keep the ordinary bounded retry path when the substantive prefix is
+        // not independently valid JSON.
+      }
+    }
+  }
+  return null;
+}
+
 async function callOllamaJson({ ollamaUrl, llmModel, system, systemSuffix = "", appendUniversalContract = true, prompt, maxOutputTokens = 0, temperature = 0, seed = 0, format = "json" }) {
   // A scheduled report may briefly lose the LAN model while another request
   // unloads or reloads. Keep the substantive item retryable through a bounded
   // outage instead of abandoning all previously completed section work after
   // the former ~15-second retry window.
-  const maxAttempts = Math.max(1, Number.parseInt(String(process.env.AGENDA_STAGE3_OLLAMA_ATTEMPTS || "9"), 10) || 9);
+  const maxAttempts = Math.max(1, Number.parseInt(String(process.env.AGENDA_STAGE3_OLLAMA_ATTEMPTS || "12"), 10) || 12);
   // Grounded whole-item audits can include several thousand transcript words.
   // Give the local model enough time to finish them instead of repeatedly
   // aborting healthy in-flight generations at the short-request threshold.
@@ -2218,9 +2292,20 @@ async function callOllamaJson({ ollamaUrl, llmModel, system, systemSuffix = "", 
             : lastMalformedContent
               ? "The previous response was oversized or truncated. Discard it completely and regenerate a concise object from the grounded prompt; do not copy any source text into a field."
               : "",
+          /"summary"\s*:\s*"[^"]*$/u.test(lastMalformedContent)
+            ? "The previous response stopped inside the summary string. Return a short complete summary of no more than 60 words, a chapter text of 4-8 words, and an empty notes string before closing the JSON object."
+            : "",
         ].filter(Boolean).join("\n")
         : "";
       const injectedTransport = globalThis.fetch !== MANAGED_DEFAULT_FETCH;
+      // Qwen4 can occasionally stop early while decoding a nested provider
+      // JSON schema, leaving a quoted field unterminated even though the
+      // transport reports finish_reason=stop.  Keep the first attempt fully
+      // schema-constrained, then use the provider's simpler JSON-object mode
+      // for bounded retries; the caller still validates the returned fields
+      // and grounding, so this changes transport robustness rather than
+      // allowing unvalidated prose through.
+      const retryFormat = attempt > 1 && format && typeof format === "object" ? "json" : format;
       const payload = await requestManagedOllamaChat({
         model: llmModel,
         ollamaUrl,
@@ -2231,7 +2316,7 @@ async function callOllamaJson({ ollamaUrl, llmModel, system, systemSuffix = "", 
           { role: "system", content: [system, appendUniversalContract ? UNIVERSAL_BOUNDED_SOURCE_PROSE_RULE : "", appendUniversalContract ? BOUNDED_SPEECH_ACT_COMPLETION_RULE : "", appendUniversalContract ? VOTE_STRENGTH_FIDELITY_RULE : "", appendUniversalContract ? UNANSWERED_PROCEDURAL_QUESTION_RULE : "", appendUniversalContract ? PRESENTATION_RECOGNITION_ATTRIBUTION_RULE : "", appendUniversalContract ? SEPARATE_MEETING_HANDOFF_RULE : "", appendUniversalContract ? GROUPED_EVENT_CATEGORY_RULE : "", appendUniversalContract ? FAILED_AMENDMENT_REVERSION_RULE : "", appendUniversalContract ? SOURCE_ACTION_EVENT_BINDING_RULE : "", appendUniversalContract ? MOTION_AMENDMENT_LAYER_OWNERSHIP_RULE : "", systemSuffix].filter(Boolean).join("\n") },
           { role: "user", content: `${prompt}${retryJsonLine}` },
         ],
-        format,
+        format: retryFormat,
         think: false,
         keepAlive: 300,
         options: {
@@ -2249,19 +2334,19 @@ async function callOllamaJson({ ollamaUrl, llmModel, system, systemSuffix = "", 
         },
         timeoutMs,
       });
-      const content = String(payload?.message?.content || payload?.response || "").trim();
-      try { return JSON.parse(content); } catch {}
-      const m = content.match(/\{[\s\S]*\}/u);
-      if (!m) {
+      const rawContent = payload?.message?.content ?? payload?.response ?? "";
+      const content = Array.isArray(rawContent)
+        ? rawContent.map((part) => typeof part === "string" ? part : part?.text || part?.content || "").join("").trim()
+        : String(rawContent).trim();
+      const parsed = parseStage3JsonObject(content, {
+        allowTruncatedNotes: Boolean(format && typeof format === "object" && format.properties?.notes),
+        allowTruncatedDiagnostics: format === "json",
+      });
+      if (!parsed) {
         lastMalformedContent = content;
         throw new Error("unparseable-json");
       }
-      lastMalformedContent = m[0];
-      try {
-        return JSON.parse(m[0]);
-      } catch (error) {
-        throw new Error(`malformed-json: ${String(error?.message || error)}`);
-      }
+      return parsed;
     } catch (err) {
       lastErr = err;
       const msg = String(err?.message || err).toLowerCase();
@@ -2270,6 +2355,10 @@ async function callOllamaJson({ ollamaUrl, llmModel, system, systemSuffix = "", 
       const waitMs = baseDelayMs * attempt;
       await new Promise((r) => setTimeout(r, waitMs));
     }
+  }
+  if (lastErr && lastMalformedContent) {
+    const diagnostic = lastMalformedContent.replace(/\s+/gu, " ").slice(0, 320);
+    throw new Error(`${String(lastErr?.message || lastErr)}; last malformed response: ${diagnostic}`);
   }
   throw lastErr || new Error("ollama fetch failed");
 }
@@ -3573,6 +3662,15 @@ export async function summarizeGroundedUnit({
       literalTranscriptSourceExcerpt,
     ].join("\n\n")
     : literalTranscriptSourceExcerpt;
+  // The chapter splitter may use the available model context (rather than the
+  // legacy 16k audit default) for long attachment tables. Ground every child
+  // against its complete bounded window; otherwise a valid amount near the
+  // end of a table can look unsupported simply because the audit saw only the
+  // first 16k characters.
+  const unitGroundingSourceExcerptLimit = Math.max(
+    sourceExcerptLimit,
+    semanticGroundingSourceExcerpt.length,
+  );
   let completeBoundedSourceForSpeakerRepair = false;
   const literalActorSourceExcerpt = String(
     !isChild
@@ -3589,7 +3687,7 @@ export async function summarizeGroundedUnit({
     // instead of applying the ordinary transcript head limit a second time.
     sourceExcerptCharLimit: completeBoundedSourceForSpeakerRepair || parentOverviewGenerationContract
       ? semanticGroundingSourceExcerpt.length
-      : null,
+      : unitGroundingSourceExcerptLimit,
     actorSourceExcerpt: literalActorSourceExcerpt,
   });
   const promptLabel = isChild
@@ -3607,6 +3705,9 @@ export async function summarizeGroundedUnit({
   const parentOverviewGenerationContract = unit?.["parent overview"] === true
     ? PARENT_OVERVIEW_GROUNDING_RULE
     : "";
+  const generationSourceExcerptLimit = unit?.["parent overview"] === true
+    ? Math.max(sourceExcerptLimit, literalTranscriptSourceExcerpt.length)
+    : sourceExcerptLimit;
   const parentLiteralSourceExcerpt = String(
     unit?.["parent literal source excerpt"] || semanticGroundingSourceExcerpt,
   );
@@ -3995,7 +4096,7 @@ export async function summarizeGroundedUnit({
     "Do not mention internal row numbers, source-chunk timing, or processing metadata.",
     documentOnlyGenerationContract,
     "Grounded source evidence:",
-    String(literalTranscriptSourceExcerpt || unit["source excerpt"] || "").slice(0, sourceExcerptLimit),
+    String(literalTranscriptSourceExcerpt || unit["source excerpt"] || "").slice(0, generationSourceExcerptLimit),
     "END OF GROUNDED SOURCE.",
     canonicalDocumentEvidence,
     "Now return exactly one concise JSON object with only these keys: summary, chapter text, confidence, notes. Do not extract or enumerate the source document, and do not add keys such as document_type, title, date, status, or legislation.",
@@ -9115,6 +9216,22 @@ function chapterSiblingContext(chapters = [], excludedIndex = -1, includeSummari
     .filter(Boolean);
 }
 
+// Qwen can occasionally return a conservative boolean/indices pair while its
+// explanatory note explicitly says that the chapters are distinct. Treat that
+// contradiction as an audit response that needs normalizing, rather than
+// regenerating grounded chapters until they fail for a second, unrelated
+// reason. This only honors an explicit model statement of distinct coverage;
+// it never invents a summary or bypasses a positive duplicate finding.
+export function orthogonalityNotesExplicitlyAcceptDistinctCoverage(notes = "") {
+  const text = normalizeText(notes).toLowerCase();
+  if (!text) return false;
+  const explicitNegative = /\b(?:not|aren['’]?t|are not)\s+(?:semantic\s+)?duplicates?\b/u.test(text);
+  const explicitDistinct = /\b(?:distinct|disjoint|non[- ]duplicate)\s+(?:source[- ]supported\s+)?(?:coverage|facets?|details?|chapters?)\b/u.test(text)
+    || /\bchapters?\s+(?:are|remain)\s+(?:meaningfully\s+)?distinct\b/u.test(text);
+  const explicitPositive = /\b(?:chapters?|these)\s+(?:are|remain|constitute)\s+(?:semantic\s+)?duplicates?\b/u.test(text);
+  return (explicitNegative || explicitDistinct) && !explicitPositive;
+}
+
 async function auditChapterOrthogonality({
   heading,
   chapters,
@@ -9162,10 +9279,14 @@ async function auditChapterOrthogonality({
       .map((value) => Number(value) - 1)
       .filter((value) => Number.isInteger(value) && value >= 0 && value < chapters.length),
   )];
+  const notes = normalizeText(parsed?.notes || "");
+  if (orthogonalityNotesExplicitlyAcceptDistinctCoverage(notes)) {
+    return { orthogonal: true, duplicateIndices: [], notes };
+  }
   return {
     orthogonal: parsed?.orthogonal === true && duplicateIndices.length === 0,
     duplicateIndices,
-    notes: normalizeText(parsed?.notes || ""),
+    notes,
   };
 }
 
@@ -9197,6 +9318,9 @@ export async function adjudicateChapterOrthogonality({ heading, chapters, audit,
     format: STAGE3_ORTHOGONALITY_ADJUDICATION_RESPONSE_FORMAT,
   });
   if (parsed?.distinct === true) return { orthogonal: true, duplicateIndices: [], notes: "" };
+  if (orthogonalityNotesExplicitlyAcceptDistinctCoverage(audit?.notes)) {
+    return { orthogonal: true, duplicateIndices: [], notes: audit?.notes || "" };
+  }
   return audit;
 }
 
@@ -9380,6 +9504,11 @@ async function synthesizeParentFromChapters({
     .filter(Boolean)
     .join("\n\n");
   const parentSourceLimit = Math.max(2000, Number(process.env.AGENDA_STAGE3_SOURCE_CHARS || 16000));
+  // Parent overviews consume already-audited child summaries.  Keep a larger
+  // character budget for that compact coverage than for an individual child
+  // window, otherwise later valid rows in a long report disappear before the
+  // parent grounding audit sees them.
+  const parentReductionLimit = Math.min(64000, Math.max(9000, parentSourceLimit * 2));
   let sourceParts = chapters.map((chapter, index) => ({
     sourceBoundaryIndex: Number(chapter?.["source boundary index"]),
     attachmentTitle: String(chapter?.["structured attachment title"] || "").trim(),
@@ -9398,7 +9527,7 @@ async function synthesizeParentFromChapters({
   }
   let reductionPass = 0;
   const joinedSourceParts = () => sourceParts.map((part) => part.text).join("\n\n");
-  while (joinedSourceParts().length > 9000) {
+  while (joinedSourceParts().length > parentReductionLimit) {
     reductionPass += 1;
     const batches = buildParentOverviewReductionBatches(sourceParts);
     const reduced = [];

@@ -7,6 +7,7 @@ import path from "node:path";
 import {
   DEFAULT_TEXT_MODEL,
   ensureManagedOllamaModel,
+  normalizeManagedMessageContent,
   requestManagedOllamaChat,
   resolveManagedComfyUiProviderUrl,
   resolveGpuHousekeeperUrl,
@@ -63,6 +64,15 @@ test("remote Ollama requests leave Qwen resource demand to the host housekeeper"
   assert.equal(calls[0].body.jobSpec.payload.model, DEFAULT_TEXT_MODEL);
   assert.equal(calls[0].body.sessionAffinityKey, "coding-session-1");
   assert.match(calls[1].url, /\/job\/job-abc\/wait\?timeoutMs=/u);
+});
+
+test("managed message content normalizes provider text blocks without inventing prose", () => {
+  assert.equal(normalizeManagedMessageContent("plain"), "plain");
+  assert.equal(normalizeManagedMessageContent([
+    { type: "text", text: "{\"summary\":" },
+    { type: "text", text: "\"ok\"}" },
+  ]), '{"summary":"ok"}');
+  assert.equal(normalizeManagedMessageContent({ content: "nested" }), "nested");
 });
 
 test("concurrent managed GPU submissions get unique idempotency handles", async () => {
