@@ -1018,6 +1018,35 @@ test("recutFromAlignedLyrics keeps a weakly-matched cut at its original window",
   assert.equal(weak.until, 185.2);
 });
 
+test("recutFromAlignedLyrics re-times a repeated chorus line to its later occurrence", () => {
+  const originalCuts = [
+    { index: 1, since: 70.0, until: 76.0, obText: "I am unity, I am infinity" },
+    { index: 2, since: 76.0, until: 82.0, obText: "One original thought in the palm of my hand" }
+  ];
+  // The same chorus phrase is sung twice. The first occurrence (60s) must not claim the cut whose
+  // source window sits at 70s; the aligner's cut-time prior should prefer the later occurrence.
+  const segments = [
+    { start: 60.0, end: 60.3, text: "I" },
+    { start: 60.3, end: 60.6, text: "am" },
+    { start: 60.6, end: 61.0, text: "unity" },
+    { start: 61.0, end: 61.3, text: "I" },
+    { start: 61.3, end: 61.6, text: "am" },
+    { start: 61.6, end: 62.0, text: "infinity" },
+    { start: 70.0, end: 70.3, text: "I" },
+    { start: 70.3, end: 70.6, text: "am" },
+    { start: 70.6, end: 71.0, text: "unity" },
+    { start: 71.0, end: 71.3, text: "I" },
+    { start: 71.3, end: 71.6, text: "am" },
+    { start: 71.6, end: 72.0, text: "infinity" },
+    { start: 76.0, end: 76.4, text: "One" },
+    { start: 76.4, end: 76.8, text: "original" }
+  ];
+  const result = recutFromAlignedLyrics({ originalCuts, segments, audioDuration: 90 });
+  const cut1 = result.cuts.find((cut) => cut.index === 1);
+  assert.equal(cut1.since, 70.0);
+  assert.equal(cut1.until, 72.0);
+});
+
 test("recutFromAlignedLyrics merges a lead-in fragment into the next cut", () => {
   const originalCuts = [
     { index: 1, since: 10.0, until: 10.5, obText: "I am" },

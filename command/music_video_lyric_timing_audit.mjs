@@ -1974,10 +1974,14 @@ export function recutFromAlignedLyrics({
   const normalizedCuts = normalizeCuts(originalCuts, { allowEmpty: true });
   const expectedWords = normalizedCuts.flatMap((cut) => tokenize(cut.obText).map((token) => ({
     token,
-    cutId: cut.index
+    cutId: cut.index,
+    since: cut.since,
+    until: cut.until
   })));
   const actualWords = transcriptWords(segments);
-  const alignment = alignTimedTokens(expectedWords, actualWords);
+  // A soft time prior (scale 8) biases repeated "i am"/"love" tokens toward the occurrence nearest
+  // each cut's source window without making a correct-but-early match cost more than a substitution.
+  const alignment = alignTimedTokens(expectedWords, actualWords, { timePenaltyScaleSeconds: 8 });
   const matchedByCut = new Map();
   for (const operation of alignment.operations) {
     if (operation.type !== "match") continue;
