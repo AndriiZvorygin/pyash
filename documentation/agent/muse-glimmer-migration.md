@@ -1,0 +1,72 @@
+# Muse Glimmer migration — plan only, no execution authorized
+
+Plan only. Do not deploy, stop services, download weights, build runtimes, or delete data under this plan. Obtain separate operator approval per host and before any cutover. Follow [Strata retirement](strata-retirement.md) for fleet sequencing and the [SWAC](swac-qwen4.md) / [Mac Studio](macstudio-qwen4.md) plans for per-host governance.
+
+## 0. What is being migrated, and the runtime blocker
+
+Muse Glimmer 1.5 30B (`meta-models`, Dec 2026, Apache-2.0) is a DENSE ~29.6B causal transformer plus a ~1.8B ViT-G/14 perception encoder; multimodal text+image+video→text; DFlash-2 speculative drafter; QAD 4-bit (INT4 for pre-Blackwell, NVFP4 Blackwell-only). It is a candidate companion/replacement for the Qwen4 pool on the 24 GB CUDA host. It is dense, so decode is bandwidth-bound and slower than the MoE Qwen4 at equal quant, but it adds vision/video and long context.
+
+Upstream support, verified 2026-12-19 against `ggml-org/llama.cpp` `master`:
+
+- `LLM_ARCH_MUSE_GLIMMER` (`"muse-glimmer"`) and `LLM_ARCH_DFLASH` are registered in `src/llama-arch.cpp`; `llama_model_muse_glimmer` and DFlash-2 (`VARIANT_DFLASH2`) exist in `src/llama-model.cpp`; `--spec-type draft-dflash` / `draft-dflash2` are parsed in `common/arg.cpp`.
+- Vision/video (PR #35153, `muse-glimmer-1.5` projector) is **merged** (2026-12-18, merge commit `b4db4ebf`).
+- Hybrid SWA KV cache (PR #35154, `--cache-type-k-swa` / `--cache-type-v-swa`, INT4 global / FP16 SWA) is still **open**. It is an optional long-context VRAM optimization, not a prerequisite to run.
+- Mriczo's incumbent runtime is **llamAmpere v0.9.0.5** (build 15600, commit `0529f0c80`, CUDA 12.4, `sm_86`). The fork's latest release v0.9.1.2 (2026-12-19) is Qwen4-focused with **no Muse Glimmer support**.
+
+Conclusion: a stock upstream `master` build at or after `b4db4ebf` runs Muse Glimmer (FP16 KV, DFlash-2, vision). No PR-branch build is required. The fork must sync upstream before it can serve this model from a prebuilt tar. House rule still applies: production startup loads prebuilt disk artifacts only — no compilation at startup.
+
+## 1. Host fit (verify before staging)
+
+| Host | Device | Incumbent | Muse Glimmer INT4 (≈21 GB + KV) | Verdict |
+| --- | --- | --- | --- | --- |
+| Mriczo | RTX 3090 24 GB, `sm_86`, CUDA 12.4 | `jakeatx/Swift-Qwen4-35B-A3B-ATX-24GB-4.6bpw-GGUF` (llamAmpere v0.9.0.5) | Fits, moderate context with FP16 KV; hybrid 4-bit KV (once #35154 lands) stretches it | **Primary candidate** |
+| SWAC | RTX 3060 12 GB | `jakeatx/Qwen4-35B-A3B-ATX-12GB-3.5bpw-GGUF` | **Does not fit** (≈21 GB > 12 GB) | Stays Qwen4 |
+| Mac Studio | Apple Silicon 64 GiB unified | Swift-Qwen4 (Metal, `llama-server :18082`) | Memory fits; **Metal/MPS `muse-glimmer` unverified** | Deferred |
+
+Glimmer and Qwen4 cannot co-reside on one 24 GB card; Glimmer is a **switchable** runtime, not a concurrent one. Confirm Mriczo's queue is idle and record the incumbent before any change.
+
+## 2. Runtime decision (resolve before staging)
+
+- **R1 — canary build:** compile upstream `master` pinned at or after `b4db4ebf` once, CUDA 12.4, with `-DGGML_CUDA_FA_QUANTS="f16-f16;bf16-bf16;q4_0-q4_0;q8_0-q8_0;q4_1-q4_1"`; package as a versioned tar + SHA-256 and treat it as a pinned prebuilt disk artifact (house pattern). Canary use only.
+- **R2 — production-aligned:** track llamAmpere (the house prebuilt provider for CUDA 12.4 `sm_86`) for a release that includes Muse Glimmer; prefer it once published. Optionally survey other prebuilt CUDA 12 `sm_86` llama.cpp distributions in the meantime.
+- Do not run compilation at production startup. R1 ships a one-time built, hashed tar; R2 is inherently prebuilt.
+
+## 3. Stage immutable artifacts (Mriczo)
+
+Use pinned revisions, not floating heads. Primary: `meta-models/Muse-Glimmer-1.5-30B-GGUF` (INT4 `Q4_K` + bundled `mmproj` + DFlash-2 drafter), ≈17.4 GB model + 1.9 GB drafter. Record exact byte counts and SHA-256 at download and verify locally. Alternative for a smaller footprint: `unsloth/Muse-Glimmer-1.5-30B-GGUF` `UD-Q4_K_XL` (15,686,273,120 bytes) — but re-quantizing from dequantized weights costs ≈3% perplexity, so prefer the official INT4 QAD. NVFP4 is Blackwell-only; do not stage it for Mriczo's Ampere card. Budget disk for model + drafter + mmproj + runtime tar + rollback, and keep the Qwen4 weights for fallback. Video inputs additionally need `ffmpeg`/`ffprobe` on PATH.
+
+## 4. Wire the Housekeeper profile (switchable, additive)
+
+Mriczo serves llama.cpp from the `llamampere-qwen4` container (`GPU_HOUSEKEEPER_LLAMACPP_CONTAINER`, `RUNTIME_URL=http://llamampere-qwen4:8082`). Register Glimmer as a **second** model/profile with its own `MODEL_ID`/alias, port, and `VRAM_REQUIRED_MB`; do **not** remove the Qwen4 registration. Encode `ARGS` literally: `--host 127.0.0.1 --port <port> --alias <GLIMMER_ID> -m <model> --mmproj <projector> --model-draft <dflash> --spec-type draft-dflash2 --spec-draft-n-max 15 -ngl 999 -fa on`. Add `-ctk q4_1 -ctv q4_1 --cache-type-k-swa f16 --cache-type-v-swa f16` only after #35154 lands and the build's CUDA FA quants include `q4_1-q4_1`. Set `CONTEXT_LENGTH` conservatively, `VRAM_REQUIRED_MB` = weights + drafter + mmproj + KV + headroom validated against measured peak, `READY_TIMEOUT_SEC=60`, one slot, `KEEP_WARM=false` initially. Follow the Mriczo container/compose pattern as in [SWAC](swac-qwen4.md) §3.
+
+## 5. Gate the canary and prove recovery
+
+1. Add failing installer/registry tests first (missing/wrong ID, absent shards, stale assets, readiness over 60 s). Run `python3 -m unittest discover -s container/gpu-housekeeper/service -p 'housekeeper_policy_test.py'` then `npm run test:gpu-housekeeper`. No startup downloads, builds, or JIT.
+2. Require an authorized, confirmed-idle window. Drain through Housekeeper; never force eviction. Load Glimmer and verify exact-ID routing, GPU placement, and cold readiness ≤ 60 s.
+3. Through Housekeeper run bounded real chat — text first, then image/video if required: useful final answer, DFlash-2 decode rate against the Qwen4 baseline (≈220 tok/s; expect ≈150–220 tok/s for dense Glimmer), usage, warm repeat, queue release, and restart. Compare latency, VRAM, and answer quality with the baseline before enabling normal routing.
+4. **Stop** on checksum/ID mismatch, OOM, swapping, readiness overrun, wrong routing, capability loss, or missed acceptance limits.
+
+## 6. Rollback boundary
+
+Glimmer is additive, so rollback is: stop Glimmer, re-enable the Qwen4 route, restore the saved profile and warm policy under the same idle guard. Retain both artifact sets (Qwen4 and Glimmer) pending separate retirement approval. Never force eviction or overlap residency. Report the last successful step and evidence on any stop.
+
+## 7. Open decisions (resolve before staging)
+
+- Strategy: switchable canary (recommended) vs full replacement of Mriczo's Qwen4 vs Mac Studio (blocked on Metal validation).
+- Runtime: pinned upstream `master` build for canary (R1) vs wait for a llamAmpere prebuilt (R2).
+- Modalities required: text-only, image, or video (video adds the ffmpeg/ffprobe dependency).
+- Context target: moderate (FP16 KV) vs long (needs #35154 hybrid KV).
+- If Mriczo converts, where does Qwen4 pool capacity land (SWAC is 12 GB-bound; Mac Studio is Metal)?
+
+## 8. Staging record — Mriczo artifacts (approved 2026-12-19)
+
+Operator approved staging the official artifacts for Mriczo on 2026-12-19. Downloaded from `meta-models/Muse-Glimmer-1.5-30B-GGUF` pinned at revision `916bf4e6737f6e99751310a7d4c569f21da516aa` (lastModified 2026-12-18T21:19:48Z) into `~/models/muse-glimmer-staging/`. Byte counts verified against the Hugging Face API; SHA-256 recorded locally at download; all three GGUF files carry the GGUF v3 magic.
+
+| File | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf` | 15,686,273,440 | `ded20b3bb3e98b9872a53e6e4c59b4b2e4c77d793c9559ac5c534d415addeb91` |
+| `dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf` | 1,883,980,192 | `f60ab6dee1087d830cea161e8b9aa0190fe4e1dd857a78caa892aa2664f461d2` |
+| `mmproj-Muse-Glimmer-1.5-30B-INT4.gguf` | 1,664,293,760 | `7b7ccaf0d05732d42c6c41add16616086cffdf426c7c55b9460db82429da2827` |
+| `LICENSE` (Apache-2.0) | 11,358 | `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30` |
+
+Total 19,234,558,750 bytes. `/home` free after staging: 160 GB. The Qwen4 weights (`~/models/qwen4-swift-jakeatx-atx`) remain untouched as the rollback boundary. No runtime profile, container, or routing change has been made; §2 (runtime decision) and §4–§5 remain pending operator approval.
