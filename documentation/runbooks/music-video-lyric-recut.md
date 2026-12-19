@@ -74,3 +74,14 @@ Whisper on sung music silently drops whole phrases into dead gaps. The baseline 
 Fix: a match re-times a cut only when it covers ≥ 50% of the cut's tokens; below that the cut keeps its source-refinery window. This restored the chorus and post-verse lines to full length. Genuinely short source lines ("Everywhere.", "In you.", "Infinite does.") stay short — those were never bugs.
 
 If a line still reads wrong after this guard, the next lever is re-aligning against the **offset ASR pass** (`full-track-15s-offset.srt`, subtract 10s), which actually heard the gap regions the baseline missed.
+
+## Boundary-prefer ASR merge (offset pass at chunk seams)
+
+The offset pass firms up words that sit on a pass-1 chunk boundary, but using it wholesale would disturb regions the baseline already got right. `mergeAsrPreferOffsetAtBoundaries` (`command/music_video_lyric_timing_audit.mjs`) splices the two: around each baseline seam (multiples of 15s) a ±3s window trusts the offset pass; everywhere else the baseline stands. Wire it in the generator with `offsetShiftSeconds: -10`.
+
+Rules that keep the merge safe:
+- An offset segment is spliced in only when it **starts** inside a window. Accepting one whose end merely grazes the window overlaps a baseline token the merge kept and corrupts the recut alignment downstream.
+- A baseline segment is surrendered only when it lies **entirely** inside a window. A straddler — e.g. a sustained note whose tail grazes the window — stays on the baseline side, or the merge deletes a long token the offset never re-heard.
+- Baseline **slivers** (≤ 0.15s) that duplicate an offset word placed at a seam (same token, within 8s) are dropped, so a mis-timed stray token cannot survive beside its corrected copy.
+
+This is what fixed "Everywhere.": the baseline dropped it 4.3s late as a 0.04s sliver at 244.30; the offset placed it at 240.04, continuous with "remains". It is **not** a "genuinely short line" case — the baseline simply mis-timed it. "In you." and "Infinite does." are different: neither ASR pass hears "Infinite does." near 271s at all, so no merge can place it and it keeps its source window.
