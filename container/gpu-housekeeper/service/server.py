@@ -2489,25 +2489,51 @@ def route_forward_depth(payload: Dict[str, Any]) -> int:
 MAX_ROUTE_FORWARD_DEPTH = 2
 
 
-def strata_job_requires_vision(job: Dict[str, Any]) -> bool:
-  if normalize_text(job.get("runtimeName")).lower() != "strata":
-    return False
+def _job_payload(job: Dict[str, Any]) -> Any:
   job_spec = job.get("jobSpec") if isinstance(job.get("jobSpec"), dict) else {}
   payload = job_spec.get("payload") if isinstance(job_spec.get("payload"), dict) else job_spec
+  return payload
 
-  def contains_image(value: Any) -> bool:
-    if isinstance(value, dict):
-      block_type = normalize_text(value.get("type") or value.get("kind")).lower()
-      if block_type in {"image", "image_url", "input_image"}:
-        return True
-      if any(key in value and value.get(key) not in (None, "", [], {}) for key in ("image", "image_url", "images")):
-        return True
-      return any(contains_image(value.get(key)) for key in ("messages", "input", "content", "parts"))
-    if isinstance(value, list):
-      return any(contains_image(item) for item in value)
+
+def _payload_contains_image(value: Any) -> bool:
+  if isinstance(value, dict):
+    block_type = normalize_text(value.get("type") or value.get("kind")).lower()
+    if block_type in {"image", "image_url", "input_image"}:
+      return True
+    if any(key in value and value.get(key) not in (None, "", [], {}) for key in ("image", "image_url", "images")):
+      return True
+    return any(_payload_contains_image(value.get(key)) for key in ("messages", "input", "content", "parts"))
+  if isinstance(value, list):
+    return any(_payload_contains_image(item) for item in value)
+  return False
+
+
+def job_requires_vision(job: Dict[str, Any], runtime_name: str) -> bool:
+  if normalize_text(job.get("runtimeName")).lower() != runtime_name:
     return False
+  return _payload_contains_image(_job_payload(job))
 
-  return contains_image(payload)
+
+def strata_job_requires_vision(job: Dict[str, Any]) -> bool:
+  return job_requires_vision(job, "strata")
+
+
+def llama_cpp_job_requires_vision(job: Dict[str, Any]) -> bool:
+  return job_requires_vision(job, "llama.cpp")
+
+
+def llama_cpp_vision_available(runtime_entry: Dict[str, Any]) -> Optional[bool]:
+  # llama.cpp /props reports modalities.vision (true when a multimodal projector
+  # is loaded). The router uses it to keep image jobs on hosts that can actually
+  # see, instead of discovering the missing projector as a 500 at execution.
+  try:
+    response = request_llama_cpp_json("/props", None, timeout_sec=8, runtime_entry=runtime_entry)
+  except Exception:
+    return None
+  modalities = response.get("modalities") if isinstance(response, dict) else None
+  if isinstance(modalities, dict) and isinstance(modalities.get("vision"), bool):
+    return modalities["vision"]
+  return None
 
 
 def strata_vision_available(status: Dict[str, Any]) -> Optional[bool]:
@@ -2555,6 +2581,20 @@ def local_route_state(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str,
       "reason": f"runtime not managed: {runtime_name}"
     }
   runtime_entry = runtime_registry[runtime_name]
+  if runtime_name == "llama.cpp" and llama_cpp_job_requires_vision(job):
+    # Image jobs may only run on a host whose llama.cpp actually loaded a vision
+    # projector (/props reports modalities.vision). Decline here so the router
+    # sends the job somewhere that can see, rather than 500ing at execution.
+    vision_available = llama_cpp_vision_available(runtime_entry)
+    if vision_available is not True:
+      return {
+        "hostId": host_id,
+        "available": False,
+        "immediate": False,
+        "deviceId": explicit_execution_device_id(job),
+        "reason": "llama.cpp runtime does not advertise image support",
+        "visionAvailable": vision_available
+      }
   if normalize_text(runtime_entry.get("runtimeMode")).lower() == "rust-vliw-http":
     runtime_status = parse_runtime_status(runtime_entry)
     if runtime_status.get("status") == "unknown" or runtime_status.get("gpuObserved") is not True:
@@ -3001,6 +3041,14 @@ def peer_route_candidate(
       runtime = next((item for item in runtimes if normalize_text(item.get("runtimeName")).lower() == runtime_name), None)
   if not isinstance(runtime, dict):
     return {"hostId": peer_host_id, "url": peer_url, "available": False, "reason": f"runtime not advertised: {runtime_name}"}
+  if runtime_name == "llama.cpp":
+    if llama_cpp_job_requires_vision(job) and runtime.get("visionAvailable") is not True:
+      return {
+        "hostId": peer_host_id,
+        "url": peer_url,
+        "available": False,
+        "reason": "peer llama.cpp runtime does not advertise image support"
+      }
   if runtime_name == "strata":
     if strata_job_requires_vision(job) and runtime.get("visionAvailable") is not True:
       return {
@@ -7890,6 +7938,9 @@ def list_runtime_statuses(runtime_registry: Dict[str, Dict[str, Any]]) -> List[D
     status = parse_runtime_status(entry)
     if normalize_text(runtime_name).lower() == "llama.cpp":
       status["openaiModelId"] = openai_model_id({"llama.cpp": entry})
+      # Advertise vision so submitters/peers can keep image jobs on hosts whose
+      # projector is loaded (see peer_route_candidate / local_route_state).
+      status["visionAvailable"] = llama_cpp_vision_available(entry)
     status["concurrencySafe"] = bool(entry.get("concurrencySafe", False))
     status["exclusiveHostGpu"] = bool(entry.get("exclusiveHostGpu", False))
     status["deviceId"] = normalize_text(entry.get("deviceId"))

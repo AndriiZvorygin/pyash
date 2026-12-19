@@ -8348,6 +8348,56 @@ class HousekeeperVisionRoutingTests(unittest.TestCase):
     self.assertFalse(candidate["available"])
     self.assertIn("does not advertise image support", candidate["reason"])
 
+  def llama_cpp_image_job(self):
+    return {
+      "runtimeName": "llama.cpp", "profileName": "qwen4", "modelAlias": "qwen4",
+      "jobSpec": {"kind": "llama.cpp-chat", "payload": {"model": "qwen4", "messages": [
+        {"role": "user", "content": [
+          {"type": "text", "text": "What is in this image?"},
+          {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+        ]}
+      ]}}
+    }
+
+  def test_llama_cpp_image_job_requires_matching_runtime(self):
+    job = self.llama_cpp_image_job()
+    self.assertTrue(server.llama_cpp_job_requires_vision(job))
+    self.assertFalse(server.llama_cpp_job_requires_vision({
+      "runtimeName": "llama.cpp", "jobSpec": {"kind": "llama.cpp-chat", "payload": {
+        "messages": [{"role": "user", "content": "What is in this image?"}]
+      }}
+    }))
+    self.assertFalse(server.llama_cpp_job_requires_vision({**job, "runtimeName": "strata"}))
+
+  def test_llama_cpp_vision_available_reads_props_modalities(self):
+    entry = {"runtimeName": "llama.cpp", "runtimeUrl": "http://llama:8082"}
+    for modalities, expected in [
+      ({"vision": True}, True),
+      ({"vision": False}, False),
+      ({}, None)
+    ]:
+      with patch.object(server, "request_llama_cpp_json", return_value={"modalities": modalities}):
+        self.assertEqual(server.llama_cpp_vision_available(entry), expected)
+
+  def test_local_llama_cpp_route_fails_closed_when_vision_unavailable(self):
+    job = self.llama_cpp_image_job()
+    registry = {"llama.cpp": {"runtimeName": "llama.cpp", "runtimeMode": "llama.cpp-openai"}}
+    for vision in (False, None):
+      with patch.object(server, "llama_cpp_vision_available", return_value=vision):
+        candidate = server.local_route_state(job, registry, "swac")
+      self.assertFalse(candidate["available"])
+      self.assertIn("does not advertise image support", candidate["reason"])
+
+  def test_peer_llama_cpp_route_rejects_image_when_vision_not_advertised(self):
+    snapshot = {"runtimes": [{
+      "runtimeName": "llama.cpp", "status": "running", "loaded": True,
+      "model": "qwen4-35b-a3b", "visionAvailable": False
+    }]}
+    with patch.object(server, "peer_request_json", return_value=snapshot):
+      candidate = server.peer_route_candidate("swac", "http://swac:18886", self.llama_cpp_image_job())
+    self.assertFalse(candidate["available"])
+    self.assertIn("does not advertise image support", candidate["reason"])
+
 
 class HousekeeperComfyuiModelPlacementTests(unittest.TestCase):
   def setUp(self):
