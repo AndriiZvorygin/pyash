@@ -18,7 +18,8 @@ import {
   reportAsrRetime,
   reconcileCandidateIntervals,
   readAuditRequest,
-  reportAsrTiming
+  reportAsrTiming,
+  mergeAsrPreferOffsetAtBoundaries
 } from "../command/music_video_lyric_timing_audit.mjs";
 import { pyaFileToJson, pyaTextToJson } from "../program/library/pya_to_json.mjs";
 
@@ -1045,6 +1046,34 @@ test("recutFromAlignedLyrics re-times a repeated chorus line to its later occurr
   const cut1 = result.cuts.find((cut) => cut.index === 1);
   assert.equal(cut1.since, 70.0);
   assert.equal(cut1.until, 72.0);
+});
+
+test("mergeAsrPreferOffsetAtBoundaries trusts the offset pass at baseline seams and drops misplaced baseline slivers", () => {
+  // Baseline chunk seam at 15s. The baseline mis-times "everywhere" as a late 0.04s sliver; the
+  // offset pass (audio shifted so the word lands mid-chunk) places it correctly at 14.5. The merge
+  // keeps the offset timing, drops the baseline's stray sliver copy, and leaves non-seam baseline
+  // words ("you") untouched.
+  const baselineSegments = [
+    { start: 13.0, end: 13.5, text: "remains" },
+    { start: 19.5, end: 19.54, text: "everywhere" },
+    { start: 20.0, end: 20.5, text: "you" }
+  ];
+  const offsetSegments = [
+    { start: 24.0, end: 24.5, text: "remains" },
+    { start: 24.5, end: 25.1, text: "everywhere" },
+    { start: 30.0, end: 30.5, text: "you" }
+  ];
+  const merged = mergeAsrPreferOffsetAtBoundaries({
+    baselineSegments,
+    offsetSegments,
+    offsetShiftSeconds: -10,
+    seamSeconds: 15,
+    windowSeconds: 3
+  });
+  const everywhere = merged.filter((segment) => segment.text === "everywhere");
+  assert.equal(everywhere.length, 1);
+  assert.equal(everywhere[0].start, 14.5);
+  assert.ok(merged.some((segment) => segment.text === "you" && segment.start === 20.0));
 });
 
 test("recutFromAlignedLyrics merges a lead-in fragment into the next cut", () => {

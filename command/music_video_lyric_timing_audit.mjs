@@ -2042,6 +2042,59 @@ export function recutFromAlignedLyrics({
   return { cuts: merged, alignment };
 }
 
+// Merge two ASR passes of the same track, trusting the re-chunked "offset" pass around the
+// baseline pass's chunk seams and the baseline everywhere else. Whisper mis-times words that
+// straddle a fixed 15s chunk boundary; the offset pass (audio shifted so those words land
+// mid-chunk) recovers them. Baseline slivers that duplicate an offset word placed at a seam are
+// dropped so a mis-timed stray token cannot survive beside its corrected copy.
+export function mergeAsrPreferOffsetAtBoundaries({
+  baselineSegments = [],
+  offsetSegments = [],
+  offsetShiftSeconds = 0,
+  seamSeconds = 15,
+  windowSeconds = 3,
+  sliverSeconds = 0.15,
+  dedupHorizonSeconds = 8
+}) {
+  const baseline = normalizedSegments(baselineSegments);
+  const rawShift = finiteNumber(offsetShiftSeconds, 0);
+  const offset = normalizedSegments(offsetSegments).map((segment) => ({
+    start: segment.start + rawShift,
+    end: segment.end + rawShift,
+    text: segment.text
+  }));
+  const seamStep = finiteNumber(seamSeconds, 15) > 0 ? finiteNumber(seamSeconds, 15) : 15;
+  const window = Math.max(0, finiteNumber(windowSeconds, 3));
+  const times = [...baseline, ...offset].flatMap((segment) => [segment.start, segment.end]);
+  const maxTime = times.length ? Math.max(...times) : 0;
+  const seams = [];
+  for (let seam = seamStep; seam <= maxTime + seamStep; seam += seamStep) seams.push(seam);
+  const inWindow = (time) => seams.some((seam) => Math.abs(time - seam) <= window);
+
+  // Only offset segments that START inside a seam window are spliced in. Accepting a segment whose
+  // end merely grazes the window would overlap a baseline token the merge already kept and corrupt
+  // the recut alignment downstream.
+  const offsetUsed = offset.filter((segment) => inWindow(segment.start));
+  // A baseline segment is only surrendered to the offset pass when it lies entirely inside a seam
+  // window. A straddler (e.g. a sustained note whose tail grazes the window) stays on the baseline
+  // side, otherwise the merge would delete a long baseline token the offset pass never re-heard.
+  const entirelyInWindow = (segment) => seams.some((seam) =>
+    segment.start >= seam - window && segment.end <= seam + window
+  );
+  const baselineKept = baseline.filter((segment) => !entirelyInWindow(segment));
+  const sliverCap = Math.max(0, finiteNumber(sliverSeconds, 0.15));
+  const horizon = Math.max(0, finiteNumber(dedupHorizonSeconds, 8));
+  const baselineMerged = baselineKept.filter((segment) => {
+    if (segment.end - segment.start > sliverCap) return true;
+    const duplicatedByOffset = offsetUsed.some((other) =>
+      normalizeToken(other.text) === normalizeToken(segment.text)
+        && Math.abs(other.start - segment.start) <= horizon
+    );
+    return !duplicatedByOffset;
+  });
+  return [...offsetUsed, ...baselineMerged].sort((a, b) => a.start - b.start || a.end - b.end);
+}
+
 function renderRealignmentReportPya({ request, retimed, recovered, alignment, audioDuration }) {
   const retimedCount = retimed.filter((cut) => cut.status === "retimed").length;
   const unchangedCount = retimed.filter((cut) => cut.status === "unchanged").length;
