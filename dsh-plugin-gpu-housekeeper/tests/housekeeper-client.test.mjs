@@ -295,6 +295,29 @@ test("projects DSH image blocks to OpenAI image_url data URLs with an offloaded 
   ]);
 });
 
+test("scope image reads to this user turn or explicitly requested prior images", async () => {
+  const reads = [];
+  const attachments = { async readImageRequest({ attachmentId }) {
+    reads.push(attachmentId);
+    return { data: Buffer.from(attachmentId), mediaType: "image/png" };
+  } };
+  const user = (text, ...ids) => ({ role: "user", content: [
+    { type: "text", text }, ...ids.map(attachmentId => ({ type: "image", attachment: { attachmentId } }))
+  ] });
+  const history = [user("first", "a"), user("second", "b")];
+  const project = (...rest) => buildOpenAiPayload({ model: "qwen4", messages: [...history, ...rest] }, { attachments });
+  const plain = await project(user("fix the image loader"));
+  assert.deepEqual(reads, []);
+  assert.doesNotMatch(JSON.stringify(plain), /image_url/);
+  assert.match(plain.messages[0].content, /first/);
+  const reuse = await project(user("Compare with the previous screenshot", "c"));
+  assert.deepEqual(reads, ["b", "c"]);
+  assert.equal(reuse.messages[1].content[1].type, "image_url");
+  reads.length = 0;
+  await project(user("inspect", "a"), { role: "assistant", content: [] }, { role: "tool", toolCallId: "t", content: [] });
+  assert.deepEqual(reads, ["a"]);
+});
+
 test("keeps the newest eight of fifteen images and tells the model what was omitted", async () => {
   const ids = Array.from({ length: 15 }, (_, index) => `sha256:image-${index + 1}`);
   const reads = [];

@@ -22,6 +22,22 @@ export function fileToDataUrl(bytes, mediaType) {
   return `data:${mediaType};base64,${Buffer.from(bytes).toString("base64")}`;
 }
 
+function scopeImages(messages) {
+  const current = messages.findLastIndex(message => message.role === "user");
+  if (current < 0) return messages;
+  const prompt = textOf(messages[current].content);
+  // Only an explicit request can bring back the last image-bearing turn.
+  const reuse = /^(?:please\s+)?(?:use|reuse|inspect|review|check|look at|compare(?: (?:it|this))?(?: with| to)?)\s+(?:(?:the|my|that)\s+)?(?:previous|earlier|last|prior)\s+(?:image|screenshot|photo|picture)s?\b/i.test(prompt.trim());
+  const prior = reuse ? messages.findLastIndex((message, i) => i < current && message.role === "user"
+    && Array.isArray(message.content) && message.content.some(block => block?.type === "image")) : -1;
+  return messages.map((message, i) => {
+    if (i >= current || i === prior || !Array.isArray(message.content)
+        || !message.content.some(block => block?.type === "image")) return message;
+    return { ...message, content: message.content.map(block => block?.type === "image"
+      ? { type: "text", text: "[Earlier image omitted; reattach if needed.]" } : block) };
+  });
+}
+
 function imageBlocksOf(messages) {
   const blocks = [];
   for (const message of messages ?? []) {
@@ -39,7 +55,7 @@ function imageTarget(attachment) {
     height: Math.max(1, Math.floor((attachment.height || 1) * scale)),
     // DSH request-image-v7 splits the byte budget: imageTargetBytes is the soft
     // encoded-byte target the quality ladder aims at, maxImageBytes the hard
-    // ceiling. This route accepts one 2 MiB image per request, so both match.
+    // ceiling. Both apply per image, not to the whole request.
     maxImageBytes: IMAGE_MAX_ENCODED_BYTES,
     imageTargetBytes: IMAGE_MAX_ENCODED_BYTES
   };
@@ -179,10 +195,11 @@ export async function buildOpenAiPayload(options, { defaultMaxTokens, contextWin
       && !options.messages?.some((message) => message.role === "system")) {
     messages.push({ role: "system", content: options.system });
   }
+  const scoped = scopeImages(options.messages ?? []);
   const images = attachments
-    ? await prepareRequestImages(options.messages, attachments, options.signal)
+    ? await prepareRequestImages(scoped, attachments, options.signal)
     : undefined;
-  for (const message of options.messages ?? []) {
+  for (const message of scoped) {
     const projected = openAiMessage(message, images);
     if (projected) messages.push(projected);
   }
