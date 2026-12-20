@@ -9863,13 +9863,22 @@ def execute_llama_cpp_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[
   request["model"] = model
   request["stream"] = payload.get("stream") is True and callable(getattr(_JOB_CONTEXT, "on_chunk", None))
   timeout_sec = int(job_spec.get("timeoutSec") or os.environ.get("LLAMACPP_RUNTIME_TIMEOUT_SEC", "1800"))
-  try:
-    result = request_llama_cpp_json(
-      "/v1/chat/completions",
-      request,
-      timeout_sec=timeout_sec,
-      runtime_entry=runtime_entry
+  def complete(body):
+    return request_llama_cpp_json(
+      "/v1/chat/completions", body, timeout_sec=timeout_sec, runtime_entry=runtime_entry
     )
+
+  parse_error = "Failed to parse tool call arguments as JSON"
+  try:
+    try:
+      result = complete(request)
+    except RuntimeError as first:
+      # HTTP rejection precedes any streamed deltas. Never replay a partial
+      # stream. Keep the original tools and budget; free reasoning tokens.
+      if not (request.get("tools") and str(first).startswith("llama.cpp API request failed (500):")
+              and parse_error in str(first) and request.get("reasoning_effort") != "none"):
+        raise
+      result = complete(dict(request, reasoning_effort="none"))
   except RuntimeError as err:
     message = normalize_text(err)
     if "image input is not supported" in message:
@@ -9894,25 +9903,13 @@ def execute_llama_cpp_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[
         "model": model,
         "usage": None
       }
-    elif "Failed to parse tool call arguments as JSON" in message:
-      # The model's tool call arguments were truncated (the content was too long
-      # for a single tool call). Failing the job here kills the agent's turn with
-      # an opaque 500. Instead return a normal completion carrying an assistant
-      # message: the harness treats it as a model response, the turn ends
-      # gracefully, and the message lands in the conversation so the agent can
-      # adapt on the next turn (e.g. write the file in smaller chunks).
+    elif parse_error in message:
+      # A parser error alone cannot establish truncation or execution history.
       result = {
         "choices": [{
           "message": {
             "role": "assistant",
-            "content": (
-              "The tool call I attempted was truncated: its JSON arguments were "
-              "cut off mid-string because the file content was too long for a "
-              "single tool call, so nothing was written. To avoid this, write "
-              "the file in smaller pieces — create it with a first chunk, then "
-              "append the rest with follow-up tool calls, keeping each call's "
-              "content well under a few thousand tokens."
-            )
+            "content": "Housekeeper: llama.cpp reported invalid tool-call JSON. No valid call was returned for this step."
           },
           "finish_reason": "stop"
         }],

@@ -4142,16 +4142,31 @@ class HousekeeperLlamaCppTests(unittest.TestCase):
         if previous_profile is not None:
           server._PROFILES["qwen3.8:9b"] = previous_profile
 
-    # A truncated tool call must not fail the job or trigger a rescue request.
-    # It returns a normal completion carrying actionable guidance so the agent's
-    # turn survives and the agent can adapt (e.g. write the file in chunks).
-    self.assertEqual(request.call_count, 1)
+    self.assertEqual(request.call_count, 2)
     choice = result["choices"][0]
     message = choice["message"]
     self.assertEqual(message["role"], "assistant")
     self.assertNotIn("tool_calls", message)
-    self.assertTrue(message["content"])
+    self.assertIn("invalid tool-call JSON", message["content"])
+    self.assertNotIn("file", message["content"])
     self.assertEqual(choice["finish_reason"], "stop")
+
+    payload = job["jobSpec"]["payload"]
+    payload.update(reasoning_effort="high", max_tokens=163840)
+    valid = {"choices": [{"message": {"tool_calls": [{"function": {
+      "name": "write_file", "arguments": json.dumps({"content": "abc" * 20000})
+    }}]}, "finish_reason": "tool_calls"}]}
+    with patch.dict(server._PROFILES), patch.object(server, "ensure_runtime_ready"), \
+         patch.object(server, "parse_runtime_status", return_value={"status": "running", "loaded": True}), \
+         patch.object(server, "request_llama_cpp_json", side_effect=[RuntimeError(parse_error), valid]) as request:
+      self.assertIs(server.execute_llama_cpp_job(job, registry), valid)
+      first, second = request.call_args_list
+      self.assertEqual(first.args[1]["reasoning_effort"], "high")
+      self.assertEqual(second.args[1], dict(first.args[1], reasoning_effort="none"))
+      request.reset_mock(side_effect=True)
+      request.side_effect = RuntimeError("stream: Failed to parse tool call arguments as JSON")
+      server.execute_llama_cpp_job(job, registry)
+      request.assert_called_once()
 
   def test_llama_cpp_chat_returns_recoverable_message_on_unsupported_image_input(self):
     runtime_entry = {
