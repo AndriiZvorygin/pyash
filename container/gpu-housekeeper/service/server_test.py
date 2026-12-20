@@ -8931,6 +8931,66 @@ class HousekeeperQwen4PoolRuntimeTests(unittest.TestCase):
     self.assertEqual(candidate["runtimeName"], "llama.cpp")
     self.assertEqual(candidate["resolvedModel"], self.LLAMA_MODEL)
 
+  def test_qwen4_pool_maps_source_device_id_to_peer_device(self):
+    mac_model = "ukisai/Swift-Qwen4-35B-A3B-GGUF"
+    snapshot = self.peer_snapshot(mac_model)
+    snapshot["devices"] = [{"deviceId": "apple0"}]
+    job = self.qwen4_job()
+    job["deviceId"] = "gpu0"
+    job["jobSpec"]["resourceRequest"]["deviceId"] = "gpu0"
+    preview_requests = []
+
+    def peer_request(_url, path, payload=None, **_kwargs):
+      if path == "/snapshot":
+        return snapshot
+      preview_requests.append(payload)
+      return {
+        "feasible": payload.get("deviceId") == "apple0",
+        "decision": "fits" if payload.get("deviceId") == "apple0" else "invalid-device"
+      }
+
+    with patch.object(server, "peer_request_json", side_effect=peer_request):
+      candidate = server.peer_route_candidate("macstudio", "http://macstudio:18886", job)
+
+    self.assertTrue(candidate["available"])
+    self.assertEqual(candidate["deviceId"], "apple0")
+    self.assertEqual([request["deviceId"] for request in preview_requests], ["apple0"])
+    self.assertNotIn("deviceId", preview_requests[0]["jobSpec"]["resourceRequest"])
+
+  def test_stopped_qwen4_llama_cpp_peer_can_be_a_cold_start_candidate(self):
+    mac_model = "ukisai/Swift-Qwen4-35B-A3B-GGUF"
+    snapshot = self.peer_snapshot(mac_model)
+    snapshot["runtimes"][0]["status"] = "stopped"
+    snapshot["devices"] = [{"deviceId": "apple0"}]
+    job = self.qwen4_job()
+    job["deviceId"] = "gpu0"
+    preview_requests = []
+
+    def peer_request(_url, path, payload=None, **_kwargs):
+      if path == "/snapshot":
+        return snapshot
+      preview_requests.append(payload)
+      return {"feasible": True, "decision": "fits"}
+
+    with patch.object(server, "peer_request_json", side_effect=peer_request):
+      candidate = server.peer_route_candidate("macstudio", "http://macstudio:18886", job)
+
+    self.assertTrue(candidate["available"])
+    self.assertTrue(candidate["immediate"])
+    self.assertEqual(candidate["deviceId"], "apple0")
+    self.assertEqual(preview_requests[0]["deviceId"], "apple0")
+
+  def test_non_qwen4_job_preserves_explicit_peer_device_pin(self):
+    job = {
+      "runtimeName": "llama.cpp",
+      "profileName": self.LLAMA_MODEL,
+      "deviceId": "gpu0",
+      "jobSpec": {"kind": "llama.cpp-chat", "payload": {"model": self.LLAMA_MODEL}}
+    }
+    candidate_job = server.qwen4_pool_job_for_peer_devices(job, [{"deviceId": "apple0"}])
+
+    self.assertEqual(candidate_job["deviceId"], "gpu0")
+
   def test_peer_without_a_qwen4_llama_cpp_model_is_not_eligible(self):
     with patch.object(server, "peer_request_json", lambda *_args, **_kwargs: self.peer_snapshot(self.PLAIN_MODEL)):
       candidate = server.peer_route_candidate("swac", "http://swac:8082", self.qwen4_job())
@@ -8956,9 +9016,10 @@ class HousekeeperQwen4PoolRuntimeTests(unittest.TestCase):
       "runtimeName": "strata",
       "profileName": "qwen4",
       "modelAlias": "qwen4",
+      "deviceId": "gpu0",
       "jobSpec": {
         "kind": "strata-chat",
-        "resourceRequest": {"vramRequiredMb": 22500},
+        "resourceRequest": {"vramRequiredMb": 22500, "deviceId": "gpu0"},
         "payload": {"model": "qwen4", "messages": [{"role": "user", "content": "hello"}]}
       },
       "routing": {"originHostId": "mriczo", "forwardDepth": 0, "visitedHosts": ["mriczo"]}
@@ -8969,8 +9030,8 @@ class HousekeeperQwen4PoolRuntimeTests(unittest.TestCase):
     }
     route = {
       "selected": {
-        "hostId": "swac", "url": "http://swac:8082", "runtimeName": "llama.cpp",
-        "deviceId": "gpu0", "resolvedModel": self.LLAMA_MODEL, "available": True,
+        "hostId": "macstudio", "url": "http://macstudio:18886", "runtimeName": "llama.cpp",
+        "deviceId": "apple0", "resolvedModel": self.LLAMA_MODEL, "available": True,
         "immediate": True, "score": 30
       },
       "selectionPolicy": "qwen4-pool-immediate"
@@ -8991,6 +9052,8 @@ class HousekeeperQwen4PoolRuntimeTests(unittest.TestCase):
     self.assertEqual(body["jobSpec"]["kind"], "llama.cpp-chat")
     self.assertEqual(body["jobSpec"]["payload"]["model"], self.LLAMA_MODEL)
     self.assertEqual(body["profileName"], self.LLAMA_MODEL)
+    self.assertEqual(body["deviceId"], "apple0")
+    self.assertEqual(body["jobSpec"]["resourceRequest"]["deviceId"], "apple0")
     # The peer validates modelRoutingName against Strata aliases only.
     self.assertNotIn("modelRoutingName", body)
 

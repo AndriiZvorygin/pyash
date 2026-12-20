@@ -1680,6 +1680,51 @@ def device_candidates_for_job(job: Dict[str, Any], devices: List[Dict[str, Any]]
   return discovered or [execution_device_id(job)]
 
 
+def qwen4_pool_job_for_peer_devices(job: Dict[str, Any], devices: List[Dict[str, Any]]) -> Dict[str, Any]:
+  """Drop a Qwen4 pool's source-host device pin when the peer has no matching device."""
+  if not is_logical_qwen4_pool_job(job):
+    return job
+  requested = explicit_execution_device_id(job)
+  peer_device_ids = {
+    execution_device_id({"deviceId": item.get("deviceId")})
+    for item in devices
+    if isinstance(item, dict) and normalize_text(item.get("deviceId"))
+  }
+  if not requested or requested in peer_device_ids:
+    return job
+
+  result = dict(job)
+  result.pop("deviceId", None)
+  job_spec = result.get("jobSpec")
+  if isinstance(job_spec, dict):
+    resource_request = job_spec.get("resourceRequest")
+    if isinstance(resource_request, dict):
+      resource_request = dict(resource_request)
+      resource_request.pop("deviceId", None)
+      resource_request.pop("device_id", None)
+      result["jobSpec"] = {**job_spec, "resourceRequest": resource_request}
+  return result
+
+
+def qwen4_pool_job_for_peer_device(job: Dict[str, Any], device_id: str) -> Dict[str, Any]:
+  """Rewrite a logical Qwen4 pool job's device pin to the selected peer-local ID."""
+  peer_device = normalize_text(device_id)
+  if not is_logical_qwen4_pool_job(job) or not peer_device:
+    return job
+  result = {**job, "deviceId": peer_device}
+  job_spec = result.get("jobSpec")
+  if isinstance(job_spec, dict):
+    resource_request = job_spec.get("resourceRequest")
+    if isinstance(resource_request, dict) and (
+      "deviceId" in resource_request or "device_id" in resource_request
+    ):
+      resource_request = dict(resource_request)
+      resource_request.pop("device_id", None)
+      resource_request["deviceId"] = peer_device
+      result["jobSpec"] = {**job_spec, "resourceRequest": resource_request}
+  return result
+
+
 def declared_vram_mb(job: Optional[Dict[str, Any]] = None) -> int:
   try:
     request = job_resource_request(job or {})
@@ -3152,7 +3197,20 @@ def peer_route_candidate(
       "available": False,
       "reason": normalize_text(runtime.get("message")) or "peer native ComfyUI has no verified Apple Metal/MPS device"
     }
-  if runtime_is_stopped(runtime) and not (runtime_name == "vliw" and vliw_runtime_mode) and not (native_comfyui_mode and runtime_status == "stopped"):
+  cold_startable_qwen4 = (
+    is_logical_qwen4_pool_job(job)
+    and runtime_name == QWEN4_POOL_RUNTIME
+    and normalize_text(runtime.get("runtimeMode")).lower() == "llama.cpp-openai"
+    and bool(runtime_qwen4_pool_model(runtime))
+  )
+  # A pool peer may have been stopped by idle reaping; its Housekeeper starts
+  # the registered llama.cpp runtime when the admitted job begins execution.
+  stopped_runtime_can_start = (
+    (runtime_name == "vliw" and vliw_runtime_mode)
+    or (native_comfyui_mode and runtime_status == "stopped")
+    or cold_startable_qwen4
+  )
+  if runtime_is_stopped(runtime) and not stopped_runtime_can_start:
     return {
       "hostId": peer_host_id,
       "url": peer_url,
@@ -3274,9 +3332,10 @@ def peer_route_candidate(
   target_safe = bool(runtime.get("concurrencySafe", False))
   execution_slots_view = snapshot.get("executionSlots")
   devices = snapshot.get("devices") if isinstance(snapshot.get("devices"), list) else []
-  candidate_devices = device_candidates_for_job(job, devices)
+  device_job = qwen4_pool_job_for_peer_devices(candidate_job, devices)
+  candidate_devices = device_candidates_for_job(device_job, devices)
   candidates = []
-  preview_job = job_with_resolved_model(candidate_job, resolved_model) if resolved_model else candidate_job
+  preview_job = job_with_resolved_model(device_job, resolved_model) if resolved_model else device_job
   for device_id in candidate_devices:
     preview = peer_request_json(peer_url, "/capacity/preview", {
       "runtimeName": runtime_name,
@@ -4246,6 +4305,8 @@ def forward_job_to_peer(payload: Dict[str, Any], job: Dict[str, Any], route: Dic
       normalize_text(selected.get("resolvedModel"))
       or qwen4_pool_llama_cpp_model(Handler.runtime_registry)
     )
+  if is_logical_qwen4_pool_job(forwarded_job):
+    forwarded_job = qwen4_pool_job_for_peer_device(forwarded_job, selected_device)
   forwarded_runtime = normalize_text(forwarded_job.get("runtimeName")).lower()
   # Keep the logical routing name, but send the exact provider model selected
   # for this host (Qwen4 variants are intentionally host-specific).
