@@ -40,28 +40,39 @@ test("maps DSH messages and tools to Strata chat format", async () => {
   assert.equal(payload.tools[0].function.name, "read");
 });
 
-test("guarantees the default generation budget is at least the context window", async () => {
-  // With no per-request maxTokens, the default is clamped up to the context
-  // window even when the configured default is smaller.
-  const clamped = await buildOpenAiPayload(
+test("defaults the generation budget to the context window minus a compaction reserve", async () => {
+  // With neither per-request nor configured maxTokens, the default leaves room
+  // for prompt messages and compaction headroom: DSH compaction requires
+  // messageBudget = contextWindow - maxTokens to exceed its headroomTokens.
+  const defaulted = await buildOpenAiPayload(
     { model: "qwen4", messages: [] },
-    { defaultMaxTokens: 8192, contextWindow: 262144 }
+    { contextWindow: 262144 }
   );
-  assert.equal(clamped.max_tokens, 262144);
+  assert.equal(defaulted.max_tokens, 262144 - 98304);
 
-  // An explicit per-request maxTokens can still lower it below the window.
+  // A configured maxTokens is honored (it wins over the reserve default).
+  const configured = await buildOpenAiPayload(
+    { model: "qwen4", messages: [] },
+    { defaultMaxTokens: 50000, contextWindow: 262144 }
+  );
+  assert.equal(configured.max_tokens, 50000);
+
+  // An explicit per-request maxTokens can still lower it.
   const lowered = await buildOpenAiPayload(
     { model: "qwen4", messages: [], maxTokens: 1024 },
-    { defaultMaxTokens: 8192, contextWindow: 262144 }
+    { defaultMaxTokens: 50000, contextWindow: 262144 }
   );
   assert.equal(lowered.max_tokens, 1024);
 
-  // Without a context window, the configured default passes through unchanged.
-  const plain = await buildOpenAiPayload(
+  // Without a context window and without a configured default, no budget is
+  // imposed and the configured-only default passes through.
+  const configuredOnly = await buildOpenAiPayload(
     { model: "qwen4", messages: [] },
     { defaultMaxTokens: 4096 }
   );
-  assert.equal(plain.max_tokens, 4096);
+  assert.equal(configuredOnly.max_tokens, 4096);
+  const bare = await buildOpenAiPayload({ model: "qwen4", messages: [] }, {});
+  assert.equal(bare.max_tokens, undefined);
 });
 
 test("reconstructs text, reasoning, tool calls, usage, and finish", () => {

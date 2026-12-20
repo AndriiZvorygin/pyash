@@ -44,7 +44,8 @@ test("registers the qwen4 pool alias with a 12 GiB-host-compatible admission def
   }]);
   const model = await registration.adapter.resolveModel("pyash-gpu-housekeeper", "qwen4");
   assert.equal(model.context.contextWindow, 262144);
-  assert.equal(model.defaultMaxTokens, 262144);
+  // Default generation budget = contextWindow - compaction reserve (98304).
+  assert.equal(model.defaultMaxTokens, 262144 - 98304);
   assert.deepEqual(model.inputModalities, ["text", "image"]);
   assert.equal(model.reasoning.defaultEffort, "high");
   assert.equal(registration.adapter.providerRetryPolicy("pyash-gpu-housekeeper").maxRetries, 0);

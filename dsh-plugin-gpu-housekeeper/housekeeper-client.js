@@ -159,6 +159,13 @@ function openAiMessage(message, images) {
   return result;
 }
 
+// Generation-budget reserve. DSH compaction requires a positive message
+// budget (contextWindow - maxTokens) and a positive pressure budget
+// (message budget - its headroomTokens, default 65536). Reserving 98304
+// (= 65536 headroom + 32768 buffer) keeps the default maxTokens safely under
+// the compaction limit while staying far above any reasonable tool call.
+export const GENERATION_RESERVE_TOKENS = 98304;
+
 export async function buildOpenAiPayload(options, { defaultMaxTokens, contextWindow, attachments } = {}) {
   const messages = [];
   if (typeof options.system === "string" && options.system.length > 0
@@ -197,16 +204,16 @@ export async function buildOpenAiPayload(options, { defaultMaxTokens, contextWin
     }));
   }
   if (options.temperature !== undefined) payload.temperature = options.temperature;
-  // The generation budget defaults to the full context window so a large tool
-  // call is never truncated by an arbitrary cap below the context. An explicit
-  // per-request maxTokens can lower it; the default is guaranteed to be at
-  // least the context window.
-  const contextFloor = Number.isFinite(contextWindow) && contextWindow > 0 ? contextWindow : 0;
-  const configuredMax = Number.isFinite(defaultMaxTokens) && defaultMaxTokens > 0 ? defaultMaxTokens : 0;
-  const effectiveMax = options.maxTokens !== undefined
-    ? options.maxTokens
-    : Math.max(configuredMax, contextFloor);
-  if (effectiveMax > 0) {
+  // Generation budget precedence: per-request > configured > context window
+  // minus a reserve. The default leaves room for prompt messages and
+  // compaction headroom so DSH compaction keeps a positive message/pressure
+  // budget, while remaining far larger than any reasonable tool call. A
+  // per-request or configured maxTokens can lower it.
+  const reserveBudget = Number.isFinite(contextWindow) && contextWindow > GENERATION_RESERVE_TOKENS
+    ? contextWindow - GENERATION_RESERVE_TOKENS
+    : undefined;
+  const effectiveMax = options.maxTokens ?? defaultMaxTokens ?? reserveBudget;
+  if (effectiveMax !== undefined && effectiveMax > 0) {
     payload.max_tokens = effectiveMax;
   }
   if (options.stop?.length) payload.stop = options.stop;

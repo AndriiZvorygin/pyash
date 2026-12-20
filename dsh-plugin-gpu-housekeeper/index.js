@@ -1,6 +1,6 @@
 import Schema from "@deepseek-ai/schemastery";
 import { attributionHeaders, LlmAdapter, LlmError, resolveRetryPolicy } from "@deepseek-ai/dsh-llm";
-import { buildOpenAiPayload, HousekeeperError, streamAndWait } from "./housekeeper-client.js";
+import { buildOpenAiPayload, HousekeeperError, streamAndWait, GENERATION_RESERVE_TOKENS } from "./housekeeper-client.js";
 
 const PROVIDER = "pyash-gpu-housekeeper";
 const DEFAULT_MODEL = "qwen4";
@@ -15,9 +15,10 @@ export const Config = Schema.object({
   // host pins such as `qwen4-swac`, which the Housekeeper places on that host.
   models: Schema.array(Schema.string()).default([]),
   contextWindow: Schema.number().default(262144),
-  // Optional. When unset, the generation budget defaults to the full context
-  // window (enforced in buildOpenAiPayload), so max_tokens is never an
-  // arbitrary cap below the context. A per-request maxTokens can still lower it.
+  // Optional. When unset, the generation budget defaults to the context window
+  // minus a compaction reserve (see GENERATION_RESERVE_TOKENS), leaving room
+  // for prompt messages and DSH compaction headroom. A per-request or
+  // configured maxTokens can still lower it.
   maxTokens: Schema.number(),
   vramRequiredMb: Schema.number().default(10000),
   requestTimeoutMs: Schema.number().default(3600000)
@@ -87,7 +88,7 @@ class GpuHousekeeperAdapter extends LlmAdapter {
       description: "Text, image, and tool-call requests run as durable Strata jobs through Pyash GPU Housekeeper.",
       inputModalities: ["text", "image"],
       context: { contextWindow: this.config.contextWindow },
-      defaultMaxTokens: this.config.maxTokens ?? this.config.contextWindow,
+      defaultMaxTokens: this.config.maxTokens ?? this.config.contextWindow - GENERATION_RESERVE_TOKENS,
       reasoning: {
         efforts: [
           { id: "off", name: "Off" },
