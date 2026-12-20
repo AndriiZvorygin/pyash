@@ -6,6 +6,14 @@ from typing import Any, Dict, List, Optional
 from . import normalize_text
 
 
+# Verified with llama.cpp /apply-template: false keeps the active tool loop.
+TURN_SCOPED_THINKING_MODELS = {
+  "jakeatx/Swift-Qwen4-35B-A3B-ATX-24GB-4.6bpw-GGUF",
+  "jakeatx/Qwen4-35B-A3B-ATX-12GB-3.5bpw-GGUF",
+  "ukisai/Swift-Qwen4-35B-A3B-GGUF",
+}
+
+
 def normalize_model_aliases(value: Any) -> Dict[str, str]:
   """Normalize per-runtime logical model names to exact provider model IDs."""
   if isinstance(value, str):

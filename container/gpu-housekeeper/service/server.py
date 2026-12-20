@@ -38,6 +38,7 @@ import kubernetes_runtime
 import pyac_wire
 from housekeeper_policy import normalize_text
 from housekeeper_policy.models import (
+  TURN_SCOPED_THINKING_MODELS,
   normalize_model_aliases,
   host_strata_model_aliases,
   strata_model_aliases,
@@ -9860,6 +9861,10 @@ def execute_llama_cpp_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[
     raise RuntimeError(status.get("message") or "llama.cpp model is not ready")
 
   request = dict(payload)
+  if status.get("model") in TURN_SCOPED_THINKING_MODELS:
+    options = payload.get("chat_template_kwargs", {})
+    if isinstance(options, dict) and "preserve_thinking" not in options:
+      request["chat_template_kwargs"] = {**options, "preserve_thinking": False}
   request["model"] = model
   request["stream"] = payload.get("stream") is True and callable(getattr(_JOB_CONTEXT, "on_chunk", None))
   timeout_sec = int(job_spec.get("timeoutSec") or os.environ.get("LLAMACPP_RUNTIME_TIMEOUT_SEC", "1800"))

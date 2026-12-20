@@ -4168,6 +4168,35 @@ class HousekeeperLlamaCppTests(unittest.TestCase):
       server.execute_llama_cpp_job(job, registry)
       request.assert_called_once()
 
+  def test_llama_cpp_history_default_and_retry(self):
+    mriczo = "jakeatx/Swift-Qwen4-35B-A3B-ATX-24GB-4.6bpw-GGUF"
+    default = {"chat_template_kwargs": {"preserve_thinking": False}}
+    extra = {"chat_template_kwargs": {"enable_thinking": True}}
+    cases = [
+      (mriczo, {}, default),
+      ("jakeatx/Qwen4-35B-A3B-ATX-12GB-3.5bpw-GGUF", {}, default),
+      ("ukisai/Swift-Qwen4-35B-A3B-GGUF", extra,
+       {"chat_template_kwargs": {"enable_thinking": True, "preserve_thinking": False}}),
+      (mriczo + "-other", {}, {}), ("", {}, {})
+    ]
+    for option in [{"preserve_thinking": True}, {"preserve_thinking": False}, None, "invalid"]:
+      opts = {"chat_template_kwargs": option}
+      cases.append((mriczo, opts, opts))
+    for model, options, expected in cases:
+      payload = {"model": "qwen4", "tools": [{"type": "function"}], **options}
+      original = json.loads(json.dumps(payload))
+      job = {"jobSpec": {"kind": "llama.cpp-chat", "payload": payload}}
+      status = {"status": "running", "loaded": True, "model": model}
+      error = RuntimeError("llama.cpp API request failed (500): Failed to parse tool call arguments as JSON")
+      with self.subTest(model=model, options=options), patch.dict(server._PROFILES), \
+           patch.object(server, "ensure_runtime_ready"), patch.object(server, "parse_runtime_status", return_value=status), \
+           patch.object(server, "request_llama_cpp_json", side_effect=[error, {"choices": []}]) as send:
+        server.execute_llama_cpp_job(job, {"llama.cpp": {}})
+        self.assertEqual(payload, original)
+        first, retry = send.call_args_list
+        self.assertEqual(first.args[1], {**original, **expected, "stream": False})
+        self.assertEqual(retry.args[1], dict(first.args[1], reasoning_effort="none"))
+
   def test_llama_cpp_chat_returns_recoverable_message_on_unsupported_image_input(self):
     runtime_entry = {
       "runtimeName": "llama.cpp", "runtimeMode": "llama.cpp-openai",
