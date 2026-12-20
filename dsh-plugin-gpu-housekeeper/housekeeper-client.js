@@ -75,12 +75,14 @@ function textOf(content) {
     .join("\n");
 }
 
-function openAiToolCall(block) {
-  return {
-    id: String(block.id),
-    type: "function",
-    function: { name: block.name, arguments: String(block.arguments ?? "{}") }
-  };
+function toolArguments(raw) {
+  try {
+    const value = typeof raw === "string" ? JSON.parse(raw) : raw;
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+    return typeof raw === "string" ? raw : JSON.stringify(value);
+  } catch {
+    return null;
+  }
 }
 
 function openAiMessage(message, images) {
@@ -99,12 +101,17 @@ function openAiMessage(message, images) {
     .map((block) => String(block.text ?? ""))
     .filter(Boolean)
     .join("\n");
-  const toolCalls = content
-    .filter((block) => block?.type === "tool-call")
-    .map(openAiToolCall);
+  const omitted = [];
+  const toolCalls = content.filter(block => block?.type === "tool-call").map(block => {
+    const args = toolArguments(block.arguments);
+    if (args === null) omitted.push(block.name);
+    // Historical projection only. Keep result IDs paired, never execute a placeholder.
+    return { id: String(block.id), type: "function", function: { name: block.name, arguments: args ?? "{}" } };
+  });
   const text = content
     .filter((block) => block?.type === "text")
     .map((block) => String(block.text ?? ""))
+    .concat(omitted.length ? [`[Historical arguments omitted: invalid JSON object for ${omitted.join(", ")}.]`] : [])
     .filter(Boolean)
     .join("\n");
 
@@ -328,14 +335,11 @@ function createOpenAiStreamTranslator() {
   let nextBlockIndex = 0;
   let streamedUsage;
 
-  const ensureBlock = (key, blockType, toolIndex) => {
+  const ensureBlock = (key, blockType) => {
     let block = blocks.get(key);
     const chunks = [];
     if (!block) {
-      const value = blockType === "tool-call"
-        ? { type: blockType, id: `dsh-call-${toolIndex}`, name: "", arguments: "" }
-        : { type: blockType, text: "" };
-      block = { key, index: nextBlockIndex++, blockType, value, toolIndex };
+      block = { key, index: nextBlockIndex++, blockType, value: { text: "" } };
       blocks.set(key, block);
       chunks.push({ type: "block-start", index: block.index, blockType });
     }
@@ -355,7 +359,7 @@ function createOpenAiStreamTranslator() {
     const output = [];
     const appendText = (kind, text) => {
       if (!text) return;
-      const { block, chunks } = ensureBlock(kind, kind, undefined);
+      const { block, chunks } = ensureBlock(kind, kind);
       output.push(...chunks);
       block.value.text += text;
       output.push({
@@ -369,31 +373,8 @@ function createOpenAiStreamTranslator() {
     appendText("reasoning", textFromDelta(delta.reasoning_content ?? delta.reasoning));
     if (!content && typeof delta.refusal === "string") appendText("text", delta.refusal);
 
-    if (Array.isArray(delta.tool_calls)) {
-      delta.tool_calls.forEach((call, position) => {
-        if (!call || typeof call !== "object") return;
-        const toolIndex = finiteCount(call.index) ?? position;
-        const key = `tool:${toolIndex}`;
-        const { block, chunks } = ensureBlock(key, "tool-call", toolIndex);
-        output.push(...chunks);
-        const fn = call.function && typeof call.function === "object" ? call.function : {};
-        const id = typeof call.id === "string" && call.id ? call.id : block.value.id;
-        const name = typeof fn.name === "string" ? fn.name : "";
-        const args = typeof fn.arguments === "string"
-          ? fn.arguments
-          : fn.arguments == null ? "" : JSON.stringify(fn.arguments);
-        block.value.id = id;
-        if (name) block.value.name = name;
-        block.value.arguments += args;
-        output.push({
-          type: "tool-call-delta",
-          index: block.index,
-          id,
-          ...(name ? { name } : {}),
-          argumentsDelta: args
-        });
-      });
-    }
+    // Tool deltas can end mid-argument. Publish only validated calls from the
+    // canonical response; text and reasoning still stream immediately.
     return output;
   };
 
@@ -404,29 +385,11 @@ function createOpenAiStreamTranslator() {
     const canonicalFinish = canonical.find((chunk) => chunk.type === "finish");
     const output = [];
     const matched = new Set();
-    const streamedTools = [...blocks.values()]
-      .filter((block) => block.blockType === "tool-call")
-      .sort((left, right) => left.toolIndex - right.toolIndex);
     let finalToolOrdinal = 0;
-
     for (const finalBlock of finalBlocks) {
-      let partial;
-      if (finalBlock.type === "tool-call") {
-        partial = [...blocks.values()].find((block) =>
-          block.blockType === "tool-call" && !matched.has(block.key) && block.value.id === finalBlock.id
-        );
-        if (!partial) partial = streamedTools.find((block) => !matched.has(block.key));
-        const toolIndex = partial?.toolIndex ?? finalToolOrdinal;
-        const ensured = ensureBlock(partial?.key ?? `tool:${toolIndex}`, "tool-call", toolIndex);
-        partial = ensured.block;
-        output.push(...ensured.chunks);
-        finalToolOrdinal += 1;
-      } else {
-        const ensured = ensureBlock(finalBlock.type, finalBlock.type, undefined);
-        partial = ensured.block;
-        output.push(...ensured.chunks);
-      }
-
+      const key = finalBlock.type === "tool-call" ? `tool:${finalToolOrdinal++}` : finalBlock.type;
+      const { block: partial, chunks } = ensureBlock(key, finalBlock.type);
+      output.push(...chunks);
       if (matched.has(partial.key) || partial.blockType !== finalBlock.type) {
         throw new HousekeeperError("Strata stream chunks did not match the final response", { code: "INVALID_RESPONSE", body: response });
       }
@@ -447,23 +410,10 @@ function createOpenAiStreamTranslator() {
         }
         partial.value = finalBlock;
       } else {
-        const current = partial.value.arguments;
-        if (!finalBlock.arguments.startsWith(current)) {
-          throw new HousekeeperError("Strata tool arguments did not match the final response", { code: "INVALID_RESPONSE", body: response });
-        }
-        const suffix = finalBlock.arguments.slice(current.length);
-        const idChanged = partial.value.id !== finalBlock.id;
-        const nameChanged = partial.value.name !== finalBlock.name;
-        if (suffix || idChanged || nameChanged) {
-          output.push({
-            type: "tool-call-delta",
-            index: partial.index,
-            id: finalBlock.id,
-            ...(finalBlock.name ? { name: finalBlock.name } : {}),
-            argumentsDelta: suffix
-          });
-        }
-        partial.value = finalBlock;
+        output.push({
+          type: "tool-call-delta", index: partial.index, id: finalBlock.id,
+          name: finalBlock.name, argumentsDelta: finalBlock.arguments
+        });
       }
       output.push({ type: "block-end", index: partial.index, block: finalBlock });
     }
@@ -618,19 +568,19 @@ export function chunksFromResponse(response) {
     text = message.content.map((part) => typeof part?.text === "string" ? part.text : "").join("");
   }
   if (!text && typeof message.refusal === "string") text = message.refusal;
-  if (text) addBlock({ type: "text", text });
-
-  const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
-  for (let toolIndex = 0; toolIndex < toolCalls.length; toolIndex += 1) {
-    const call = toolCalls[toolIndex];
-    const fn = call?.function ?? {};
-    addBlock({
-      type: "tool-call",
-      id: String(call?.id ?? `dsh-call-${toolIndex}`),
-      name: String(fn.name ?? ""),
-      arguments: typeof fn.arguments === "string" ? fn.arguments : JSON.stringify(fn.arguments ?? {})
-    });
+  const calls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+  const toolCalls = calls.map((call, i) => ({
+    type: "tool-call",
+    id: String(call?.id ?? `dsh-call-${i}`),
+    name: String(call?.function?.name ?? ""),
+    arguments: toolArguments(call?.function?.arguments)
+  }));
+  const invalid = toolCalls.some(call => !call.name || call.arguments === null);
+  if (invalid) {
+    text += `${text ? "\n" : ""}Housekeeper: invalid tool call. No calls from this response were dispatched.`;
   }
+  if (text) addBlock({ type: "text", text });
+  if (!invalid) toolCalls.forEach(addBlock);
   if (index === 0) {
     throw new HousekeeperError("Strata returned an empty assistant response", { code: "EMPTY_RESPONSE", body: response });
   }
@@ -639,7 +589,7 @@ export function chunksFromResponse(response) {
   if (usageChunk) chunks.push(usageChunk);
 
   const finishReason = String(choice.finish_reason ?? "stop").toLowerCase();
-  const reason = toolCalls.length || finishReason === "tool_calls" || finishReason === "function_call"
+  const reason = !invalid && toolCalls.length
     ? { kind: "tool-calls" }
     : finishReason === "length"
       ? { kind: "max-tokens" }

@@ -2,6 +2,38 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buildOpenAiPayload, chunksFromResponse, streamAndWait } from "../housekeeper-client.js";
 
+test("project broken history safely without changing the session or valid siblings", async () => {
+  const broken = '{"content":"' + "x".repeat(5718);
+  const valid = '{ "command": "pwd" }';
+  const messages = [
+    { role: "assistant", content: [
+      { type: "tool-call", name: "write", id: "a", arguments: broken },
+      { type: "tool-call", name: "bash", id: "b", arguments: valid }
+    ] },
+    { role: "tool", toolCallId: "a", content: [{ type: "text", text: "parse failure" }] },
+    { role: "user", content: [{ type: "text", text: "continue" }] }
+  ];
+  const result = await buildOpenAiPayload({ model: "qwen4", messages });
+  const [a, b] = result.messages[0].tool_calls;
+  assert.deepEqual(JSON.parse(a.function.arguments), {});
+  assert.match(result.messages[0].content, /invalid JSON/);
+  assert.equal(result.messages[1].tool_call_id, a.id);
+  assert.equal(result.messages[2].content, "continue");
+  assert.equal(b.function.arguments, valid);
+  assert.equal(messages[0].content[0].arguments, broken);
+});
+
+test("never dispatch malformed generated arguments or substitute executable defaults", () => {
+  for (const args of ['{"command":"secret"', '[]', 'null', '']) {
+    const chunks = chunksFromResponse({ choices: [{ finish_reason: "tool_calls", message: {
+      tool_calls: [{ id: "a", function: { name: "bash", arguments: args } }]
+    } }] });
+    assert.equal(chunks.at(-1).reason.kind, "stop");
+    assert.ok(!chunks.some(c => c.type === "tool-call-delta"));
+    assert.doesNotMatch(JSON.stringify(chunks), /secret/);
+  }
+});
+
 test("maps DSH messages and tools to Strata chat format", async () => {
   const payload = await buildOpenAiPayload({
     model: "qwen4",
@@ -145,6 +177,7 @@ test("streams Strata deltas and reconciles a canonical result without terminal c
       return Response.json({ status: "running", chunks: firstChunks });
     }
     assert.equal(after, firstChunks.length);
+    assert.ok(!received.some(chunk => chunk.type === "tool-call-delta"));
     assert.equal(received.filter((chunk) => chunk.type === "text-delta").map((chunk) => chunk.text).join(""), "hel");
     return Response.json({
       status: "success",
