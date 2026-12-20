@@ -182,12 +182,12 @@ function openAiMessage(message, images) {
   return result;
 }
 
-// Generation-budget reserve. DSH compaction requires a positive message
-// budget (contextWindow - maxTokens) and a positive pressure budget
-// (message budget - its headroomTokens, default 65536). Reserving 98304
-// (= 65536 headroom + 32768 buffer) keeps the default maxTokens safely under
-// the compaction limit while staying far above any reasonable tool call.
-export const GENERATION_RESERVE_TOKENS = 98304;
+// DSH reserves the full completion allowance even before a model switch.
+// At 262144 tokens this leaves 131072 for history after 65536 headroom.
+export function defaultGenerationTokens(contextWindow) {
+  if (!Number.isFinite(contextWindow) || contextWindow <= 0) return undefined;
+  return Math.max(1, Math.min(65536, Math.floor(contextWindow / 4)));
+}
 
 export async function buildOpenAiPayload(options, { defaultMaxTokens, contextWindow, attachments } = {}) {
   const messages = [];
@@ -228,15 +228,7 @@ export async function buildOpenAiPayload(options, { defaultMaxTokens, contextWin
     }));
   }
   if (options.temperature !== undefined) payload.temperature = options.temperature;
-  // Generation budget precedence: per-request > configured > context window
-  // minus a reserve. The default leaves room for prompt messages and
-  // compaction headroom so DSH compaction keeps a positive message/pressure
-  // budget, while remaining far larger than any reasonable tool call. A
-  // per-request or configured maxTokens can lower it.
-  const reserveBudget = Number.isFinite(contextWindow) && contextWindow > GENERATION_RESERVE_TOKENS
-    ? contextWindow - GENERATION_RESERVE_TOKENS
-    : undefined;
-  const effectiveMax = options.maxTokens ?? defaultMaxTokens ?? reserveBudget;
+  const effectiveMax = options.maxTokens ?? defaultMaxTokens ?? defaultGenerationTokens(contextWindow);
   if (effectiveMax !== undefined && effectiveMax > 0) {
     payload.max_tokens = effectiveMax;
   }

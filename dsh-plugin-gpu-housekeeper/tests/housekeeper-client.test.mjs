@@ -72,7 +72,7 @@ test("maps DSH messages and tools to Strata chat format", async () => {
   assert.equal(payload.tools[0].function.name, "read");
 });
 
-test("defaults the generation budget to the context window minus a compaction reserve", async () => {
+test("reserves at most a quarter of the context for generation by default", async () => {
   // With neither per-request nor configured maxTokens, the default leaves room
   // for prompt messages and compaction headroom: DSH compaction requires
   // messageBudget = contextWindow - maxTokens to exceed its headroomTokens.
@@ -80,7 +80,9 @@ test("defaults the generation budget to the context window minus a compaction re
     { model: "qwen4", messages: [] },
     { contextWindow: 262144 }
   );
-  assert.equal(defaulted.max_tokens, 262144 - 98304);
+  assert.equal(defaulted.max_tokens, 65536);
+  const smaller = await buildOpenAiPayload({ model: "qwen4", messages: [] }, { contextWindow: 131072 });
+  assert.equal(smaller.max_tokens, 32768);
 
   // A configured maxTokens is honored (it wins over the reserve default).
   const configured = await buildOpenAiPayload(
