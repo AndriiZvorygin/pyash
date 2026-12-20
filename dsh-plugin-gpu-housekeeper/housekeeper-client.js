@@ -159,7 +159,7 @@ function openAiMessage(message, images) {
   return result;
 }
 
-export async function buildOpenAiPayload(options, { defaultMaxTokens, attachments } = {}) {
+export async function buildOpenAiPayload(options, { defaultMaxTokens, contextWindow, attachments } = {}) {
   const messages = [];
   if (typeof options.system === "string" && options.system.length > 0
       && !options.messages?.some((message) => message.role === "system")) {
@@ -197,8 +197,17 @@ export async function buildOpenAiPayload(options, { defaultMaxTokens, attachment
     }));
   }
   if (options.temperature !== undefined) payload.temperature = options.temperature;
-  if (options.maxTokens !== undefined || defaultMaxTokens !== undefined) {
-    payload.max_tokens = options.maxTokens ?? defaultMaxTokens;
+  // The generation budget defaults to the full context window so a large tool
+  // call is never truncated by an arbitrary cap below the context. An explicit
+  // per-request maxTokens can lower it; the default is guaranteed to be at
+  // least the context window.
+  const contextFloor = Number.isFinite(contextWindow) && contextWindow > 0 ? contextWindow : 0;
+  const configuredMax = Number.isFinite(defaultMaxTokens) && defaultMaxTokens > 0 ? defaultMaxTokens : 0;
+  const effectiveMax = options.maxTokens !== undefined
+    ? options.maxTokens
+    : Math.max(configuredMax, contextFloor);
+  if (effectiveMax > 0) {
+    payload.max_tokens = effectiveMax;
   }
   if (options.stop?.length) payload.stop = options.stop;
   if (options.reasoningEffort !== undefined) {

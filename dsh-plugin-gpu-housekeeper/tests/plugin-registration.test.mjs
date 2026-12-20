@@ -27,7 +27,9 @@ test("registers the qwen4 pool alias with a 12 GiB-host-compatible admission def
   });
   assert.equal(config.model, "qwen4");
   assert.equal(config.contextWindow, 262144);
-  assert.equal(config.maxTokens, 8192);
+  // maxTokens is optional; when unset the generation budget defaults to the
+  // context window (enforced in buildOpenAiPayload), not an arbitrary cap.
+  assert.equal(config.maxTokens, undefined);
   assert.equal(config.vramRequiredMb, 10000);
 
   apply(ctx, config);
@@ -42,6 +44,7 @@ test("registers the qwen4 pool alias with a 12 GiB-host-compatible admission def
   }]);
   const model = await registration.adapter.resolveModel("pyash-gpu-housekeeper", "qwen4");
   assert.equal(model.context.contextWindow, 262144);
+  assert.equal(model.defaultMaxTokens, 262144);
   assert.deepEqual(model.inputModalities, ["text", "image"]);
   assert.equal(model.reasoning.defaultEffort, "high");
   assert.equal(registration.adapter.providerRetryPolicy("pyash-gpu-housekeeper").maxRetries, 0);

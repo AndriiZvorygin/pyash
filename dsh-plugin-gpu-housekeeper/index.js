@@ -15,7 +15,10 @@ export const Config = Schema.object({
   // host pins such as `qwen4-swac`, which the Housekeeper places on that host.
   models: Schema.array(Schema.string()).default([]),
   contextWindow: Schema.number().default(262144),
-  maxTokens: Schema.number().default(8192),
+  // Optional. When unset, the generation budget defaults to the full context
+  // window (enforced in buildOpenAiPayload), so max_tokens is never an
+  // arbitrary cap below the context. A per-request maxTokens can still lower it.
+  maxTokens: Schema.number(),
   vramRequiredMb: Schema.number().default(10000),
   requestTimeoutMs: Schema.number().default(3600000)
 });
@@ -84,7 +87,7 @@ class GpuHousekeeperAdapter extends LlmAdapter {
       description: "Text, image, and tool-call requests run as durable Strata jobs through Pyash GPU Housekeeper.",
       inputModalities: ["text", "image"],
       context: { contextWindow: this.config.contextWindow },
-      defaultMaxTokens: this.config.maxTokens,
+      defaultMaxTokens: this.config.maxTokens ?? this.config.contextWindow,
       reasoning: {
         efforts: [
           { id: "off", name: "Off" },
@@ -108,6 +111,7 @@ class GpuHousekeeperAdapter extends LlmAdapter {
     try {
       const payload = await buildOpenAiPayload(options, {
         defaultMaxTokens: this.config.maxTokens,
+        contextWindow: this.config.contextWindow,
         attachments: this.attachments
       });
       yield* streamAndWait({

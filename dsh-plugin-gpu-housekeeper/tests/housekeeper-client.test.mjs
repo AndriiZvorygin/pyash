@@ -40,6 +40,30 @@ test("maps DSH messages and tools to Strata chat format", async () => {
   assert.equal(payload.tools[0].function.name, "read");
 });
 
+test("guarantees the default generation budget is at least the context window", async () => {
+  // With no per-request maxTokens, the default is clamped up to the context
+  // window even when the configured default is smaller.
+  const clamped = await buildOpenAiPayload(
+    { model: "qwen4", messages: [] },
+    { defaultMaxTokens: 8192, contextWindow: 262144 }
+  );
+  assert.equal(clamped.max_tokens, 262144);
+
+  // An explicit per-request maxTokens can still lower it below the window.
+  const lowered = await buildOpenAiPayload(
+    { model: "qwen4", messages: [], maxTokens: 1024 },
+    { defaultMaxTokens: 8192, contextWindow: 262144 }
+  );
+  assert.equal(lowered.max_tokens, 1024);
+
+  // Without a context window, the configured default passes through unchanged.
+  const plain = await buildOpenAiPayload(
+    { model: "qwen4", messages: [] },
+    { defaultMaxTokens: 4096 }
+  );
+  assert.equal(plain.max_tokens, 4096);
+});
+
 test("reconstructs text, reasoning, tool calls, usage, and finish", () => {
   const chunks = chunksFromResponse({
     choices: [{
