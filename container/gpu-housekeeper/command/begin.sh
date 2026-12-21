@@ -84,5 +84,45 @@ if [[ "$network_migration_needed" == "true" ]]; then
   docker compose "${COMPOSE_ENV_ARGS[@]}" -p gpu-housekeeper -f "$COMPOSE_FILE" down
 fi
 
-docker compose "${COMPOSE_ENV_ARGS[@]}" -p gpu-housekeeper -f "$COMPOSE_FILE" up -d --build --remove-orphans
+glimmer_registered=false
+if [[ -f "$HOUSEKEEPER_ENV_FILE" ]]; then
+  glimmer_registered="$(python3 - "$HOUSEKEEPER_ENV_FILE" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+raw = None
+for line in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
+  value = line.strip()
+  if value.startswith("export "):
+    value = value[7:].lstrip()
+  if not value or value.startswith("#") or "=" not in value:
+    continue
+  key, raw_value = value.split("=", 1)
+  if key.strip() == "GPU_HOUSEKEEPER_RUNTIME_REGISTRY":
+    raw = raw_value.strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in {"'", '"'}:
+      raw = raw[1:-1]
+    break
+
+if raw is None:
+  print("false")
+else:
+  registry = json.loads(raw)
+  print(str(any(
+    isinstance(item, dict) and str(item.get("runtimeName", "")).lower() == "glimmer"
+    for item in registry
+  )).lower())
+PY
+)"
+fi
+
+if [[ "$glimmer_registered" == "true" ]]; then
+  echo "recreating configured Glimmer container without starting it"
+  docker compose "${COMPOSE_ENV_ARGS[@]}" -p gpu-housekeeper -f "$COMPOSE_FILE" \
+    --profile managed-runtimes create --force-recreate --pull never --no-build glimmer
+fi
+
+docker compose "${COMPOSE_ENV_ARGS[@]}" -p gpu-housekeeper -f "$COMPOSE_FILE" \
+  up -d --build --force-recreate --remove-orphans
 echo "gpu-housekeeper service started"

@@ -27,7 +27,8 @@ test("registers the qwen4 pool alias with a 12 GiB-host-compatible admission def
   });
   assert.equal(config.model, "qwen4");
   assert.equal(config.contextWindow, 262144);
-  assert.equal(config.llmContextWindow, 32768);
+  assert.equal(config.llmContextWindow, 262144);
+  assert.equal(config.contextWindow - config.llmContextWindow / 4 - 65536, 131072);
   // maxTokens is optional; when unset the generation budget defaults to the
   // context window (enforced in buildOpenAiPayload), not an arbitrary cap.
   assert.equal(config.maxTokens, undefined);
@@ -147,8 +148,9 @@ test("resolves llm as a capability-filtered generic chat pool", async () => {
 
   const resolved = await adapter.resolveModel("pyash-gpu-housekeeper", "llm");
   assert.equal(resolved.id, "llm");
-  assert.equal(resolved.context.contextWindow, 32768);
-  assert.equal(resolved.defaultMaxTokens, 8192);
+  assert.equal(resolved.context.contextWindow, 262144);
+  assert.equal(resolved.defaultMaxTokens, 65536);
+  assert.equal(resolved.context.contextWindow - resolved.defaultMaxTokens - 65536, 131072);
   assert.deepEqual(resolved.inputModalities, ["text", "image"]);
   assert.match(resolved.description, /capabilit/i);
 
@@ -186,7 +188,7 @@ test("submits the configured generic pool context requirement", async () => {
       llm: { registerAdapter: (_providers, value) => { adapter = value; return () => {}; } },
       effect: (effect) => effect()
     };
-    apply(ctx, Config({ managerUrl: "http://housekeeper.test", llmContextWindow: 65536 }));
+    apply(ctx, Config({ managerUrl: "http://housekeeper.test", llmContextWindow: 262144 }));
     for await (const _chunk of adapter.stream({
       provider: "pyash-gpu-housekeeper",
       model: "llm",
@@ -199,7 +201,7 @@ test("submits the configured generic pool context requirement", async () => {
   assert.equal(submitted.jobSpec.kind, "llm-chat");
   assert.deepEqual(submitted.jobSpec.poolRequirements, {
     capabilities: ["text", "tools"],
-    contextLength: 65536
+    contextLength: 262144
   });
-  assert.equal(submitted.jobSpec.payload.max_tokens, 16384);
+  assert.equal(submitted.jobSpec.payload.max_tokens, 65536);
 });

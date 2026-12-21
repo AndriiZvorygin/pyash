@@ -2661,6 +2661,18 @@ def local_route_state(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str,
       job = qwen4_pool_job_for_llama_cpp(job, advertised)
       runtime_name = normalize_text(job.get("runtimeName")).lower()
       qwen4_local_model = advertised
+  if (
+    runtime_name == "strata"
+    and normalize_text(host_strata_model_target(job)).lower() == normalize_text(host_id).lower()
+    and runtime_name not in runtime_registry
+  ):
+    advertised = qwen4_pool_llama_cpp_model(runtime_registry)
+    if advertised:
+      # A host pin may target a host whose exact Qwen4 variant is served by
+      # llama.cpp rather than Strata.
+      job = qwen4_pool_job_for_llama_cpp(job, advertised)
+      runtime_name = normalize_text(job.get("runtimeName")).lower()
+      qwen4_local_model = advertised
   if runtime_name not in runtime_registry:
     return {
       "hostId": host_id,
@@ -3124,10 +3136,13 @@ def peer_route_candidate(
   if isinstance(observed, dict):
     record_peer_qwen4_model(peer_host_id, observed.get("model"))
   runtime = next((item for item in runtimes if normalize_text(item.get("runtimeName")).lower() == runtime_name), None)
-  if not isinstance(runtime, dict) and is_logical_qwen4_pool_job(job):
+  host_pin_target = normalize_text(host_strata_model_target(job)).lower()
+  if not isinstance(runtime, dict) and (
+    is_logical_qwen4_pool_job(job) or host_pin_target == normalize_text(peer_host_id).lower()
+  ):
     # The Qwen4 pool is runtime-independent: a peer that does not advertise the
-    # job's runtime can still serve the pool through its llama.cpp model, so
-    # resolve the pool to that exact model and probe the peer as llama.cpp.
+    # job's runtime can still serve the pool through its llama.cpp model. A host
+    # pin uses this fallback only on its explicitly selected host.
     advertised = qwen4_pool_llama_cpp_model(runtimes)
     if advertised:
       candidate_job = qwen4_pool_job_for_llama_cpp(job, advertised)
@@ -4594,7 +4609,10 @@ def forward_job_to_peer(payload: Dict[str, Any], job: Dict[str, Any], route: Dic
       normalize_text(selected.get("runtimeName")),
       normalize_text(selected.get("resolvedModel") or selected.get("modelName"))
     )
-  elif is_logical_qwen4_pool_job(job) and normalize_text(selected.get("runtimeName")).lower() == QWEN4_POOL_RUNTIME:
+  elif (
+    is_logical_qwen4_pool_job(job)
+    or normalize_text(host_strata_model_target(job)).lower() == normalize_text(selected.get("hostId")).lower()
+  ) and normalize_text(selected.get("runtimeName")).lower() == QWEN4_POOL_RUNTIME:
     forwarded_job = qwen4_pool_job_for_llama_cpp(
       job,
       normalize_text(selected.get("resolvedModel"))
@@ -5255,9 +5273,12 @@ def submit_job(
       job["llmPoolRequestDigest"] = llm_pool_digest
       profile_name = normalize_text(job.get("profileName"))
       runtime_name = normalize_text(job.get("runtimeName"))
-    elif qwen4_pool_job and normalize_text(selected.get("runtimeName")).lower() == QWEN4_POOL_RUNTIME:
-      # The Qwen4 pool is runtime-independent, so a llama.cpp host executes the
-      # job with its own exact model instead of the Strata envelope.
+    elif (
+      qwen4_pool_job
+      or normalize_text(host_strata_model_target(job)).lower() == selected_host.lower()
+    ) and normalize_text(selected.get("runtimeName")).lower() == QWEN4_POOL_RUNTIME:
+      # The Qwen4 pool and host pins use a llama.cpp host's exact model rather
+      # than keeping a Strata envelope for a runtime the host does not manage.
       job = qwen4_pool_job_for_llama_cpp(
         job,
         normalize_text(selected.get("resolvedModel"))

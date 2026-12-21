@@ -16,9 +16,9 @@ export const Config = Schema.object({
   // host pins such as `qwen4-swac`, which the Housekeeper places on that host.
   models: Schema.array(Schema.string()).default([]),
   contextWindow: Schema.number().default(262144),
-  // The generic pool uses a conservative shared context budget so runtimes
-  // with smaller windows remain eligible; exact qwen4 keeps the existing window.
-  llmContextWindow: Schema.number().default(32768),
+  // Generic pool context must leave DSH's 65536-token compaction headroom in
+  // addition to the default completion allowance; keep it aligned with qwen4.
+  llmContextWindow: Schema.number().default(262144),
   // Optional override for the completion allowance reserved by DSH.
   maxTokens: Schema.number(),
   vramRequiredMb: Schema.number().default(10000),

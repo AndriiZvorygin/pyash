@@ -8887,6 +8887,20 @@ class HousekeeperQwen4PoolRuntimeTests(unittest.TestCase):
       }
     }
 
+  def qwen4_host_pin_job(self, host_id):
+    alias = f"qwen4-{host_id}"
+    return {
+      "runtimeName": "strata",
+      "profileName": alias,
+      "modelAlias": alias,
+      "targetHostId": host_id,
+      "jobSpec": {
+        "kind": "strata-chat",
+        "resourceRequest": {"vramRequiredMb": 10000},
+        "payload": {"model": alias, "messages": [{"role": "user", "content": "hello"}]}
+      }
+    }
+
   def llama_registry(self, model):
     return {
       "llama.cpp": {
@@ -8902,6 +8916,19 @@ class HousekeeperQwen4PoolRuntimeTests(unittest.TestCase):
          patch.object(server, "capacity_plan_for_job", return_value={"decision": "fits"}), \
          patch.object(server, "local_execution_slot_busy", return_value=False):
       state = server.local_route_state(self.qwen4_job(), self.llama_registry(self.LLAMA_MODEL), "mriczo")
+
+    self.assertTrue(state["available"])
+    self.assertEqual(state["runtimeName"], "llama.cpp")
+    self.assertEqual(state["resolvedModel"], self.LLAMA_MODEL)
+
+  def test_local_llama_cpp_runtime_serves_a_local_qwen4_host_pin(self):
+    telemetry = {"available": True, "devices": [{"deviceId": "gpu0", "vramFreeMb": 40000}]}
+    with patch.object(server, "parse_nvidia_smi", return_value=telemetry), \
+         patch.object(server, "capacity_plan_for_job", return_value={"decision": "fits"}), \
+         patch.object(server, "local_execution_slot_busy", return_value=False):
+      state = server.local_route_state(
+        self.qwen4_host_pin_job("mriczo"), self.llama_registry(self.LLAMA_MODEL), "mriczo"
+      )
 
     self.assertTrue(state["available"])
     self.assertEqual(state["runtimeName"], "llama.cpp")
@@ -8983,6 +9010,17 @@ class HousekeeperQwen4PoolRuntimeTests(unittest.TestCase):
     responses = iter([self.peer_snapshot(self.LLAMA_MODEL), {"feasible": True, "decision": "fits"}])
     with patch.object(server, "peer_request_json", lambda *_args, **_kwargs: next(responses)):
       candidate = server.peer_route_candidate("swac", "http://swac:8082", self.qwen4_job())
+
+    self.assertTrue(candidate["available"])
+    self.assertEqual(candidate["runtimeName"], "llama.cpp")
+    self.assertEqual(candidate["resolvedModel"], self.LLAMA_MODEL)
+
+  def test_peer_llama_cpp_runtime_serves_a_pinned_qwen4_host(self):
+    responses = iter([self.peer_snapshot(self.LLAMA_MODEL), {"feasible": True, "decision": "fits"}])
+    with patch.object(server, "peer_request_json", lambda *_args, **_kwargs: next(responses)):
+      candidate = server.peer_route_candidate(
+        "swac", "http://swac:18886", self.qwen4_host_pin_job("swac")
+      )
 
     self.assertTrue(candidate["available"])
     self.assertEqual(candidate["runtimeName"], "llama.cpp")
@@ -9114,6 +9152,43 @@ class HousekeeperQwen4PoolRuntimeTests(unittest.TestCase):
     # The peer validates modelRoutingName against Strata aliases only.
     self.assertNotIn("modelRoutingName", body)
 
+  def test_forwarded_qwen4_host_pin_uses_the_peer_llama_cpp_envelope(self):
+    payload = {
+      "handleId": "qwen4-host-pin-forward",
+      **self.qwen4_host_pin_job("swac"),
+      "routing": {"originHostId": "mriczo", "forwardDepth": 0, "visitedHosts": ["mriczo"]}
+    }
+    job = {
+      "remoteJobId": "qwen4-host-pin-forward", **payload,
+      "status": "queued", "source": {"hostId": "mriczo"}
+    }
+    route = {
+      "selected": {
+        "hostId": "swac", "url": "http://swac:18886", "runtimeName": "llama.cpp",
+        "deviceId": "gpu0", "resolvedModel": self.LLAMA_MODEL, "available": True,
+        "immediate": True, "score": 30
+      },
+      "selectionPolicy": "explicit-target"
+    }
+    captured = {}
+
+    def submit(_url, body, **_kwargs):
+      captured["body"] = body
+      return {"accepted": True, "remoteJobId": "job-peer-pin"}
+
+    with patch.object(server, "peer_submit_request_json", side_effect=submit), \
+         patch.object(server, "persist_durable_job"):
+      result = server.forward_job_to_peer(payload, job, route)
+
+    self.assertTrue(result["accepted"])
+    body = captured["body"]
+    self.assertEqual(body["runtimeName"], "llama.cpp")
+    self.assertEqual(body["jobSpec"]["kind"], "llama.cpp-chat")
+    self.assertEqual(body["jobSpec"]["payload"]["model"], self.LLAMA_MODEL)
+    self.assertEqual(body["profileName"], self.LLAMA_MODEL)
+    self.assertEqual(body["targetHostId"], "swac")
+    self.assertNotIn("modelRoutingName", body)
+
   def test_selection_rewrites_qwen4_pool_job_for_llama_cpp_dispatch(self):
     payload = {
       "handleId": "qwen4-pool-llama",
@@ -9134,6 +9209,40 @@ class HousekeeperQwen4PoolRuntimeTests(unittest.TestCase):
       "candidates": [],
       "forwarded": False,
       "selectionPolicy": "qwen4-pool-immediate"
+    }
+    with patch.object(server, "select_route", return_value=route), \
+         patch.object(server, "persist_durable_job"), \
+         patch.object(server, "configured_peers", return_value={}):
+      result = server.submit_job(payload, self.llama_registry(self.LLAMA_MODEL), "mriczo")
+
+    self.assertTrue(result["accepted"])
+    job = server._JOBS[result["remoteJobId"]]
+    self.assertEqual(job["runtimeName"], "llama.cpp")
+    self.assertEqual(job["jobSpec"]["kind"], "llama.cpp-chat")
+    self.assertEqual(job["jobSpec"]["payload"]["model"], self.LLAMA_MODEL)
+    self.assertEqual(job["profileName"], self.LLAMA_MODEL)
+    self.assertEqual(job["resolvedModel"], self.LLAMA_MODEL)
+
+  def test_selection_rewrites_local_qwen4_host_pin_for_llama_cpp_dispatch(self):
+    payload = {
+      "handleId": "qwen4-host-pin-local",
+      "runtimeName": "strata",
+      "profileName": "qwen4-mriczo",
+      "jobSpec": {
+        "kind": "strata-chat",
+        "resourceRequest": {"vramRequiredMb": 10000},
+        "payload": {"model": "qwen4-mriczo", "messages": [{"role": "user", "content": "hello"}]}
+      }
+    }
+    route = {
+      "selected": {
+        "hostId": "mriczo", "runtimeName": "llama.cpp", "deviceId": "gpu0",
+        "resolvedModel": self.LLAMA_MODEL, "available": True, "immediate": True,
+        "score": 30, "queueDepth": 0
+      },
+      "candidates": [],
+      "forwarded": False,
+      "selectionPolicy": "explicit-target"
     }
     with patch.object(server, "select_route", return_value=route), \
          patch.object(server, "persist_durable_job"), \

@@ -1,6 +1,6 @@
-# Muse Glimmer migration — plan only, no execution authorized
+# Muse Glimmer migration — bounded implementation record
 
-Plan only. Do not deploy, stop services, download weights, build runtimes, or delete data under this plan. Obtain separate operator approval per host and before any cutover. Follow [Strata retirement](strata-retirement.md) for fleet sequencing and the [SWAC](swac-qwen4.md) / [Mac Studio](macstudio-qwen4.md) plans for per-host governance.
+This record covers the bounded Mriczo canary and warm-residency changes explicitly authorized on 2026-12-21. It does not authorize Qwen4 retirement or a full production cutover. Changes to other hosts still require their own approval; follow [Strata retirement](strata-retirement.md) for fleet sequencing and the [SWAC](swac-qwen4.md) / [Mac Studio](macstudio-qwen4.md) plans for per-host governance.
 
 ## 0. What is being migrated, and the runtime blocker
 
@@ -37,7 +37,7 @@ Use pinned revisions, not floating heads. Primary: `meta-models/Muse-Glimmer-1.5
 
 ## 4. Wire the Housekeeper profile (switchable, additive)
 
-Mriczo serves llama.cpp from the `llamampere-qwen4` container (`GPU_HOUSEKEEPER_LLAMACPP_CONTAINER`, `RUNTIME_URL=http://llamampere-qwen4:8082`). Register Glimmer as a **second** model/profile with its own `MODEL_ID`/alias, port, and `VRAM_REQUIRED_MB`; do **not** remove the Qwen4 registration. Encode `ARGS` literally: `--host 127.0.0.1 --port <port> --alias <GLIMMER_ID> -m <model> --mmproj <projector> --model-draft <dflash> --spec-type draft-dflash2 --spec-draft-n-max 15 -ngl 999 -fa on`. Add `-ctk q4_1 -ctv q4_1 --cache-type-k-swa f16 --cache-type-v-swa f16` only after #35154 lands and the build's CUDA FA quants include `q4_1-q4_1`. Set `CONTEXT_LENGTH` conservatively, `VRAM_REQUIRED_MB` = weights + drafter + mmproj + KV + headroom validated against measured peak, `READY_TIMEOUT_SEC=60`, one slot, `KEEP_WARM=false` initially. Follow the Mriczo container/compose pattern as in [SWAC](swac-qwen4.md) §3.
+Mriczo serves llama.cpp from the `llamampere-qwen4` container (`GPU_HOUSEKEEPER_LLAMACPP_CONTAINER`, `RUNTIME_URL=http://llamampere-qwen4:8082`). Register Glimmer as a **second** model/profile with its own `MODEL_ID`/alias, port, and `VRAM_REQUIRED_MB`; do **not** remove the Qwen4 registration. Encode `ARGS` literally: `--host 127.0.0.1 --port <port> --alias <GLIMMER_ID> -m <model> --mmproj <projector> --model-draft <dflash> --spec-type draft-dflash2 --spec-draft-n-max 15 -ngl 999 -fa on`. Add `-ctk q4_1 -ctv q4_1 --cache-type-k-swa f16 --cache-type-v-swa f16` only after #35154 lands and the build's CUDA FA quants include `q4_1-q4_1`. Set `CONTEXT_LENGTH` conservatively, `VRAM_REQUIRED_MB` = weights + drafter + mmproj + KV + headroom validated against measured peak, `READY_TIMEOUT_SEC=60`, one slot. The original canary started with `KEEP_WARM=false`; the subsequently approved Glimmer warm policy is recorded in §12. Follow the Mriczo container/compose pattern as in [SWAC](swac-qwen4.md) §3.
 
 ## 5. Gate the canary and prove recovery
 
@@ -127,8 +127,9 @@ text canary, no Qwen4 retirement. What was built and verified:
   applied` both times); the DSH process remained running, so xhigh is now the
   loaded default without a process restart.
 
-Still pending: DFlash-2 decode-rate comparison, image/video modalities, and any
-replacement decision (none authorized).
+At this stage of the initial canary, DFlash-2 decode-rate comparison,
+image/video modalities, and any replacement decision remained pending; later
+results are recorded in §12.
 
 ## 10. Long-context correction — 2026-12-21
 
@@ -170,3 +171,46 @@ replacement decision (none authorized).
 - Qwen4 was displaced by Housekeeper admission, not manually unloaded. After
   Glimmer's idle discharge, Qwen4 was restored through Housekeeper
   `/runtime/begin`; mriczo verified it running/loaded with an idle queue.
+
+## 12. Approved warm residency and KV comparison — 2026-12-21
+
+- The operator approved switching Mriczo's keep-warm residency to Glimmer while
+  retaining Qwen4 on SWAC. Mriczo's private environment now keeps Glimmer warm
+  and does not keep its local Qwen llama.cpp runtime warm. The queue was idle
+  before each Housekeeper deployment; no model was manually unloaded. After
+  managed jobs, Glimmer remained loaded on Mriczo while the local Qwen runtime
+  remained stopped. SWAC's Qwen4 stayed loaded and unchanged.
+- Runtime and DSH admission are aligned at 262,144 tokens. The final Glimmer
+  command uses `--cache-type-k q8_0 --cache-type-v q8_0` and keeps the
+  multimodal projector on GPU. A 1,048,576-token trial failed during startup
+  with repeated CUDA OOMs allocating a 2.1-GiB compute buffer; it was reverted
+  and not left deployed.
+- A separate Q8-plus-CPU-projector trial at 262K reduced VRAM further but was
+  rejected for image latency. The final Q8-only measurements were:
+
+  | Mode | VRAM | Text generation | Image prefill | Image generation |
+  | --- | ---: | ---: | ---: | ---: |
+  | FP16 KV, GPU projector baseline | 22,937 MB | 83.75 tok/s | 308.43 tok/s | 92.29 tok/s |
+  | Q8 K/V, GPU projector | 21,467–21,495 MB | 67.5 / 82.2 / 109.2 tok/s (median 82.2) | 282.22 tok/s | 92.42 tok/s |
+  | Q8 K/V, CPU projector offload | 19,589 MB | 82.26 tok/s (one sample) | 17.20 tok/s | 90.59 tok/s |
+
+  Q8-only saves about 1.4 GiB against the FP16 baseline; the text samples vary
+  with DFlash acceptance. Image generation matched baseline, with about 9%
+  slower prefill. CPU projector offload made image prefill about 18 times
+  slower, so `--no-mmproj-offload` is not retained.
+- Live capability checks: the generic `llm` text and image pool selected Glimmer
+  under `llm-expected-latency`; the image answer was `Red`. The explicit
+  `qwen4-swac` tool route selected SWAC's exact Qwen4 llama.cpp model and
+  returned the requested `QWEN4_ROUTE_OK` tool call. A host-pin routing defect
+  was fixed so a Qwen4 host pin can resolve to the target's llama.cpp runtime
+  when that host does not advertise Strata.
+- Deployment hardening: during a drained Housekeeper deployment, `begin.sh`
+  recreates only the configured Glimmer profile container without starting it,
+  then force-recreates the Housekeeper service. The force-recreate ensures
+  config-only deployments actually restart the drained service and resume
+  dispatch. The updated Housekeeper deploy completed successfully on idle
+  Mriczo.
+- Validation: `npm run test:gpu-housekeeper` passed 429 tests; the DSH adapter
+  suite passed 20/20. The live DSH plugin was recomposed (`application: applied`)
+  and its Config schema reports `llmContextWindow=262144`. No Qwen4 retirement,
+  video test, or full cutover was performed.

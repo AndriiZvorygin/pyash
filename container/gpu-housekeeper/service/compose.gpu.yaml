@@ -81,6 +81,10 @@ services:
       - "8083"
       - --ctx-size
       - "262144"
+      - --cache-type-k
+      - q8_0
+      - --cache-type-v
+      - q8_0
       - --n-gpu-layers
       - all
       - --parallel
