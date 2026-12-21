@@ -122,9 +122,10 @@ text canary, no Qwen4 retirement. What was built and verified:
   `enable_thinking=false` are ignored by this build (no thinking-off switch
   exists). The DSH route now defaults to `xhigh` for both Glimmer and Qwen4;
   it exposes Glimmer's supported `low`/`medium`/`high`/`xhigh` choices and maps
-  its selected effort into `chat_template_kwargs.reasoning_effort`. The already
-  running DSH process was not restarted, so its loaded adapter still has the
-  prior default until the next authorized reload.
+  its selected effort into `chat_template_kwargs.reasoning_effort`. The live
+  plugin manager applied a disable/enable cycle for this adapter (`application:
+  applied` both times); the DSH process remained running, so xhigh is now the
+  loaded default without a process restart.
 
 Still pending: DFlash-2 decode-rate comparison, image/video modalities, and any
 replacement decision (none authorized).
