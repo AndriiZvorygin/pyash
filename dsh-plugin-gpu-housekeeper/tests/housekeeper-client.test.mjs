@@ -72,6 +72,24 @@ test("maps DSH messages and tools to Strata chat format", async () => {
   assert.equal(payload.tools[0].function.name, "read");
 });
 
+test("routes Glimmer reasoning effort through its chat-template controls", async () => {
+  const glimmer = await buildOpenAiPayload({
+    model: "glimmer",
+    messages: [],
+    reasoningEffort: "xhigh"
+  });
+  assert.deepEqual(glimmer.chat_template_kwargs, { reasoning_effort: "xhigh" });
+  assert.equal(glimmer.reasoning_effort, undefined);
+
+  const qwen4 = await buildOpenAiPayload({
+    model: "qwen4",
+    messages: [],
+    reasoningEffort: "xhigh"
+  });
+  assert.equal(qwen4.reasoning_effort, "xhigh");
+  assert.equal(qwen4.chat_template_kwargs, undefined);
+});
+
 test("reserves at most a quarter of the context for generation by default", async () => {
   // With neither per-request nor configured maxTokens, the default leaves room
   // for prompt messages and compaction headroom: DSH compaction requires

@@ -120,9 +120,29 @@ text canary, no Qwen4 retirement. What was built and verified:
   `high` (256), `xhigh` (512), default **`xhigh`**. It must be passed through
   `chat_template_kwargs`; the OpenAI-top-level `reasoning_effort` and
   `enable_thinking=false` are ignored by this build (no thinking-off switch
-  exists). DSH-routed glimmer jobs should set an explicit modest effort (e.g.
-  `low` or `medium`) so short answers are not starved by the 512-token default
-  reasoning budget.
+  exists). The DSH route now defaults to `xhigh` for both Glimmer and Qwen4;
+  it exposes Glimmer's supported `low`/`medium`/`high`/`xhigh` choices and maps
+  its selected effort into `chat_template_kwargs.reasoning_effort`. The already
+  running DSH process was not restarted, so its loaded adapter still has the
+  prior default until the next authorized reload.
 
 Still pending: DFlash-2 decode-rate comparison, image/video modalities, and any
 replacement decision (none authorized).
+
+## 10. Long-context correction — 2026-12-21
+
+- The first live configuration used `--ctx-size 32768`, below the plugin's
+  advertised 262,144-token context. A 131,063-token prompt failed with
+  `request exceeds available context size (32768)`.
+- Updated the `glimmer` compose service to `--ctx-size 262144`, matching DSH's
+  advertised window. GGUF metadata declares 1,048,576 context tokens; the
+  24-GiB RTX 3090 measurement showed the 262,144-token runtime using
+  22,909 MiB total (1,216 MiB free with baseline system usage).
+- Housekeeper canary `job-991c188066b4` passed after the context change:
+  `n_ctx_slot=262144`, model loaded, and response exactly `GLIMMER_OK` using
+  `chat_template_kwargs.reasoning_effort="low"` (31 completion tokens).
+  No 131k-token prompt was replayed; allocating the full 262k context and the
+  short managed completion verified startup and the corrected runtime limit.
+- The canary was submitted to mriczo through Housekeeper. After the idle reaper
+  discharged Glimmer, Qwen4 was restored with Housekeeper `/runtime/begin` and
+  verified running/loaded; mriczo's queue returned to idle.

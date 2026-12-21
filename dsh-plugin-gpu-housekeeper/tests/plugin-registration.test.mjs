@@ -49,7 +49,7 @@ test("registers the qwen4 pool alias with a 12 GiB-host-compatible admission def
   assert.ok(35948 < pressureBudget);
   assert.equal(pressureBudget, 131072);
   assert.deepEqual(model.inputModalities, ["text", "image"]);
-  assert.equal(model.reasoning.defaultEffort, "high");
+  assert.equal(model.reasoning.defaultEffort, "xhigh");
   assert.equal(registration.adapter.providerRetryPolicy("pyash-gpu-housekeeper").maxRetries, 0);
   cleanup();
 });
@@ -78,7 +78,7 @@ test("serves the pool plus host pins as selectable models", async () => {
   const pinned = await adapter.resolveModel("pyash-gpu-housekeeper", "qwen4-swac");
   assert.equal(pinned.id, "qwen4-swac");
   assert.equal(pinned.name, "qwen4-swac (pinned)");
-  assert.equal(pinned.reasoning.defaultEffort, "high");
+  assert.equal(pinned.reasoning.defaultEffort, "xhigh");
 });
 
 test("refuses model ids that are not the pool or a host pin", async () => {
@@ -122,4 +122,6 @@ test("serves glimmer as a selectable model routed to the glimmer runtime", async
 
   const resolved = await adapter.resolveModel("pyash-gpu-housekeeper", "glimmer");
   assert.equal(resolved.id, "glimmer");
+  assert.equal(resolved.reasoning.defaultEffort, "xhigh");
+  assert.deepEqual(resolved.reasoning.efforts.map((effort) => effort.id), ["low", "medium", "high", "xhigh"]);
 });

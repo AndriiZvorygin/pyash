@@ -80,7 +80,7 @@ services:
       - --port
       - "8083"
       - --ctx-size
-      - "32768"
+      - "262144"
       - --n-gpu-layers
       - all
       - --parallel

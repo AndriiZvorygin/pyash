@@ -12,7 +12,9 @@ The image builds llama.cpp pinned at
 
 - NVIDIA driver new enough for CUDA 12 (525+), tested on 580.x.
 - Docker with the NVIDIA container runtime (`--gpus all` works).
-- ~21 GB of VRAM for the INT4 model + projector + DFlash drafter at moderate context.
+- ~22.5 GB of free VRAM for the INT4 model + projector + DFlash drafter at the
+  configured 262,144-token context; the 24 GB RTX 3090 can run it, but leave
+  competing GPU models unloaded.
 - The official GGUF files (~19 GB total):
   `Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf`, `mmproj-Muse-Glimmer-1.5-30B-INT4.gguf`,
   and optionally `dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf` (speculative drafter).
@@ -44,7 +46,7 @@ docker run --rm --gpus all -p 8083:8083 \
   --spec-type draft-dflash2 \
   --alias muse-glimmer \
   --host 0.0.0.0 --port 8083 \
-  --ctx-size 32768 --n-gpu-layers all --parallel 1 \
+  --ctx-size 262144 --n-gpu-layers all --parallel 1 \
   --flash-attn on --no-webui
 ```
 

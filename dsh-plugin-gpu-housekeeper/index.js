@@ -85,6 +85,19 @@ class GpuHousekeeperAdapter extends LlmAdapter {
     if (provider !== PROVIDER || !routableModels(this.config).includes(model)) {
       throw new LlmError(`Unsupported Housekeeper model route: ${provider}/${model}`, "UNKNOWN_MODEL");
     }
+    const efforts = model === GLIMMER_MODEL
+      ? [
+          { id: "low", name: "Low" },
+          { id: "medium", name: "Medium" },
+          { id: "high", name: "High" },
+          { id: "xhigh", name: "Extra high" }
+        ]
+      : [
+          { id: "off", name: "Off" },
+          { id: "low", name: "Low" },
+          { id: "high", name: "High" },
+          { id: "xhigh", name: "Extra high" }
+        ];
     return {
       provider,
       id: model,
@@ -93,15 +106,7 @@ class GpuHousekeeperAdapter extends LlmAdapter {
       inputModalities: ["text", "image"],
       context: { contextWindow: this.config.contextWindow },
       defaultMaxTokens: this.config.maxTokens ?? defaultGenerationTokens(this.config.contextWindow),
-      reasoning: {
-        efforts: [
-          { id: "off", name: "Off" },
-          { id: "low", name: "Low" },
-          { id: "high", name: "High" },
-          { id: "xhigh", name: "Extra high" }
-        ],
-        defaultEffort: "high"
-      }
+      reasoning: { efforts, defaultEffort: "xhigh" }
     };
   }
 

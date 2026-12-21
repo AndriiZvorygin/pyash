@@ -234,7 +234,12 @@ export async function buildOpenAiPayload(options, { defaultMaxTokens, contextWin
   }
   if (options.stop?.length) payload.stop = options.stop;
   if (options.reasoningEffort !== undefined) {
-    payload.reasoning_effort = String(options.reasoningEffort);
+    const effort = String(options.reasoningEffort);
+    if (options.model === "glimmer") {
+      payload.chat_template_kwargs = { reasoning_effort: effort };
+    } else {
+      payload.reasoning_effort = effort;
+    }
   }
   return payload;
 }
