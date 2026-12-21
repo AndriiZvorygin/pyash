@@ -189,15 +189,17 @@ results are recorded in §12.
 - A separate Q8-plus-CPU-projector trial at 262K reduced VRAM further but was
   rejected for image latency. The final Q8-only measurements were:
 
-  | Mode | VRAM | Text generation | Image prefill | Image generation |
+  | Mode | VRAM | Text generation | Image prefill | Image-conditioned text decode |
   | --- | ---: | ---: | ---: | ---: |
   | FP16 KV, GPU projector baseline | 22,937 MB | 83.75 tok/s | 308.43 tok/s | 92.29 tok/s |
   | Q8 K/V, GPU projector | 21,467–21,495 MB | 67.5 / 82.2 / 109.2 tok/s (median 82.2) | 282.22 tok/s | 92.42 tok/s |
   | Q8 K/V, CPU projector offload | 19,589 MB | 82.26 tok/s (one sample) | 17.20 tok/s | 90.59 tok/s |
 
   Q8-only saves about 1.4 GiB against the FP16 baseline; the text samples vary
-  with DFlash acceptance. Image generation matched baseline, with about 9%
-  slower prefill. CPU projector offload made image prefill about 18 times
+  with DFlash acceptance. Image-conditioned text decode matched baseline, with
+  about 9% slower prefill. These image measurements are image-input prefill
+  followed by text output; Glimmer does not synthesize images. CPU projector
+  offload made image prefill about 18 times
   slower, so `--no-mmproj-offload` is not retained.
 - Live capability checks: the generic `llm` text and image pool selected Glimmer
   under `llm-expected-latency`; the image answer was `Red`. The explicit
