@@ -308,3 +308,26 @@ results are recorded in §12.
   container command had no explicit proposal-limit flag, a managed canary
   succeeded, `/runtime` reported `contextLength=524288`, and final Mriczo
   status was idle with 23,747/24,576 MB used (378 MB free).
+
+## 17. DFlash proposal maximum 15 A/B at 512K — 2026-12-21
+
+- At 524,288 tokens with Q8 K/V, the same three prompts and 512-token cap ran
+  with `--spec-draft-n-max 15`. Decode rates were 113.75, 129.92, and 107.44
+  tokens/s: median **113.75**, mean **117.04**, range **107.44–129.92 tokens/s**.
+
+  | Job | Prompt / cached tokens | Completion tokens | Prompt tokens/s | Decode tokens/s | Draft / accepted | Finish |
+  | --- | ---: | ---: | ---: | ---: | ---: | --- |
+  | `job-dcad5eb4cc96` | 177 / 145 | 512 | 256.31 | 113.75 | 1,701 / 397 | length |
+  | `job-c3bb3efcd82b` | 174 / 145 | 512 | 255.65 | 129.92 | 1,457 / 412 | length |
+  | `job-7b3395be9eb3` | 173 / 145 | 512 | 245.03 | 107.44 | 1,753 / 390 | length |
+
+- Against the matched default-3 512K median of 94.58 tokens/s, max-15 improved
+  the median by 19.18 tokens/s (**20.3%**). Draft acceptance was 1,003 / 1,582
+  (**63.4%**) at default 3 versus 1,199 / 4,911 (**24.4%**) at max 15.
+- The 512K/max-15 warmup and all three benchmark requests completed without
+  OOM. Housekeeper showed 23,747/24,576 MB used and 378 MB free while loaded;
+  no material VRAM increase was observed. All three benchmark outputs hit the
+  512-token reasoning cap without a visible answer.
+- The max-15 flag was temporary. Restored the original 512K/default-3 runtime
+  through Housekeeper; a managed canary returned `2`, `/runtime` reported
+  `contextLength=524288`, and Mriczo ended idle at 23,747/24,576 MB used.
