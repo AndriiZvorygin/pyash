@@ -4,6 +4,13 @@ from housekeeper_policy import metrics, models, routing
 
 
 class HousekeeperPolicyTests(unittest.TestCase):
+  def test_glimmer_runtime_alias_resolves_to_its_configured_model_id(self):
+    entry = {"openaiModelId": "meta-models/Muse-Glimmer-1.5-30B-INT4-Q4_K"}
+    self.assertEqual(models.resolve_glimmer_model("glimmer", entry), entry["openaiModelId"])
+    self.assertEqual(models.resolve_glimmer_model(entry["openaiModelId"], entry), entry["openaiModelId"])
+    self.assertEqual(models.resolve_glimmer_model("other-model", entry), "other-model")
+    self.assertEqual(models.resolve_glimmer_model("glimmer", {}), "glimmer")
+
   def test_pool_resolution_preserves_provider_id_case_and_rejects_mismatch(self):
     entry = {"modelAliases": {"Pool": "Local-ID"}}
     self.assertEqual(models.resolve_strata_model("pool", "", entry), ("Local-ID", ""))

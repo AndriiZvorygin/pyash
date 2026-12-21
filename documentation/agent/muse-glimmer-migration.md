@@ -147,3 +147,26 @@ replacement decision (none authorized).
 - The canary was submitted to mriczo through Housekeeper. After the idle reaper
   discharged Glimmer, Qwen4 was restored with Housekeeper `/runtime/begin` and
   verified running/loaded; mriczo's queue returned to idle.
+
+## 11. Warm Glimmer admission identity — 2026-12-21
+
+- The DSH route submits the logical model name `glimmer` as both `profileName`
+  and `jobSpec.payload.model`; the running llama.cpp server advertises the
+  configured full model ID `meta-models/Muse-Glimmer-1.5-30B-INT4-Q4_K`. Warm
+  admission compared these strings exactly, so it could mistake a resident
+  model for a cold target and wait for VRAM that it already owned.
+- Added exact alias resolution from `glimmer` to the runtime's configured
+  `openaiModelId`, shared by capacity admission and execution. Explicit other
+  model names remain unchanged, so mismatched requests do not get warm credit.
+- Validation: `npm run test:gpu-housekeeper` passed all 407 tests, and DSH
+  adapter tests passed 17/17. `./housekeeper deploy` applied the change on
+  mriczo after confirming its local queue idle.
+- Live alias test: cold request `job-114b453ab8ca` waited 65.34 s for the safe
+  Qwen4 idle grace, then loaded Glimmer and returned `GLIMMER_ALIAS_OK`. Once
+  Glimmer was resident, `/capacity/preview` for the exact DSH alias returned
+  `fits` with only 1,216 MiB free and `targetProfileLoaded=true`. A second
+  alias request `job-430bda852889` routed as already warm (49.8 ms routing,
+  85.5 ms queue wait, 507.6 ms runtime) and returned `GLIMMER_ALIAS_WARM_OK`.
+- Qwen4 was displaced by Housekeeper admission, not manually unloaded. After
+  Glimmer's idle discharge, Qwen4 was restored through Housekeeper
+  `/runtime/begin`; mriczo verified it running/loaded with an idle queue.

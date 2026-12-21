@@ -9288,6 +9288,34 @@ class HousekeeperGlimmerRuntimeTests(unittest.TestCase):
     self.assertEqual(profile_after["runtimeName"], "glimmer")
     self.assertTrue(profile_after["loaded"])
 
+  def test_execute_glimmer_job_resolves_the_dsh_alias_to_the_runtime_model_id(self):
+    registry = {"glimmer": self.glimmer_entry()}
+    job = {
+      "runtimeName": "glimmer",
+      "profileName": "glimmer",
+      "resolvedModel": self.GLIMMER_MODEL,
+      "jobSpec": {
+        "kind": "glimmer-chat",
+        "payload": {"model": "glimmer", "messages": [{"role": "user", "content": "hello"}]}
+      }
+    }
+    answer = {"choices": [{"message": {"content": "managed glimmer answer"}}]}
+    previous_profile = server._PROFILES.pop(self.GLIMMER_MODEL, None)
+    with patch.object(server, "ensure_runtime_ready"), \
+         patch.object(server, "parse_runtime_status", return_value={"status": "running", "loaded": True}), \
+         patch.object(server, "request_llama_cpp_json", return_value=answer) as request:
+      try:
+        result = server.execute_glimmer_job(job, registry)
+        profile_after = dict(server._PROFILES[self.GLIMMER_MODEL])
+      finally:
+        server._PROFILES.pop(self.GLIMMER_MODEL, None)
+        if previous_profile is not None:
+          server._PROFILES[self.GLIMMER_MODEL] = previous_profile
+
+    self.assertEqual(request.call_args.args[1]["model"], self.GLIMMER_MODEL)
+    self.assertEqual(profile_after["profileName"], self.GLIMMER_MODEL)
+    self.assertEqual(result, answer)
+
   def test_execute_glimmer_job_rejects_the_llama_cpp_kind(self):
     registry = {"glimmer": self.glimmer_entry()}
     job = {
@@ -9320,6 +9348,48 @@ class HousekeeperGlimmerRuntimeTests(unittest.TestCase):
     }, {"glimmer": self.glimmer_entry()})
     self.assertEqual(plan["decision"], "fits")
     self.assertTrue(plan["targetProfileLoaded"])
+
+  def test_capacity_plan_resolves_dsh_glimmer_alias_to_the_loaded_model(self):
+    server.parse_nvidia_smi = lambda: {
+      "available": True,
+      "devices": [{"deviceId": "gpu0", "vramTotalMb": 24576, "vramUsedMb": 23386, "vramFreeMb": 1190}],
+    }
+    server.llama_cpp_model_names = lambda runtime_entry=None: [self.GLIMMER_MODEL]
+    with patch.object(server, "managed_gpu_processes", return_value={
+      "available": True, "runtimes": {"glimmer": {"usedMemoryMb": 22935}}, "unmanagedProcesses": []
+    }):
+      plan = server.capacity_plan_for_job({
+        "runtimeName": "glimmer",
+        "profileName": "glimmer",
+        "jobSpec": {
+          "kind": "glimmer-chat",
+          "resourceRequest": {"vramRequiredMb": 22500},
+          "payload": {"model": "glimmer", "messages": []},
+        },
+      }, {"glimmer": self.glimmer_entry()})
+    self.assertEqual(plan["decision"], "fits")
+    self.assertTrue(plan["targetProfileLoaded"])
+
+  def test_capacity_plan_does_not_resolve_a_mismatched_glimmer_model(self):
+    server.parse_nvidia_smi = lambda: {
+      "available": True,
+      "devices": [{"deviceId": "gpu0", "vramTotalMb": 24576, "vramUsedMb": 24000, "vramFreeMb": 576}],
+    }
+    server.llama_cpp_model_names = lambda runtime_entry=None: [self.GLIMMER_MODEL]
+    with patch.object(server, "managed_gpu_processes", return_value={
+      "available": True, "runtimes": {"glimmer": {"usedMemoryMb": 24000}}, "unmanagedProcesses": []
+    }):
+      plan = server.capacity_plan_for_job({
+        "runtimeName": "glimmer",
+        "profileName": "glimmer",
+        "jobSpec": {
+          "kind": "glimmer-chat",
+          "resourceRequest": {"vramRequiredMb": 22500},
+          "payload": {"model": "different-model", "messages": []},
+        },
+      }, {"glimmer": self.glimmer_entry()})
+    self.assertEqual(plan["decision"], "insufficient")
+    self.assertFalse(plan.get("targetProfileLoaded", False))
 
   def test_status_advertises_all_runtimes_and_glimmer_vision(self):
     entries = {

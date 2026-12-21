@@ -44,6 +44,7 @@ from housekeeper_policy.models import (
   strata_model_aliases,
   host_pinned_pool_alias,
   host_strata_model_target,
+  resolve_glimmer_model,
   resolve_strata_model,
   job_with_resolved_model,
   is_logical_qwen4_pool_job
@@ -6851,14 +6852,22 @@ def capacity_plan_for_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[
   # rather than competing with it. Only treat the profile as warm when the
   # housekeeper itself recorded it as loaded; unknown profiles still go
   # through the normal admission and safe-discharge checks below.
+  job_spec = job.get("jobSpec") if isinstance(job.get("jobSpec"), dict) else {}
   target_profile = normalize_text(job.get("resolvedModel")) or normalize_text(job.get("profileName"))
-  if not target_profile and isinstance(job.get("jobSpec"), dict):
-    payload = job["jobSpec"].get("payload")
+  if not target_profile:
+    payload = job_spec.get("payload")
     if isinstance(payload, dict):
       target_profile = normalize_text(payload.get("model"))
+  if runtime_name == "glimmer":
+    payload = job_spec.get("payload") if isinstance(job_spec.get("payload"), dict) else {}
+    requested_model = (
+      normalize_text(job.get("resolvedModel"))
+      or normalize_text(payload.get("model"))
+      or target_profile
+    )
+    target_profile = resolve_glimmer_model(requested_model, runtime_entry)
   with _LOCK:
     target_loaded = bool(target_profile and _PROFILES.get(target_profile, {}).get("loaded", False))
-  job_spec = job.get("jobSpec") if isinstance(job.get("jobSpec"), dict) else {}
   if (
     not target_loaded
     and target_profile
@@ -9863,7 +9872,11 @@ def execute_llama_cpp_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[
   payload = job_spec.get("payload")
   if not isinstance(payload, dict):
     raise RuntimeError("llama.cpp-chat payload must be a map")
-  model = normalize_text(payload.get("model")) or normalize_text(job.get("profileName"))
+  model = (
+    normalize_text(job.get("resolvedModel"))
+    or normalize_text(payload.get("model"))
+    or normalize_text(job.get("profileName"))
+  )
   if not model:
     raise RuntimeError("llama.cpp-chat requires a model name or alias")
 
@@ -9957,8 +9970,9 @@ def execute_glimmer_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[st
   if not model:
     raise RuntimeError("glimmer-chat requires a model name or alias")
 
-  ensure_runtime_ready(runtime_registry, "glimmer")
   runtime_entry = runtime_registry.get("glimmer") or {}
+  model = resolve_glimmer_model(model, runtime_entry)
+  ensure_runtime_ready(runtime_registry, "glimmer")
   status = parse_runtime_status(runtime_entry)
   if status.get("status") != "running" or status.get("loaded") is not True:
     raise RuntimeError(status.get("message") or "glimmer model is not ready")
@@ -10000,7 +10014,7 @@ def execute_glimmer_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[st
       }
     else:
       raise
-  profile_name = normalize_text(job.get("profileName")) or model
+  profile_name = model
   with _LOCK:
     _PROFILES[profile_name] = {
       "profileName": profile_name,

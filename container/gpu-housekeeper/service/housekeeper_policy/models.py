@@ -35,6 +35,14 @@ def normalize_model_aliases(value: Any) -> Dict[str, str]:
   return aliases
 
 
+def resolve_glimmer_model(requested_model: str, runtime_entry: Dict[str, Any]) -> str:
+  """Resolve the logical Glimmer route to its exact llama.cpp model ID."""
+  requested = normalize_text(requested_model)
+  if requested != "glimmer" or not isinstance(runtime_entry, dict):
+    return requested
+  return normalize_text(runtime_entry.get("openaiModelId")) or requested
+
+
 def host_strata_model_aliases(pool_name: str, host_models: List[Dict[str, Any]]) -> Dict[str, str]:
   """Name each enrolled host's Qwen4 variant `<pool>-<host>` for explicit placement."""
   pool = normalize_text(pool_name).lower()
