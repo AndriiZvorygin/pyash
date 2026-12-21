@@ -458,20 +458,39 @@ async function cancelAcceptedJob(base, remoteJobId, headers, fetchImpl) {
   }
 }
 
-// The Housekeeper accepts each model route as a distinct runtime: qwen4 ids
-// (pool or host pin) run as durable Strata jobs; `glimmer` runs as a Glimmer
-// llama.cpp job. The envelope is derived from the model id so placement stays
-// explicit and the two runtimes never cross.
+// The Housekeeper accepts each model route as a distinct envelope: qwen4 ids
+// (pool or host pin) run as Strata jobs, `glimmer` as a Glimmer job, and `llm`
+// as a logical request resolved to a capability-compatible chat model.
 export function jobEnvelopeForModel(model) {
-  return String(model ?? "").trim().toLowerCase() === "glimmer"
-    ? { runtimeName: "glimmer", jobKind: "glimmer-chat" }
-    : { runtimeName: "strata", jobKind: "strata-chat" };
+  const normalized = String(model ?? "").trim().toLowerCase();
+  if (normalized === "llm") return { runtimeName: "llm", jobKind: "llm-chat" };
+  if (normalized === "glimmer") return { runtimeName: "glimmer", jobKind: "glimmer-chat" };
+  return { runtimeName: "strata", jobKind: "strata-chat" };
+}
+
+function llmPoolRequirements(payload, contextWindow) {
+  const capabilities = ["text"];
+  if (Array.isArray(payload?.tools) && payload.tools.length > 0) {
+    capabilities.push("tools");
+  }
+  const hasImage = (Array.isArray(payload?.messages) ? payload.messages : []).some((message) =>
+    Array.isArray(message?.content) && message.content.some((part) =>
+      part?.type === "image_url" || (part?.image_url && typeof part.image_url.url === "string")
+    )
+  );
+  if (hasImage) capabilities.push("image");
+  const parsedContext = Number(contextWindow);
+  return {
+    capabilities,
+    ...(Number.isSafeInteger(parsedContext) && parsedContext > 0 ? { contextLength: parsedContext } : {})
+  };
 }
 
 export async function* streamAndWait({
   baseUrl,
   model,
   payload,
+  contextWindow = 0,
   sessionId,
   vramRequiredMb,
   timeoutMs = 3600000,
@@ -495,6 +514,9 @@ export async function* streamAndWait({
       jobSpec: {
         kind: jobEnvelopeForModel(model).jobKind,
         payload: { ...payload, stream: true },
+        ...(String(model ?? "").trim().toLowerCase() === "llm"
+          ? { poolRequirements: llmPoolRequirements(payload, contextWindow) }
+          : {}),
         resourceRequest: { vramRequiredMb }
       }
     },

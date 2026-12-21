@@ -27,6 +27,7 @@ test("registers the qwen4 pool alias with a 12 GiB-host-compatible admission def
   });
   assert.equal(config.model, "qwen4");
   assert.equal(config.contextWindow, 262144);
+  assert.equal(config.llmContextWindow, 32768);
   // maxTokens is optional; when unset the generation budget defaults to the
   // context window (enforced in buildOpenAiPayload), not an arbitrary cap.
   assert.equal(config.maxTokens, undefined);
@@ -35,13 +36,22 @@ test("registers the qwen4 pool alias with a 12 GiB-host-compatible admission def
   apply(ctx, config);
   assert.deepEqual(registration.providers, ["pyash-gpu-housekeeper"]);
   assert.equal(registration.adapter.providerInfo("pyash-gpu-housekeeper").name, "Pyash GPU Housekeeper");
-  assert.deepEqual(await registration.adapter.listModels("pyash-gpu-housekeeper"), [{
-    provider: "pyash-gpu-housekeeper",
-    id: "qwen4",
-    name: "qwen4 (pool)",
-    description: "Queued on whichever Qwen4 host is idle first, else the shortest queue.",
-    inputModalities: ["text", "image"]
-  }]);
+  assert.deepEqual(await registration.adapter.listModels("pyash-gpu-housekeeper"), [
+    {
+      provider: "pyash-gpu-housekeeper",
+      id: "qwen4",
+      name: "qwen4 (pool)",
+      description: "Queued on whichever Qwen4 host is idle first, else the shortest queue.",
+      inputModalities: ["text", "image"]
+    },
+    {
+      provider: "pyash-gpu-housekeeper",
+      id: "llm",
+      name: "llm (pool)",
+      description: "Best expected latency across eligible Housekeeper-managed chat models; unsupported capabilities and context are filtered.",
+      inputModalities: ["text", "image"]
+    }
+  ]);
   const model = await registration.adapter.resolveModel("pyash-gpu-housekeeper", "qwen4");
   assert.equal(model.context.contextWindow, 262144);
   // DSH checks the target budget before dispatching a model switch.
@@ -54,12 +64,12 @@ test("registers the qwen4 pool alias with a 12 GiB-host-compatible admission def
   cleanup();
 });
 
-test("serves the pool plus host pins as selectable models", async () => {
+test("serves the Qwen4 and generic pools plus host pins as selectable models", async () => {
   const config = Config({
     managerUrl: "http://housekeeper.test",
     models: ["qwen4-swac", "qwen4-mriczo", "qwen4-macstudio"]
   });
-  assert.deepEqual(routableModels(config), ["qwen4", "qwen4-swac", "qwen4-mriczo", "qwen4-macstudio"]);
+  assert.deepEqual(routableModels(config), ["qwen4", "llm", "qwen4-swac", "qwen4-mriczo", "qwen4-macstudio"]);
 
   let adapter;
   const ctx = {
@@ -70,7 +80,7 @@ test("serves the pool plus host pins as selectable models", async () => {
   apply(ctx, config);
 
   const models = await adapter.listModels("pyash-gpu-housekeeper");
-  assert.deepEqual(models.map((m) => m.id), ["qwen4", "qwen4-swac", "qwen4-mriczo", "qwen4-macstudio"]);
+  assert.deepEqual(models.map((m) => m.id), ["qwen4", "llm", "qwen4-swac", "qwen4-mriczo", "qwen4-macstudio"]);
   assert.equal(models.find((m) => m.id === "qwen4-swac").name, "qwen4-swac (pinned)");
   assert.match(models.find((m) => m.id === "qwen4-swac").description, /placed on swac only/i);
 
@@ -86,7 +96,7 @@ test("refuses model ids that are not the pool or a host pin", async () => {
   assert.deepEqual(routableModels(Config({
     managerUrl: "http://housekeeper.test",
     models: ["gpt-4", "qwen4", "qwen4-SWAC", "qwen4-swac", "qwen4-"]
-  })), ["qwen4", "qwen4-swac"]);
+  })), ["qwen4", "llm", "qwen4-swac"]);
 
   let adapter;
   const ctx = {
@@ -106,7 +116,7 @@ test("serves glimmer as a selectable model routed to the glimmer runtime", async
     managerUrl: "http://housekeeper.test",
     models: ["qwen4-swac", "qwen4-mriczo", "qwen4-macstudio", "glimmer"]
   });
-  assert.deepEqual(routableModels(config), ["qwen4", "qwen4-swac", "qwen4-mriczo", "qwen4-macstudio", "glimmer"]);
+  assert.deepEqual(routableModels(config), ["qwen4", "llm", "qwen4-swac", "qwen4-mriczo", "qwen4-macstudio", "glimmer"]);
 
   let adapter;
   const ctx = {
@@ -124,4 +134,31 @@ test("serves glimmer as a selectable model routed to the glimmer runtime", async
   assert.equal(resolved.id, "glimmer");
   assert.equal(resolved.reasoning.defaultEffort, "xhigh");
   assert.deepEqual(resolved.reasoning.efforts.map((effort) => effort.id), ["low", "medium", "high", "xhigh"]);
+});
+
+test("resolves llm as a capability-filtered generic chat pool", async () => {
+  let adapter;
+  const ctx = {
+    get: () => ({ readImageRequest: async () => { throw new Error("unused"); } }),
+    llm: { registerAdapter: (_providers, a) => { adapter = a; return () => {}; } },
+    effect: (effect) => effect()
+  };
+  apply(ctx, Config({ managerUrl: "http://housekeeper.test" }));
+
+  const resolved = await adapter.resolveModel("pyash-gpu-housekeeper", "llm");
+  assert.equal(resolved.id, "llm");
+  assert.equal(resolved.context.contextWindow, 32768);
+  assert.equal(resolved.defaultMaxTokens, 8192);
+  assert.deepEqual(resolved.inputModalities, ["text", "image"]);
+  assert.match(resolved.description, /capabilit/i);
+
+  const customCtx = {
+    get: () => ({ readImageRequest: async () => { throw new Error("unused"); } }),
+    llm: { registerAdapter: (_providers, a) => { adapter = a; return () => {}; } },
+    effect: (effect) => effect()
+  };
+  apply(customCtx, Config({ managerUrl: "http://housekeeper.test", llmContextWindow: 131072 }));
+  const larger = await adapter.resolveModel("pyash-gpu-housekeeper", "llm");
+  assert.equal(larger.context.contextWindow, 131072);
+  assert.equal(larger.defaultMaxTokens, 32768);
 });

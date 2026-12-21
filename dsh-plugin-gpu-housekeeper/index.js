@@ -4,6 +4,7 @@ import { buildOpenAiPayload, defaultGenerationTokens, HousekeeperError, streamAn
 
 const PROVIDER = "pyash-gpu-housekeeper";
 const DEFAULT_MODEL = "qwen4";
+const LLM_POOL_MODEL = "llm";
 const DEFAULT_MANAGER_URL = process.env.PYA_GPU_HOUSEKEEPER_URL || "http://mriczo:18886";
 
 export const inject = ["llm", "attachments"];
@@ -15,24 +16,33 @@ export const Config = Schema.object({
   // host pins such as `qwen4-swac`, which the Housekeeper places on that host.
   models: Schema.array(Schema.string()).default([]),
   contextWindow: Schema.number().default(262144),
+  // The generic pool uses a conservative shared context budget so runtimes
+  // with smaller windows remain eligible; exact qwen4 keeps the existing window.
+  llmContextWindow: Schema.number().default(32768),
   // Optional override for the completion allowance reserved by DSH.
   maxTokens: Schema.number(),
   vramRequiredMb: Schema.number().default(10000),
   requestTimeoutMs: Schema.number().default(3600000)
 });
 
-// Names the Housekeeper accepts as a placement request. `qwen4` is the only
-// cross-host pool name; `qwen4-<host>` pins one enrolled host, so the id is
-// checked for shape here and enrolment is enforced by the Housekeeper itself.
+// Names the Housekeeper accepts as placement requests. `qwen4` preserves its
+// model-family pool; `llm` is a capability-aware pool across managed chat APIs.
+// `qwen4-<host>` pins one enrolled host, which the Housekeeper validates.
 const GLIMMER_MODEL = "glimmer";
-const MODEL_ID = /^qwen4(-[a-z0-9][a-z0-9._-]*)?$|^glimmer$/;
+const MODEL_ID = /^llm$|^qwen4(-[a-z0-9][a-z0-9._-]*)?$|^glimmer$/;
 
 export function routableModels(config) {
-  const ids = [config.model, ...(config.models || [])];
+  const ids = [config.model, LLM_POOL_MODEL, ...(config.models || [])];
   return [...new Set(ids)].filter((id) => MODEL_ID.test(id));
 }
 
 function describeModel(id) {
+  if (id === LLM_POOL_MODEL) {
+    return {
+      name: "llm (pool)",
+      description: "Best expected latency across eligible Housekeeper-managed chat models; unsupported capabilities and context are filtered."
+    };
+  }
   if (id === GLIMMER_MODEL) {
     return {
       name: "glimmer",
@@ -92,20 +102,29 @@ class GpuHousekeeperAdapter extends LlmAdapter {
           { id: "high", name: "High" },
           { id: "xhigh", name: "Extra high" }
         ]
-      : [
-          { id: "off", name: "Off" },
-          { id: "low", name: "Low" },
-          { id: "high", name: "High" },
-          { id: "xhigh", name: "Extra high" }
-        ];
+      : model === LLM_POOL_MODEL
+        ? [
+            { id: "low", name: "Low" },
+            { id: "high", name: "High" },
+            { id: "xhigh", name: "Extra high" }
+          ]
+        : [
+            { id: "off", name: "Off" },
+            { id: "low", name: "Low" },
+            { id: "high", name: "High" },
+            { id: "xhigh", name: "Extra high" }
+          ];
+    const contextWindow = model === LLM_POOL_MODEL ? this.config.llmContextWindow ?? 32768 : this.config.contextWindow;
     return {
       provider,
       id: model,
       name: describeModel(model).name,
-      description: "Text, image, and tool-call requests run as durable Strata jobs through Pyash GPU Housekeeper.",
+      description: model === LLM_POOL_MODEL
+        ? "Capability-filtered text, tool-call, and image requests run through the best eligible Housekeeper-managed chat model."
+        : "Text, image, and tool-call requests run as durable Housekeeper jobs.",
       inputModalities: ["text", "image"],
-      context: { contextWindow: this.config.contextWindow },
-      defaultMaxTokens: this.config.maxTokens ?? defaultGenerationTokens(this.config.contextWindow),
+      context: { contextWindow },
+      defaultMaxTokens: this.config.maxTokens ?? defaultGenerationTokens(contextWindow),
       reasoning: { efforts, defaultEffort: "xhigh" }
     };
   }
@@ -119,15 +138,19 @@ class GpuHousekeeperAdapter extends LlmAdapter {
       ...attributionHeaders()
     };
     try {
+      const contextWindow = options.model === LLM_POOL_MODEL
+        ? this.config.llmContextWindow ?? 32768
+        : this.config.contextWindow;
       const payload = await buildOpenAiPayload(options, {
         defaultMaxTokens: this.config.maxTokens,
-        contextWindow: this.config.contextWindow,
+        contextWindow,
         attachments: this.attachments
       });
       yield* streamAndWait({
         baseUrl: this.config.managerUrl,
         model: options.model,
         payload,
+        contextWindow,
         sessionId: options.sessionId,
         vramRequiredMb: this.config.vramRequiredMb,
         timeoutMs: this.config.requestTimeoutMs,

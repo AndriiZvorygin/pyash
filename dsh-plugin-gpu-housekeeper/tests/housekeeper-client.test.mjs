@@ -448,3 +448,44 @@ test("submits glimmer jobs to the glimmer runtime with the glimmer-chat kind", a
   assert.equal(received.filter((chunk) => chunk.type === "text-delta").map((chunk) => chunk.text).join(""), "hello");
   assert.deepEqual(received.at(-1), { type: "finish", reason: { kind: "stop" } });
 });
+
+test("submits llm pool requirements for tools, images, and context", async () => {
+  const fetchImpl = async (url, init) => {
+    const parsed = new URL(String(url));
+    if (parsed.pathname === "/submit") {
+      const submitted = JSON.parse(init.body);
+      assert.equal(submitted.runtimeName, "llm");
+      assert.equal(submitted.profileName, "llm");
+      assert.equal(submitted.jobSpec.kind, "llm-chat");
+      assert.deepEqual(submitted.jobSpec.poolRequirements, {
+        capabilities: ["text", "tools", "image"],
+        contextLength: 131072
+      });
+      assert.equal(submitted.jobSpec.payload.stream, true);
+      return Response.json({ accepted: true, remoteJobId: "job-llm" });
+    }
+    assert.equal(parsed.pathname, "/job/job-llm/wait");
+    return Response.json({
+      status: "success",
+      chunks: [],
+      result: { choices: [{ finish_reason: "stop", message: { content: "compatible" } }] }
+    });
+  };
+
+  for await (const _chunk of streamAndWait({
+    baseUrl: "http://housekeeper.test",
+    model: "llm",
+    payload: {
+      model: "llm",
+      messages: [{ role: "user", content: [
+        { type: "text", text: "What is shown?" },
+        { type: "image_url", image_url: { url: "data:image/png;base64,AA==" } }
+      ] }],
+      tools: [{ type: "function", function: { name: "report", parameters: { type: "object" } } }]
+    },
+    contextWindow: 131072,
+    vramRequiredMb: 10000,
+    timeoutMs: 60000,
+    fetchImpl
+  })) {}
+});

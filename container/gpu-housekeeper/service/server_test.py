@@ -5911,7 +5911,9 @@ class HousekeeperFederationTests(unittest.TestCase):
           host_id="swac", runtime_name="ollama", model_name="qwen3.5:9b",
           job_kind="ollama-chat", execution_seconds=seconds, outcome=outcome,
           output_tokens=100 if outcome == "success" else None,
-          generation_seconds=2 if seconds == 10 else 10 if outcome == "success" else None
+          generation_seconds=2 if seconds == 10 else 10 if outcome == "success" else None,
+          prompt_tokens=200 if seconds == 10 else 100 if outcome == "success" else None,
+          prompt_seconds=0.5 if seconds == 10 else 1 if outcome == "success" else None
         )
       files = list(pathlib.Path(observation_dir).glob("call-*.pya"))
       estimate = server.model_call_estimate("ollama", "qwen3.5:9b", "ollama-chat")
@@ -5923,7 +5925,10 @@ class HousekeeperFederationTests(unittest.TestCase):
     self.assertEqual(estimate["averageExecutionSeconds"], 15)
     self.assertEqual(estimate["throughputSampleCount"], 2)
     self.assertEqual(estimate["averageTokensPerSecond"], 30)
+    self.assertEqual(estimate["promptThroughputSampleCount"], 2)
+    self.assertEqual(estimate["averagePromptTokensPerSecond"], 250)
     self.assertTrue(any("su name generation tokens per second" in item for item in artifacts))
+    self.assertTrue(any("su name prompt tokens per second" in item for item in artifacts))
     self.assertTrue(all("su name gpu runtime call observation be json map def" in item for item in artifacts))
     self.assertEqual(server.model_call_estimate("ollama", "qwen3.5:9b", "ollama-generate"), None)
 
@@ -8423,6 +8428,14 @@ class HousekeeperVisionRoutingTests(unittest.TestCase):
       with patch.object(server, "request_llama_cpp_json", return_value={"modalities": modalities}):
         self.assertEqual(server.llama_cpp_vision_available(entry), expected)
 
+  def test_llama_cpp_context_length_reads_configured_slot_context(self):
+    properties = {"default_generation_settings": {"n_ctx": 65536}}
+    self.assertEqual(server.llama_cpp_context_from_properties(properties), 65536)
+    self.assertEqual(server.llama_cpp_context_from_properties({}), 0)
+    self.assertEqual(server.llama_cpp_context_from_properties({
+      "default_generation_settings": {"n_ctx": "invalid"}
+    }), 0)
+
   def test_local_llama_cpp_route_fails_closed_when_vision_unavailable(self):
     job = self.llama_cpp_image_job()
     registry = {"llama.cpp": {"runtimeName": "llama.cpp", "runtimeMode": "llama.cpp-openai"}}
@@ -9401,16 +9414,226 @@ class HousekeeperGlimmerRuntimeTests(unittest.TestCase):
       server, "parse_runtime_status",
       side_effect=lambda entry: {"runtimeName": entry.get("runtimeName"), "status": "running"}
     ), patch.object(server, "openai_model_id", return_value=self.GLIMMER_MODEL), \
-         patch.object(server, "llama_cpp_vision_available", return_value=True):
+         patch.object(server, "llama_cpp_runtime_properties", return_value={
+           "modalities": {"vision": True}, "default_generation_settings": {"n_ctx": 65536}
+         }):
       statuses = server.list_runtime_statuses(entries)
     self.assertEqual({item["runtimeName"] for item in statuses}, {"glimmer", "llama.cpp", "vliw"})
     glimmer = next(item for item in statuses if item["runtimeName"] == "glimmer")
     self.assertEqual(glimmer["openaiModelId"], self.GLIMMER_MODEL)
     self.assertIs(glimmer["visionAvailable"], True)
+    self.assertEqual(glimmer["contextLength"], 65536)
+
+  def test_status_advertises_configured_chat_capabilities_and_context(self):
+    entries = {"glimmer": {
+      **self.glimmer_entry(), "defaultContextLength": 131072,
+      "llmCapabilities": ["text", "tools"]
+    }}
+    with patch.object(
+      server, "parse_runtime_status",
+      return_value={"runtimeName": "glimmer", "status": "running"}
+    ), patch.object(server, "openai_model_id", return_value=self.GLIMMER_MODEL), \
+         patch.object(server, "llama_cpp_runtime_properties", return_value={"modalities": {"vision": False}}):
+      glimmer = server.list_runtime_statuses(entries)[0]
+    self.assertEqual(glimmer["contextLength"], 131072)
+    self.assertEqual(glimmer["defaultContextLength"], 131072)
+    self.assertEqual(glimmer["llmCapabilities"], ["text", "tools"])
+    self.assertEqual(glimmer["runtimeMode"], "llama.cpp-openai")
+    self.assertTrue(glimmer["canStart"])
+    self.assertIs(glimmer["visionAvailable"], False)
 
   def test_glimmer_runtime_is_not_a_qwen4_pool_member(self):
     self.assertEqual(server.runtime_qwen4_pool_model(self.glimmer_entry()), "")
     self.assertEqual(server.qwen4_pool_llama_cpp_model({"glimmer": self.glimmer_entry()}), "")
+
+  def test_generic_llm_pool_selects_the_best_candidate_without_session_affinity(self):
+    job = {
+      "runtimeName": "llm",
+      "profileName": "llm",
+      "sessionAffinityId": "session-pinned-to-local",
+      "jobSpec": {
+        "kind": "llm-chat",
+        "poolRequirements": {"capabilities": ["text"], "contextLength": 262144},
+        "payload": {"model": "llm", "messages": []}
+      }
+    }
+    qwen = {
+      "hostId": "mriczo", "runtimeName": "llama.cpp", "resolvedModel": "Qwen4",
+      "available": True, "immediate": True, "warm": True, "queueDepth": 0,
+      "estimatedCallSeconds": 8, "estimatedLoadSeconds": 0, "routePriority": 100
+    }
+    glimmer = {
+      "hostId": "swac", "url": "http://swac:18886", "runtimeName": "glimmer",
+      "resolvedModel": self.GLIMMER_MODEL, "available": True, "immediate": True,
+      "warm": True, "queueDepth": 0, "estimatedCallSeconds": 5,
+      "estimatedLoadSeconds": 0, "routePriority": 0
+    }
+    with patch.object(server, "llm_pool_route_candidates", return_value=[qwen, glimmer]):
+      route = server.select_llm_pool_route({}, job, {}, "mriczo")
+    self.assertEqual(route["selected"], glimmer)
+    self.assertTrue(route["forwarded"])
+    self.assertEqual(route["selectionPolicy"], "llm-expected-latency")
+
+  def test_llm_pool_requirements_detect_tools_images_and_context(self):
+    requirements, context, error = server.llm_pool_job_requirements({
+      "jobSpec": {
+        "kind": "llm-chat",
+        "poolRequirements": {"capabilities": ["text"], "contextLength": 131072},
+        "payload": {
+          "tools": [{"type": "function", "function": {"name": "report"}}],
+          "messages": [{"role": "user", "content": [
+            {"type": "text", "text": "inspect"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}
+          ]}]
+        }
+      }
+    })
+    self.assertEqual(requirements, ["image", "text", "tools"])
+    self.assertEqual(context, 131072)
+    self.assertEqual(error, "")
+
+  def test_llm_pool_filters_image_request_when_runtime_lacks_vision(self):
+    status = {
+      "runtimeName": "glimmer", "runtimeMode": "llama.cpp-openai",
+      "openaiModelId": self.GLIMMER_MODEL, "contextLength": 262144,
+      "visionAvailable": False
+    }
+    job = {
+      "runtimeName": "llm", "profileName": "llm",
+      "jobSpec": {"kind": "llm-chat", "payload": {"messages": [{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}
+      ]}]}}
+    }
+    with patch.object(server, "list_runtime_statuses", return_value=[status]), \
+         patch.object(server, "configured_peers", return_value={}), \
+         patch.object(server, "local_route_state", side_effect=AssertionError("ineligible model was probed")):
+      candidates = server.llm_pool_route_candidates({}, job, {"glimmer": self.glimmer_entry()}, "mriczo")
+    self.assertEqual(len(candidates), 1)
+    self.assertFalse(candidates[0]["available"])
+    self.assertIn("image", candidates[0]["reason"])
+
+  def test_llm_pool_does_not_probe_a_stopped_local_runtime_without_start_action(self):
+    status = {
+      "runtimeName": "glimmer", "runtimeMode": "llama.cpp-openai",
+      "openaiModelId": self.GLIMMER_MODEL, "contextLength": 262144,
+      "status": "stopped", "canStart": False, "visionAvailable": True
+    }
+    job = {
+      "runtimeName": "llm", "profileName": "llm",
+      "jobSpec": {"kind": "llm-chat", "payload": {"model": "llm", "messages": []}}
+    }
+    with patch.object(server, "list_runtime_statuses", return_value=[status]), \
+         patch.object(server, "configured_peers", return_value={}), \
+         patch.object(server, "local_route_state", side_effect=AssertionError("unstartable model was probed")):
+      candidates = server.llm_pool_route_candidates({}, job, {"glimmer": self.glimmer_entry()}, "mriczo")
+    self.assertEqual(len(candidates), 1)
+    self.assertFalse(candidates[0]["available"])
+    self.assertIn("cannot start", candidates[0]["reason"])
+
+  def test_llm_pool_probes_a_peer_with_the_exact_provider_job_and_snapshot(self):
+    snapshot = {"runtimes": [{
+      "runtimeName": "glimmer", "runtimeMode": "llama.cpp-openai",
+      "openaiModelId": self.GLIMMER_MODEL, "contextLength": 262144,
+      "status": "running", "visionAvailable": True
+    }]}
+    job = {
+      "runtimeName": "llm", "profileName": "llm",
+      "jobSpec": {
+        "kind": "llm-chat", "poolRequirements": {"capabilities": ["text", "tools"], "contextLength": 262144},
+        "payload": {"model": "llm", "messages": [], "tools": [{"type": "function"}]}
+      }
+    }
+    observed = {}
+    def peer_candidate(host_id, url, provider_job, *, snapshot_data=None):
+      observed.update({"host": host_id, "url": url, "job": provider_job, "snapshot": snapshot_data})
+      return {"hostId": host_id, "url": url, "runtimeName": "glimmer", "available": True,
+              "immediate": True, "warm": True, "estimatedCallSeconds": 5, "queueDepth": 0}
+    with patch.object(server, "list_runtime_statuses", return_value=[]), \
+         patch.object(server, "configured_peers", return_value={"swac": "http://swac:18886", "macstudio": "http://macstudio:18886"}), \
+         patch.object(server, "peer_request_json", return_value=snapshot) as peer_request, \
+         patch.object(server, "peer_route_candidate", side_effect=peer_candidate), \
+         patch.object(server, "record_peer_success"):
+      candidates = server.llm_pool_route_candidates({"targetHostId": "swac"}, job, {}, "mriczo")
+    self.assertEqual(peer_request.call_count, 1)
+    self.assertEqual(peer_request.call_args.args[0], "http://swac:18886")
+    remote = next(item for item in candidates if item.get("hostId") == "swac" and item.get("runtimeName") == "glimmer")
+    self.assertTrue(remote["available"])
+    self.assertEqual(observed["job"]["runtimeName"], "glimmer")
+    self.assertEqual(observed["job"]["jobSpec"]["kind"], "glimmer-chat")
+    self.assertEqual(observed["job"]["jobSpec"]["payload"]["model"], self.GLIMMER_MODEL)
+    self.assertNotIn("poolRequirements", observed["job"]["jobSpec"])
+    self.assertIs(observed["snapshot"], snapshot)
+
+  def test_forwarded_generic_llm_pool_job_uses_selected_provider_envelope(self):
+    job = {
+      "remoteJobId": "job-llm-forward-test",
+      "handleId": "llm-forward-test",
+      "runtimeName": "llm",
+      "profileName": "llm",
+      "sessionAffinityId": "do-not-pin-pool",
+      "modelAlias": "llm",
+      "modelRoutingName": "llm",
+      "jobSpec": {
+        "kind": "llm-chat",
+        "poolRequirements": {"capabilities": ["text"], "contextLength": 262144},
+        "payload": {"model": "llm", "reasoning_effort": "xhigh", "messages": []}
+      }
+    }
+    submitted = {}
+    route = {"selected": {
+      "hostId": "swac", "url": "http://swac:18886", "runtimeName": "glimmer",
+      "resolvedModel": self.GLIMMER_MODEL, "deviceId": "gpu0"
+    }, "selectionPolicy": "llm-expected-latency"}
+    with patch.object(server, "persist_durable_job"), \
+         patch.object(server, "peer_submit_request_json", side_effect=lambda _url, payload, **_kwargs: (
+      submitted.update(payload) or {"accepted": True, "remoteJobId": "peer-llm"}
+    )):
+      result = server.forward_job_to_peer({}, job, route)
+    self.assertTrue(result["accepted"])
+    self.assertEqual(submitted["runtimeName"], "glimmer")
+    self.assertEqual(submitted["profileName"], self.GLIMMER_MODEL)
+    self.assertEqual(submitted["jobSpec"]["kind"], "glimmer-chat")
+    self.assertEqual(submitted["jobSpec"]["payload"]["model"], self.GLIMMER_MODEL)
+    self.assertEqual(submitted["jobSpec"]["payload"]["chat_template_kwargs"], {"reasoning_effort": "xhigh"})
+    self.assertNotIn("poolRequirements", submitted["jobSpec"])
+    self.assertNotIn("sessionAffinityId", submitted)
+
+  def test_local_generic_llm_submission_persists_selected_provider_job(self):
+    job_id = "llm-local-submit"
+    selected = {
+      "hostId": "mriczo", "runtimeName": "glimmer", "resolvedModel": self.GLIMMER_MODEL,
+      "deviceId": "gpu0", "available": True, "immediate": True, "warm": True,
+      "estimatedCallSeconds": 5, "estimatedLoadSeconds": 0
+    }
+    payload = {
+      "handleId": job_id, "runtimeName": "llm", "profileName": "llm",
+      "sessionAffinityKey": "must-not-pin-generic-pool",
+      "jobSpec": {
+        "kind": "llm-chat",
+        "poolRequirements": {"capabilities": ["text"], "contextLength": 262144},
+        "payload": {"model": "llm", "messages": []}
+      }
+    }
+    previous_profiles = dict(server._PROFILES)
+    try:
+      with patch.object(server, "llm_pool_route_candidates", return_value=[selected]), \
+           patch.object(server, "persist_durable_job"), \
+           patch.object(server, "record_queue_transition"):
+        result = server.submit_job(payload, {}, "mriczo", "127.0.0.1")
+        replay = server.submit_job(payload, {}, "mriczo", "127.0.0.1")
+      self.assertTrue(result["accepted"])
+      self.assertTrue(replay["replayed"])
+      self.assertEqual(replay["remoteJobId"], result["remoteJobId"])
+      job = server._JOBS[result["remoteJobId"]]
+      self.assertEqual(job["runtimeName"], "glimmer")
+      self.assertEqual(job["profileName"], self.GLIMMER_MODEL)
+      self.assertEqual(job["jobSpec"]["kind"], "glimmer-chat")
+      self.assertNotIn("poolRequirements", job["jobSpec"])
+      self.assertNotIn("sessionAffinityId", job)
+      self.assertEqual(job["llmPoolAlias"], "llm")
+    finally:
+      server._PROFILES.clear()
+      server._PROFILES.update(previous_profiles)
 
 
 if __name__ == "__main__":

@@ -38,6 +38,7 @@ import kubernetes_runtime
 import pyac_wire
 from housekeeper_policy import normalize_text
 from housekeeper_policy.models import (
+  LLM_POOL_RUNTIME_JOB_KINDS,
   TURN_SCOPED_THINKING_MODELS,
   normalize_model_aliases,
   host_strata_model_aliases,
@@ -47,7 +48,12 @@ from housekeeper_policy.models import (
   resolve_glimmer_model,
   resolve_strata_model,
   job_with_resolved_model,
-  is_logical_qwen4_pool_job
+  is_logical_qwen4_pool_job,
+  is_logical_llm_pool_job,
+  llm_pool_job_for_runtime,
+  llm_pool_member_candidates,
+  llm_pool_member_matches,
+  normalize_llm_capabilities
 )
 from housekeeper_policy.metrics import (
   MAX_DECODE_TOKENS_PER_SECOND,
@@ -57,7 +63,8 @@ from housekeeper_policy.metrics import (
 )
 from housekeeper_policy.routing import (
   MIN_ROUTE_THROUGHPUT_SAMPLES,
-  select_fastest_route_candidate
+  select_fastest_route_candidate,
+  select_llm_pool_candidate
 )
 
 _JOBS: Dict[str, Dict[str, Any]] = {}
@@ -909,6 +916,13 @@ def model_call_estimates(observations: Optional[List[Dict[str, Any]]] = None) ->
       and isinstance(record.get("generation tokens per second"), (int, float))
       and 0 < record["generation tokens per second"] <= MAX_DECODE_TOKENS_PER_SECOND
     ]
+    prompt_throughput = [
+      float(record["prompt tokens per second"])
+      for record in recent
+      if record.get("outcome") == "success"
+      and isinstance(record.get("prompt tokens per second"), (int, float))
+      and 0 < record["prompt tokens per second"] <= MAX_DECODE_TOKENS_PER_SECOND
+    ]
     failures = sum(1 for record in recent if record.get("outcome") == "fail")
     prompt_records = [
       record for record in recent
@@ -927,6 +941,8 @@ def model_call_estimates(observations: Optional[List[Dict[str, Any]]] = None) ->
       "averageExecutionSeconds": sum(successes) / len(successes) if successes else None,
       "throughputSampleCount": len(throughput),
       "averageTokensPerSecond": sum(throughput) / len(throughput) if throughput else None,
+      "promptThroughputSampleCount": len(prompt_throughput),
+      "averagePromptTokensPerSecond": sum(prompt_throughput) / len(prompt_throughput) if prompt_throughput else None,
       "promptTokenSampleCount": len(prompt_records),
       "cachedPromptTokens": cached_prompt_tokens,
       "cachedPromptShare": cached_prompt_tokens / prompt_tokens if prompt_tokens else None,
@@ -1111,7 +1127,7 @@ def record_runtime_call(
   *, host_id: str, runtime_name: str, model_name: str, job_kind: str,
   execution_seconds: Any, outcome: str, observed_at: str = "",
   output_tokens: Any = None, generation_seconds: Any = None,
-  prompt_tokens: Any = None, cached_prompt_tokens: Any = None
+  prompt_tokens: Any = None, cached_prompt_tokens: Any = None, prompt_seconds: Any = None
 ) -> Optional[Dict[str, Any]]:
   try:
     seconds = float(execution_seconds)
@@ -1145,12 +1161,19 @@ def record_runtime_call(
     record["generation tokens per second"] = token_count / generation_time
   try:
     prompt_count = max(0, int(prompt_tokens))
-    cached_count = max(0, min(prompt_count, int(cached_prompt_tokens)))
+    cached_count = max(0, min(prompt_count, int(cached_prompt_tokens or 0)))
   except (TypeError, ValueError):
     prompt_count, cached_count = 0, 0
   if prompt_count > 0:
     record["prompt tokens"] = prompt_count
     record["cached prompt tokens"] = cached_count
+    try:
+      prompt_time = float(prompt_seconds)
+    except (TypeError, ValueError, OverflowError):
+      prompt_time = 0
+    if valid_decode_sample(prompt_count, prompt_time):
+      record["prompt seconds"] = prompt_time
+      record["prompt tokens per second"] = prompt_count / prompt_time
   write_pya_observation("call", MODEL_CALL_OBSERVATION_ROOT, record, METRIC_OBSERVATION_RETENTION)
   return record
 
@@ -2569,18 +2592,36 @@ def llama_cpp_job_requires_vision(job: Dict[str, Any]) -> bool:
   return job_requires_vision(job, "llama.cpp")
 
 
-def llama_cpp_vision_available(runtime_entry: Dict[str, Any]) -> Optional[bool]:
-  # llama.cpp /props reports modalities.vision (true when a multimodal projector
-  # is loaded). The router uses it to keep image jobs on hosts that can actually
-  # see, instead of discovering the missing projector as a 500 at execution.
+def llama_cpp_runtime_properties(runtime_entry: Dict[str, Any]) -> Dict[str, Any]:
+  """Read llama.cpp's current context and modality capabilities."""
   try:
     response = request_llama_cpp_json("/props", None, timeout_sec=8, runtime_entry=runtime_entry)
   except Exception:
-    return None
-  modalities = response.get("modalities") if isinstance(response, dict) else None
+    return {}
+  return response if isinstance(response, dict) else {}
+
+
+def llama_cpp_vision_from_properties(properties: Dict[str, Any]) -> Optional[bool]:
+  modalities = properties.get("modalities") if isinstance(properties, dict) else None
   if isinstance(modalities, dict) and isinstance(modalities.get("vision"), bool):
     return modalities["vision"]
   return None
+
+
+def llama_cpp_context_from_properties(properties: Dict[str, Any]) -> int:
+  defaults = properties.get("default_generation_settings") if isinstance(properties, dict) else None
+  if not isinstance(defaults, dict):
+    return 0
+  try:
+    return max(0, int(defaults.get("n_ctx") or 0))
+  except (TypeError, ValueError, OverflowError):
+    return 0
+
+
+def llama_cpp_vision_available(runtime_entry: Dict[str, Any]) -> Optional[bool]:
+  # /props reports whether a multimodal projector is loaded. The router uses it
+  # to reject image jobs before the runtime returns a missing-projector error.
+  return llama_cpp_vision_from_properties(llama_cpp_runtime_properties(runtime_entry))
 
 
 def strata_vision_available(status: Dict[str, Any]) -> Optional[bool]:
@@ -2859,6 +2900,11 @@ def local_route_state(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str,
       "estimatedCallSeconds": call_estimate.get("averageExecutionSeconds") if call_estimate else None,
       "callEstimateSamples": call_estimate.get("sampleCount", 0) if call_estimate else 0,
       "measuredTokensPerSecond": measured_tps,
+      "measuredPromptTokensPerSecond": (
+        call_estimate.get("averagePromptTokensPerSecond")
+        if call_estimate and int(call_estimate.get("promptThroughputSampleCount") or 0) >= MIN_ROUTE_THROUGHPUT_SAMPLES
+        else None
+      ),
       "throughputSampleCount": call_estimate.get("throughputSampleCount", 0) if call_estimate else 0,
       "benchmarkTokensPerSecond": benchmark_tps,
       "routePriority": route_priority(),
@@ -3044,9 +3090,11 @@ def peer_qwen4_models() -> Dict[str, str]:
 def peer_route_candidate(
   peer_host_id: str,
   peer_url: str,
-  job: Dict[str, Any]
+  job: Dict[str, Any],
+  *,
+  snapshot_data: Optional[Dict[str, Any]] = None
 ) -> Dict[str, Any]:
-  snapshot = peer_request_json(peer_url, "/snapshot", timeout_ms=peer_timeout_ms())
+  snapshot = snapshot_data if isinstance(snapshot_data, dict) else peer_request_json(peer_url, "/snapshot", timeout_ms=peer_timeout_ms())
   peer_queue_depth = peer_snapshot_queue_depth(snapshot)
   runtime_name = normalize_text(job.get("runtimeName")).lower()
   candidate_job = job
@@ -3155,6 +3203,25 @@ def peer_route_candidate(
           "available": False,
           "reason": f"peer maps Strata model alias {requested_alias} to a different exact model"
         }
+    if runtime_name == "strata" and job.get("llmPoolAlias") == "llm":
+      peer_disabled_models = snapshot.get("strataDisabledModels")
+      peer_disabled = {
+        normalize_text(item).lower()
+        for item in (peer_disabled_models if isinstance(peer_disabled_models, list) else [])
+        if normalize_text(item)
+      }
+      job_spec = candidate_job.get("jobSpec") if isinstance(candidate_job.get("jobSpec"), dict) else {}
+      provider_payload = job_spec.get("payload") if isinstance(job_spec.get("payload"), dict) else {}
+      exact_model = normalize_text(
+        candidate_job.get("resolvedModel") or provider_payload.get("model") or candidate_job.get("profileName")
+      )
+      if exact_model.lower() in peer_disabled:
+        return {
+          "hostId": peer_host_id,
+          "url": peer_url,
+          "available": False,
+          "reason": f"peer Strata model {exact_model} is disabled"
+        }
   runtime_status = normalize_text(runtime.get("status")).lower()
   if runtime_status == "unknown":
     return {
@@ -3205,12 +3272,17 @@ def peer_route_candidate(
     and normalize_text(runtime.get("runtimeMode")).lower() == "llama.cpp-openai"
     and bool(runtime_qwen4_pool_model(runtime))
   )
-  # A pool peer may have been stopped by idle reaping; its Housekeeper starts
-  # the registered llama.cpp runtime when the admitted job begins execution.
+  cold_startable_chat = (
+    runtime_name in LLM_POOL_RUNTIME_JOB_KINDS
+    and runtime.get("canStart") is True
+  )
+  # A managed chat runtime may have been stopped by idle reaping; its Housekeeper
+  # can start the registered runtime when the admitted job begins execution.
   stopped_runtime_can_start = (
     (runtime_name == "vliw" and vliw_runtime_mode)
     or (native_comfyui_mode and runtime_status == "stopped")
     or cold_startable_qwen4
+    or cold_startable_chat
   )
   if runtime_is_stopped(runtime) and not stopped_runtime_can_start:
     return {
@@ -3397,10 +3469,15 @@ def peer_route_candidate(
       **({"resolvedModel": resolved_model} if resolved_model else {}),
       "estimatedLoadSeconds": 0 if warm else (load_estimate.get("medianLoadSeconds") if load_estimate else None),
       "loadEstimateSamples": load_estimate.get("sampleCount", 0) if load_estimate else 0,
-      "estimatedCallSeconds": call_estimate.get("averageExecutionSeconds") if call_estimate else None,
-      "callEstimateSamples": call_estimate.get("sampleCount", 0) if call_estimate else 0,
-      "measuredTokensPerSecond": measured_tps,
-      "throughputSampleCount": call_estimate.get("throughputSampleCount", 0) if call_estimate else 0,
+    "estimatedCallSeconds": call_estimate.get("averageExecutionSeconds") if call_estimate else None,
+    "callEstimateSamples": call_estimate.get("sampleCount", 0) if call_estimate else 0,
+    "measuredTokensPerSecond": measured_tps,
+    "measuredPromptTokensPerSecond": (
+      call_estimate.get("averagePromptTokensPerSecond")
+      if call_estimate and int(call_estimate.get("promptThroughputSampleCount") or 0) >= MIN_ROUTE_THROUGHPUT_SAMPLES
+      else None
+    ),
+    "throughputSampleCount": call_estimate.get("throughputSampleCount", 0) if call_estimate else 0,
       "benchmarkTokensPerSecond": benchmark_tps,
       "routePriority": peer_route_priority,
       "score": score,
@@ -3854,7 +3931,216 @@ def latency_guideline_loop() -> None:
       print(f"[gpu-housekeeper] latency guideline sweep failed: {normalize_text(err)}", flush=True)
 
 
+def llm_pool_job_requirements(job: Dict[str, Any]) -> tuple[List[str], int, str]:
+  job_spec = job.get("jobSpec") if isinstance(job.get("jobSpec"), dict) else {}
+  payload = job_spec.get("payload") if isinstance(job_spec.get("payload"), dict) else {}
+  raw = job_spec.get("poolRequirements", {})
+  if not isinstance(raw, dict):
+    return [], 0, "llm pool requirements must be a map"
+  requested = {"text"}
+  raw_capabilities = raw.get("capabilities", [])
+  if not isinstance(raw_capabilities, (list, tuple, set)):
+    return [], 0, "llm pool capabilities must be a list"
+  requested.update(normalize_text(item).lower() for item in raw_capabilities if normalize_text(item))
+  tools = payload.get("tools")
+  if isinstance(tools, list) and tools:
+    requested.add("tools")
+  messages = payload.get("messages") if isinstance(payload.get("messages"), list) else []
+  image_requested = any(
+    isinstance(message, dict)
+    and isinstance(message.get("content"), list)
+    and any(
+      isinstance(part, dict)
+      and (
+        normalize_text(part.get("type")).lower() in {"image", "image_url"}
+        or isinstance(part.get("image_url"), dict)
+        or isinstance(part.get("image_url"), str)
+      )
+      for part in message.get("content", [])
+    )
+    for message in messages
+  )
+  if image_requested:
+    requested.add("image")
+  unsupported = requested - {"text", "tools", "image"}
+  if unsupported:
+    return [], 0, f"unsupported llm pool capability requirement: {', '.join(sorted(unsupported))}"
+  options = payload.get("options") if isinstance(payload.get("options"), dict) else {}
+  raw_context = raw.get("contextLength") or payload.get("contextLength") or payload.get("context_length") or options.get("num_ctx") or 0
+  try:
+    context_length = int(raw_context or 0)
+  except (TypeError, ValueError, OverflowError):
+    return [], 0, "llm pool contextLength must be a positive integer"
+  if context_length < 0:
+    return [], 0, "llm pool contextLength must be a positive integer"
+  return sorted(requested), context_length, ""
+
+
+def llm_pool_member_block_reason(member: Dict[str, Any], capabilities: List[str], context_length: int) -> str:
+  available = member.get("capabilities") if isinstance(member.get("capabilities"), set) else set()
+  missing = sorted(set(capabilities) - available)
+  if missing:
+    return f"model does not advertise required capability: {', '.join(missing)}"
+  try:
+    available_context = max(0, int(member.get("contextLength") or 0))
+  except (TypeError, ValueError, OverflowError):
+    available_context = 0
+  if context_length and available_context < context_length:
+    return f"model context is {available_context or 'unknown'} tokens; {context_length} required"
+  return ""
+
+
+def llm_pool_route_candidates(
+  payload: Dict[str, Any], job: Dict[str, Any],
+  runtime_registry: Dict[str, Dict[str, Any]], host_id: str
+) -> List[Dict[str, Any]]:
+  capabilities, context_length, requirement_error = llm_pool_job_requirements(job)
+  if requirement_error:
+    return [{"hostId": host_id, "available": False, "immediate": False, "reason": requirement_error}]
+  local_host_id = normalize_text(host_id).lower()
+  target_host_id = normalize_text(payload.get("targetHostId")).lower()
+  visited = set(route_visited_hosts(payload))
+  candidates: List[Dict[str, Any]] = []
+
+  def add_member(member: Dict[str, Any], member_host_id: str, *, peer_url: str = "", snapshot: Optional[Dict[str, Any]] = None) -> None:
+    block_reason = llm_pool_member_block_reason(member, capabilities, context_length)
+    candidate_base = {
+      "hostId": member_host_id,
+      "runtimeName": member.get("runtimeName"),
+      "modelName": member.get("modelName"),
+      "resolvedModel": member.get("modelName"),
+      "contextLength": member.get("contextLength"),
+      "capabilities": sorted(member.get("capabilities") or []),
+      "url": peer_url,
+    }
+    if block_reason:
+      candidates.append({**candidate_base, "available": False, "immediate": False, "reason": block_reason})
+      return
+    runtime_status = member.get("runtimeStatus") if isinstance(member.get("runtimeStatus"), dict) else {}
+    runtime_state = normalize_text(runtime_status.get("status")).lower()
+    if member_host_id == local_host_id and (
+      runtime_state == "unknown"
+      or (runtime_is_stopped(runtime_status) and runtime_status.get("canStart") is not True)
+    ):
+      candidates.append({
+        **candidate_base, "available": False, "immediate": False,
+        "reason": f"local runtime is unavailable or cannot start: {member.get('runtimeName')}"
+      })
+      return
+    provider_job = llm_pool_job_for_runtime(job, member["runtimeName"], member["modelName"])
+    provider_job["resolvedModel"] = member["modelName"]
+    if member_host_id == local_host_id:
+      route = local_route_state(provider_job, runtime_registry, member_host_id)
+    else:
+      route = peer_route_candidate(member_host_id, peer_url, provider_job, snapshot_data=snapshot)
+    candidates.append({**route, **candidate_base})
+
+  include_local = not target_host_id or target_host_id == local_host_id
+  if include_local:
+    try:
+      statuses = list_runtime_statuses(runtime_registry)
+      ollama_models = []
+      if "ollama" in runtime_registry:
+        catalog = ollama_model_catalog()
+        ollama_models = catalog.get("models", []) if catalog.get("available") else []
+      members = llm_pool_member_candidates(statuses, ollama_models)
+      if members:
+        for member in members:
+          add_member(member, local_host_id)
+      else:
+        candidates.append({
+          "hostId": local_host_id, "available": False, "immediate": False,
+          "reason": "no exact Housekeeper-managed chat model is advertised locally"
+        })
+    except Exception as err:
+      candidates.append({
+        "hostId": local_host_id, "available": False, "immediate": False,
+        "reason": normalize_text(err) or "local chat model inventory is unavailable"
+      })
+
+  peers = configured_peers()
+  if target_host_id and target_host_id != local_host_id and target_host_id not in peers:
+    return [*candidates, {
+      "hostId": target_host_id, "available": False, "immediate": False,
+      "reason": f"unknown target host: {target_host_id}"
+    }]
+  for peer_host_id, peer_urls in peers.items():
+    peer_name = normalize_text(peer_host_id).lower()
+    if peer_name == local_host_id or peer_name in visited:
+      continue
+    if target_host_id and peer_name != target_host_id:
+      continue
+    endpoint_snapshot = None
+    endpoint_used = ""
+    failures = []
+    for endpoint in (normalize_text(item) for item in normalize_text(peer_urls).split("|") if normalize_text(item)):
+      try:
+        endpoint_snapshot = peer_request_json(endpoint, "/snapshot", timeout_ms=peer_timeout_ms())
+        endpoint_used = endpoint
+        break
+      except Exception as err:
+        failures.append(f"{endpoint}: {normalize_text(err) or 'peer request failed'}")
+    if not isinstance(endpoint_snapshot, dict):
+      reason = "all peer endpoints failed: " + "; ".join(failures)
+      record_peer_failure(peer_name, reason)
+      candidates.append({"hostId": peer_name, "available": False, "immediate": False, "reason": reason})
+      continue
+    record_peer_success(peer_name)
+    statuses = endpoint_snapshot.get("runtimes") if isinstance(endpoint_snapshot.get("runtimes"), list) else []
+    ollama_catalog = endpoint_snapshot.get("ollamaModelCatalog") if isinstance(endpoint_snapshot.get("ollamaModelCatalog"), dict) else {}
+    ollama_models = ollama_catalog.get("models", []) if ollama_catalog.get("available") else []
+    members = llm_pool_member_candidates(statuses, ollama_models)
+    if not members:
+      candidates.append({
+        "hostId": peer_name, "url": endpoint_used, "available": False, "immediate": False,
+        "reason": "peer advertises no exact Housekeeper-managed chat model"
+      })
+      continue
+    for member in members:
+      try:
+        add_member(member, peer_name, peer_url=endpoint_used, snapshot=endpoint_snapshot)
+      except Exception as err:
+        candidates.append({
+          "hostId": peer_name, "url": endpoint_used,
+          "runtimeName": member.get("runtimeName"), "modelName": member.get("modelName"),
+          "available": False, "immediate": False,
+          "reason": normalize_text(err) or "peer chat model route probe failed"
+        })
+  return candidates
+
+
+def select_llm_pool_route(
+  payload: Dict[str, Any], job: Dict[str, Any],
+  runtime_registry: Dict[str, Dict[str, Any]], host_id: str
+) -> Dict[str, Any]:
+  candidates = llm_pool_route_candidates(payload, job, runtime_registry, host_id)
+  target_host_id = normalize_text(payload.get("targetHostId")).lower()
+  selected, policy = select_llm_pool_candidate(candidates, normalize_text(host_id).lower())
+  if selected is None:
+    reasons = [normalize_text(item.get("reason")) for item in candidates if normalize_text(item.get("reason"))]
+    return {
+      "selected": None,
+      "candidates": candidates,
+      "forwarded": False,
+      "reason": reasons[0] if reasons else "no Housekeeper-managed chat model satisfies the requested capabilities and context",
+      "selectionPolicy": "explicit-target" if target_host_id else policy
+    }
+  selected_host = normalize_text(selected.get("hostId")).lower()
+  return {
+    "selected": selected,
+    "candidates": candidates,
+    "forwarded": selected_host != normalize_text(host_id).lower(),
+    "reason": (
+      f"selected {normalize_text(selected.get('runtimeName'))}:{normalize_text(selected.get('resolvedModel'))} "
+      f"by expected completion latency"
+    ),
+    "selectionPolicy": "explicit-target" if target_host_id else policy
+  }
+
+
 def select_route(payload: Dict[str, Any], job: Dict[str, Any], runtime_registry: Dict[str, Dict[str, Any]], host_id: str) -> Dict[str, Any]:
+  if is_logical_llm_pool_job(job):
+    return select_llm_pool_route(payload, job, runtime_registry, host_id)
   depth = route_forward_depth(payload)
   visited = set(route_visited_hosts(payload))
   qwen4_pool_job = is_logical_qwen4_pool_job(job)
@@ -4293,6 +4579,7 @@ def forward_job_to_peer(payload: Dict[str, Any], job: Dict[str, Any], route: Dic
   if not peer_url:
     return {"accepted": False, "error": "selected peer has no URL"}
   selected_device = normalize_text(selected.get("deviceId")) or execution_device_id(job)
+  llm_pool_job = is_logical_llm_pool_job(job)
   routing_model_name = normalize_text(job.get("modelRoutingName") or job.get("modelAlias"))
   visited = route_visited_hosts(payload)
   origin = normalize_text((payload.get("routing") or {}).get("originHostId")) if isinstance(payload.get("routing"), dict) else ""
@@ -4301,7 +4588,13 @@ def forward_job_to_peer(payload: Dict[str, Any], job: Dict[str, Any], route: Dic
   # The Qwen4 pool is runtime-independent: when the peer executes it on its own
   # llama.cpp runtime, forward the llama.cpp envelope carrying that exact model.
   forwarded_job = job
-  if is_logical_qwen4_pool_job(job) and normalize_text(selected.get("runtimeName")).lower() == QWEN4_POOL_RUNTIME:
+  if llm_pool_job:
+    forwarded_job = llm_pool_job_for_runtime(
+      job,
+      normalize_text(selected.get("runtimeName")),
+      normalize_text(selected.get("resolvedModel") or selected.get("modelName"))
+    )
+  elif is_logical_qwen4_pool_job(job) and normalize_text(selected.get("runtimeName")).lower() == QWEN4_POOL_RUNTIME:
     forwarded_job = qwen4_pool_job_for_llama_cpp(
       job,
       normalize_text(selected.get("resolvedModel"))
@@ -4321,8 +4614,8 @@ def forward_job_to_peer(payload: Dict[str, Any], job: Dict[str, Any], route: Dic
       job_with_resolved_model(forwarded_job, normalize_text(selected.get("resolvedModel"))).get("jobSpec")
       if normalize_text(selected.get("resolvedModel")) else forwarded_job["jobSpec"]
     ),
-    **({"modelRoutingName": routing_model_name} if forwarded_runtime == "strata" and normalize_text(selected.get("resolvedModel")) and routing_model_name else {}),
-    **({"sessionAffinityId": normalize_text(job.get("sessionAffinityId"))} if normalize_text(job.get("sessionAffinityId")) else {}),
+    **({"modelRoutingName": routing_model_name} if not llm_pool_job and forwarded_runtime == "strata" and normalize_text(selected.get("resolvedModel")) and routing_model_name else {}),
+    **({"sessionAffinityId": normalize_text(job.get("sessionAffinityId"))} if not llm_pool_job and normalize_text(job.get("sessionAffinityId")) else {}),
     "deviceId": selected_device,
     "dischargeAllowed": job.get("dischargeAllowed", True),
     "source": job.get("source") or {"hostId": "unknown"},
@@ -4528,6 +4821,18 @@ def qwen4_normalized_idempotency_spec(job_spec: Any) -> Any:
   return normalized
 
 
+def llm_pool_request_digest(job: Dict[str, Any]) -> str:
+  request = {
+    "profileName": normalize_text(job.get("profileName")),
+    "jobSpec": job.get("jobSpec"),
+    "sessionAffinityId": normalize_text(job.get("sessionAffinityId")),
+    "targetHostId": normalize_text(job.get("targetHostId")).lower(),
+    "dischargeAllowed": job.get("dischargeAllowed", True),
+  }
+  encoded = json.dumps(request, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+  return sha256(encoded).hexdigest()
+
+
 def same_submission_envelope(existing: Dict[str, Any], candidate: Dict[str, Any]) -> bool:
   runtime_matches = (
     normalize_text(existing.get("runtimeName")).lower()
@@ -4545,6 +4850,11 @@ def same_submission_envelope(existing: Dict[str, Any], candidate: Dict[str, Any]
       runtime_matches
       and qwen4_normalized_idempotency_spec(existing.get("jobSpec"))
       == qwen4_normalized_idempotency_spec(candidate.get("jobSpec"))
+      and target_matches
+    )
+  if existing.get("llmPoolAlias") == "llm" and is_logical_llm_pool_job(candidate):
+    return (
+      normalize_text(existing.get("llmPoolRequestDigest")) == llm_pool_request_digest(candidate)
       and target_matches
     )
   return (
@@ -4602,6 +4912,17 @@ def submit_job(
     }
 
   runtime_lower = runtime_name.lower()
+  if runtime_lower == "llm":
+    if not isinstance(job_spec, dict):
+      return {"accepted": False, "error": "llm jobSpec must be map"}
+    kind = normalize_text(job_spec.get("kind")).lower()
+    if kind != "llm-chat":
+      return {"accepted": False, "error": "llm jobSpec.kind must be llm-chat"}
+    if not isinstance(job_spec.get("payload"), dict):
+      return {"accepted": False, "error": "llm-chat jobSpec.payload must be map"}
+    if "poolRequirements" in job_spec and not isinstance(job_spec.get("poolRequirements"), dict):
+      return {"accepted": False, "error": "llm-chat jobSpec.poolRequirements must be map"}
+
   if runtime_lower == "ollama":
     if not isinstance(job_spec, dict):
       return {
@@ -4849,17 +5170,29 @@ def submit_job(
         }
     route_started = time.monotonic()
     qwen4_pool_job = is_logical_qwen4_pool_job(job)
+    llm_pool_job = is_logical_llm_pool_job(job)
+    llm_pool_digest = llm_pool_request_digest(job) if llm_pool_job else ""
     if dispatch_paused() and target_host_id in {"", selected_host}:
-      local = local_route_state(job, runtime_registry, selected_host)
-      route = {
-        "selected": local if local.get("available") else None,
-        "candidates": [local],
-        "forwarded": False,
-        "reason": "Housekeeper is paused for a soft restart; accepted work stays queued locally",
-        "selectionPolicy": "maintenance-queue"
-      }
-      if not local.get("available"):
-        route = select_route(payload, job, runtime_registry, selected_host)
+      if llm_pool_job:
+        local_route = select_llm_pool_route(
+          {**payload, "targetHostId": selected_host}, job, runtime_registry, selected_host
+        )
+        route = (
+          {**local_route, "reason": "Housekeeper is paused for a soft restart; accepted work stays queued locally", "selectionPolicy": "maintenance-queue"}
+          if local_route.get("selected")
+          else select_route(payload, job, runtime_registry, selected_host)
+        )
+      else:
+        local = local_route_state(job, runtime_registry, selected_host)
+        route = {
+          "selected": local if local.get("available") else None,
+          "candidates": [local],
+          "forwarded": False,
+          "reason": "Housekeeper is paused for a soft restart; accepted work stays queued locally",
+          "selectionPolicy": "maintenance-queue"
+        }
+        if not local.get("available"):
+          route = select_route(payload, job, runtime_registry, selected_host)
     else:
       route = select_route(payload, job, runtime_registry, selected_host)
     if not route.get("selected") and route.get("retryable"):
@@ -4886,7 +5219,7 @@ def submit_job(
             except Exception as persist_error:
               print(f"[gpu-housekeeper] could not persist forwarded route timing {remote_job_id}: {normalize_text(persist_error)}", flush=True)
           result["route"] = job["route"]
-        if result.get("accepted") and affinity_id and not qwen4_pool_job:
+        if result.get("accepted") and affinity_id and not qwen4_pool_job and not llm_pool_job:
           remember_session_affinity(affinity_id, normalize_text(result.get("executionHostId")) or normalize_text(selected.get("hostId")))
         if not result.get("accepted") and qwen4_route_reserved:
           release_qwen4_route(selected.get("hostId"))
@@ -4912,7 +5245,17 @@ def submit_job(
         "error": route.get("reason") or "no executable local or peer GPU target",
         "route": {"candidates": route.get("candidates", [])}
       }
-    if qwen4_pool_job and normalize_text(selected.get("runtimeName")).lower() == QWEN4_POOL_RUNTIME:
+    if llm_pool_job:
+      job = llm_pool_job_for_runtime(
+        job,
+        normalize_text(selected.get("runtimeName")),
+        normalize_text(selected.get("resolvedModel") or selected.get("modelName"))
+      )
+      job["llmPoolAlias"] = "llm"
+      job["llmPoolRequestDigest"] = llm_pool_digest
+      profile_name = normalize_text(job.get("profileName"))
+      runtime_name = normalize_text(job.get("runtimeName"))
+    elif qwen4_pool_job and normalize_text(selected.get("runtimeName")).lower() == QWEN4_POOL_RUNTIME:
       # The Qwen4 pool is runtime-independent, so a llama.cpp host executes the
       # job with its own exact model instead of the Strata envelope.
       job = qwen4_pool_job_for_llama_cpp(
@@ -4963,7 +5306,7 @@ def submit_job(
       }
 
   record_queue_transition(selected_host, "submitted")
-  if affinity_id and not qwen4_pool_job:
+  if affinity_id and not qwen4_pool_job and not llm_pool_job:
     remember_session_affinity(affinity_id, selected_host)
 
   return {
@@ -8016,15 +8359,41 @@ def list_runtime_statuses(runtime_registry: Dict[str, Dict[str, Any]]) -> List[D
   for runtime_name in sorted(runtime_registry.keys()):
     entry = runtime_registry[runtime_name]
     status = parse_runtime_status(entry)
+    normalized_runtime_name = normalize_text(runtime_name).lower()
+    if normalized_runtime_name in LLM_POOL_RUNTIME_JOB_KINDS:
+      status["runtimeMode"] = normalize_text(entry.get("runtimeMode")).lower()
+      status["canStart"] = bool(entry.get("beginAction") or entry.get("containerName"))
+      try:
+        default_context = max(0, int(entry.get("defaultContextLength") or 0))
+      except (TypeError, ValueError, OverflowError):
+        default_context = 0
+      try:
+        observed_context = max(0, int(status.get("contextLength") or 0))
+      except (TypeError, ValueError, OverflowError):
+        observed_context = 0
+      if not observed_context:
+        observed_context = default_context
+      status["contextLength"] = observed_context
+      status["defaultContextLength"] = default_context
+      configured_capabilities = normalize_llm_capabilities(entry.get("llmCapabilities"))
+      if configured_capabilities is not None:
+        status["llmCapabilities"] = sorted(configured_capabilities)
+      if normalized_runtime_name == "strata":
+        status["modelAliases"] = strata_model_aliases(entry, status)
     if normalize_text(runtime_name).lower() == "llama.cpp":
       status["openaiModelId"] = openai_model_id({"llama.cpp": entry})
-      # Advertise vision so submitters/peers can keep image jobs on hosts whose
-      # projector is loaded (see peer_route_candidate / local_route_state).
-      status["visionAvailable"] = llama_cpp_vision_available(entry)
+      properties = llama_cpp_runtime_properties(entry)
+      status["visionAvailable"] = llama_cpp_vision_from_properties(properties)
+      observed_context = llama_cpp_context_from_properties(properties)
+      if observed_context:
+        status["contextLength"] = observed_context
     elif normalize_text(runtime_name).lower() == "glimmer":
-      # The Glimmer runtime always loads its mmproj, so it advertises vision too.
       status["openaiModelId"] = normalize_text(entry.get("openaiModelId"))
-      status["visionAvailable"] = llama_cpp_vision_available(entry)
+      properties = llama_cpp_runtime_properties(entry)
+      status["visionAvailable"] = llama_cpp_vision_from_properties(properties)
+      observed_context = llama_cpp_context_from_properties(properties)
+      if observed_context:
+        status["contextLength"] = observed_context
     status["concurrencySafe"] = bool(entry.get("concurrencySafe", False))
     status["exclusiveHostGpu"] = bool(entry.get("exclusiveHostGpu", False))
     status["deviceId"] = normalize_text(entry.get("deviceId"))
@@ -10479,6 +10848,7 @@ def load_runtime_registry() -> Dict[str, Dict[str, Any]]:
         runtime_ready_timeout_sec = max(1, int(item.get("runtimeReadyTimeoutSec") or 90))
       except (TypeError, ValueError):
         runtime_ready_timeout_sec = 90
+      llm_capabilities = normalize_llm_capabilities(item.get("llmCapabilities"))
       registry[runtime_name] = {
         "runtimeName": runtime_name,
         "containerName": container_name,
@@ -10497,6 +10867,7 @@ def load_runtime_registry() -> Dict[str, Dict[str, Any]]:
         "runtimeReadyTimeoutSec": runtime_ready_timeout_sec,
         "runtimeUrl": runtime_url,
         "openaiModelId": normalize_text(item.get("openaiModelId")),
+        "llmCapabilities": sorted(llm_capabilities) if llm_capabilities is not None else None,
         "kubernetesApiUrl": normalize_text(item.get("kubernetesApiUrl")),
         "kubernetesTokenFile": normalize_text(item.get("kubernetesTokenFile")),
         "kubernetesCaFile": normalize_text(item.get("kubernetesCaFile")),
@@ -11154,9 +11525,10 @@ def execute_registered_job(remote_job_id: str, runtime_registry: Dict[str, Dict[
             execution_seconds=max(0.000001, time.monotonic() - execution_started),
             outcome=outcome,
             output_tokens=generation.get("output_tokens") or usage.get("output_tokens"),
-            generation_seconds=generation.get("generation_seconds"),
+            generation_seconds=generation.get("generation_seconds") or usage.get("generation_seconds"),
             prompt_tokens=generation.get("prompt_tokens") or usage.get("prompt_tokens"),
-            cached_prompt_tokens=usage.get("cached_prompt_tokens")
+            cached_prompt_tokens=usage.get("cached_prompt_tokens"),
+            prompt_seconds=generation.get("prompt_seconds") or usage.get("prompt_seconds")
           )
           record_housekeeper_latency(
             "runtime",
