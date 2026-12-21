@@ -281,3 +281,30 @@ results are recorded in §12.
   original 512K Compose setting was restored through Housekeeper; a managed
   canary succeeded and `/runtime` again reported `contextLength=524288`. The
   final status showed 23,747/24,576 MB used and 378 MB free, with Mriczo idle.
+
+## 16. DFlash proposal maximum 15 A/B at 256K — 2026-12-21
+
+- At 262,144 tokens with Q8 K/V, the same three prompts and 512-token cap were
+  rerun with `--spec-draft-n-max 15`. The live container command confirmed the
+  flag was active. Decode rates were 104.93, 97.52, and 115.97 tokens/s: median
+  **104.93**, mean **106.14**, range **97.52–115.97 tokens/s**.
+
+  | Job | Prompt / cached tokens | Completion tokens | Prompt tokens/s | Decode tokens/s | Draft / accepted | Finish |
+  | --- | ---: | ---: | ---: | ---: | ---: | --- |
+  | `job-cf17f5bb89ee` | 177 / 145 | 512 | 273.08 | 104.93 | 1,774 / 391 | length |
+  | `job-9659ae45bb15` | 174 / 0 | 512 | 657.47 | 97.52 | 1,928 / 382 | length |
+  | `job-f6dff40d064c` | 173 / 0 | 512 | 680.76 | 115.97 | 1,592 / 404 | length |
+
+- Against the matched default-3 256K median of 94.32 tokens/s, max-15 improved
+  the median by 10.61 tokens/s (**11.2%**). Draft acceptance fell from
+  1,009 / 1,566 (**64.4%**) at default 3 to 1,177 / 5,294 (**22.2%**) at max
+  15; the longer proposals still improved measured decode throughput in this
+  sample.
+- Housekeeper reported 21,497/24,576 MB used (2,628 MB free), about 30 MB more
+  than the matched default-3 256K observation. All three runs used the full
+  512-token reasoning budget and returned no visible answer. This is a small
+  decode-only A/B; the max-15 setting was temporary and was not tested at 512K.
+- Restored the original 512K/default-3 command through Housekeeper. The
+  container command had no explicit proposal-limit flag, a managed canary
+  succeeded, `/runtime` reported `contextLength=524288`, and final Mriczo
+  status was idle with 23,747/24,576 MB used (378 MB free).
