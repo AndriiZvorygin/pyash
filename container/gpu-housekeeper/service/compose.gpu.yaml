@@ -80,7 +80,7 @@ services:
       - --port
       - "8083"
       - --ctx-size
-      - "262144"
+      - "524288"
       - --cache-type-k
       - q8_0
       - --cache-type-v

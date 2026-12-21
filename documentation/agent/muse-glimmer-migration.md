@@ -180,8 +180,9 @@ results are recorded in §12.
   before each Housekeeper deployment; no model was manually unloaded. After
   managed jobs, Glimmer remained loaded on Mriczo while the local Qwen runtime
   remained stopped. SWAC's Qwen4 stayed loaded and unchanged.
-- Runtime and DSH admission are aligned at 262,144 tokens. The final Glimmer
-  command uses `--cache-type-k q8_0 --cache-type-v q8_0` and keeps the
+- At the end of this comparison, DSH's generic-pool default remains 262,144
+  tokens, while the Glimmer runtime's tested slot capacity is recorded in §13.
+  The Glimmer command uses `--cache-type-k q8_0 --cache-type-v q8_0` and keeps the
   multimodal projector on GPU. A 1,048,576-token trial failed during startup
   with repeated CUDA OOMs allocating a 2.1-GiB compute buffer; it was reverted
   and not left deployed.
@@ -214,3 +215,27 @@ results are recorded in §12.
   suite passed 20/20. The live DSH plugin was recomposed (`application: applied`)
   and its Config schema reports `llmContextWindow=262144`. No Qwen4 retirement,
   video test, or full cutover was performed.
+
+## 13. 512K Q8 context canary — 2026-12-21
+
+- The [Glimmer text config](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/raw/main/config.json)
+  specifies 52 layers, 2 KV heads, 128-wide heads, 13 full-attention layers,
+  and a 2,048-token sliding window on the other 39. With Q8_0 storage
+  (34 bytes per 32 values), the cache-only estimate is about 1.77 GiB at
+  262,144 tokens and 3.49 GiB at 524,288, an increase of about 1.73 GiB.
+- After a stable idle window, Housekeeper deployed `--ctx-size 524288` with
+  Q8 K/V unchanged. Runtime `/props` reported `n_ctx=524288`; the server log
+  showed `n_ctx_slot=524288` and reached listening about 18 seconds after the
+  first model-load marker.
+- Mriczo measured 23,755/24,576 MB used (370 MB free) after load and
+  23,777/24,576 MB used (348 MB free) after the short canaries, versus
+  21,493 MB used (2,632 MB free) at 262K. The cache estimate is not the whole
+  allocation; the observed additional runtime/buffer footprint is larger.
+- Managed text canary `job-1b4824b62b4f` completed successfully at 512K with
+  `finish_reason=stop` and content `2`. Earlier 16- and 64-token probes spent
+  their output budgets on reasoning and were not counted as visible-answer
+  passes. No full-length 512K prompt or image/video prefill was attempted.
+- Result: 512K startup and a short text completion fit, but leave only about
+  348 MB free. The runtime remains at 512K for this canary; DSH's generic pool
+  default remains 262K. Treat long-prefill and multimodal headroom as unverified
+  and tight rather than assuming the full nominal window is production-safe.
