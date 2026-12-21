@@ -162,3 +162,44 @@ test("resolves llm as a capability-filtered generic chat pool", async () => {
   assert.equal(larger.context.contextWindow, 131072);
   assert.equal(larger.defaultMaxTokens, 32768);
 });
+
+test("submits the configured generic pool context requirement", async () => {
+  const previousFetch = globalThis.fetch;
+  let submitted;
+  globalThis.fetch = async (url, init) => {
+    const parsed = new URL(String(url));
+    if (parsed.pathname === "/submit") {
+      submitted = JSON.parse(init.body);
+      return Response.json({ accepted: true, remoteJobId: "job-generic-context" });
+    }
+    assert.equal(parsed.pathname, "/job/job-generic-context/wait");
+    return Response.json({
+      status: "success",
+      chunks: [],
+      result: { choices: [{ finish_reason: "stop", message: { content: "ok" } }] }
+    });
+  };
+  try {
+    let adapter;
+    const ctx = {
+      get: () => ({ readImageRequest: async () => { throw new Error("unused"); } }),
+      llm: { registerAdapter: (_providers, value) => { adapter = value; return () => {}; } },
+      effect: (effect) => effect()
+    };
+    apply(ctx, Config({ managerUrl: "http://housekeeper.test", llmContextWindow: 65536 }));
+    for await (const _chunk of adapter.stream({
+      provider: "pyash-gpu-housekeeper",
+      model: "llm",
+      messages: [{ role: "user", content: "hello" }],
+      tools: [{ name: "report", description: "Report a value.", parameters: { type: "object", properties: {} } }]
+    })) {}
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+  assert.equal(submitted.jobSpec.kind, "llm-chat");
+  assert.deepEqual(submitted.jobSpec.poolRequirements, {
+    capabilities: ["text", "tools"],
+    contextLength: 65536
+  });
+  assert.equal(submitted.jobSpec.payload.max_tokens, 16384);
+});
