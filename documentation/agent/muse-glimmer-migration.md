@@ -239,3 +239,22 @@ results are recorded in §12.
   348 MB free. The runtime remains at 512K for this canary; DSH's generic pool
   default remains 262K. Treat long-prefill and multimodal headroom as unverified
   and tight rather than assuming the full nominal window is production-safe.
+
+## 14. Text decode throughput at 512K — 2026-12-21
+
+- Three sequential Housekeeper-managed text requests ran on the warm 512K
+  Glimmer runtime with the default reasoning setting. The llama.cpp server's
+  `predicted_per_second` rates were 94.75, 87.30, and 94.58 tokens/s: median
+  **94.58**, mean **92.21**, range **87.30–94.75 tokens/s**.
+
+  | Job | Prompt / cached tokens | Completion tokens | Prompt tokens/s | Decode tokens/s | Finish |
+  | --- | ---: | ---: | ---: | ---: | --- |
+  | `job-507884f0add1` | 177 / 145 | 512 | 273.63 | 94.75 | length |
+  | `job-d8e024ede3c1` | 174 / 145 | 512 | 280.69 | 87.30 | length |
+  | `job-1cb8ecfc029a` | 173 / 145 | 512 | 230.43 | 94.58 | length |
+
+- All three samples used their full 512-token budget on reasoning and returned
+  no visible answer. They are decode-throughput measurements, not completed
+  answer tests. The prompt rates are cache-assisted: only 28–32 tokens per
+  request were uncached. The separate completed canary `job-1b4824b62b4f`
+  returned `2` at 82.03 decode tokens/s over 154 completion tokens.
