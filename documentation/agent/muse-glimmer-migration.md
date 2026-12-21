@@ -260,3 +260,24 @@ results are recorded in §12.
   answer tests. The prompt rates are cache-assisted: only 28–32 tokens per
   request were uncached. The separate completed canary `job-1b4824b62b4f`
   returned `2` at 82.03 decode tokens/s over 154 completion tokens.
+
+## 15. Matched 256K versus 512K decode comparison — 2026-12-21
+
+- The same three prompts and 512-token cap were run at 262,144 tokens with Q8
+  K/V. Decode rates were 93.51, 94.32, and 94.78 tokens/s: median **94.32**,
+  mean **94.20**, range **93.51–94.78 tokens/s**.
+
+  | Job | Prompt / cached tokens | Completion tokens | Prompt tokens/s | Decode tokens/s | Finish |
+  | --- | ---: | ---: | ---: | ---: | --- |
+  | `job-a2ebecc97093` | 177 / 145 | 512 | 263.74 | 93.51 | length |
+  | `job-c1c7dee52531` | 174 / 145 | 512 | 255.98 | 94.32 | length |
+  | `job-51f2844d373b` | 173 / 145 | 512 | 256.88 | 94.78 | length |
+
+- Compared with the 512K median of 94.58 tokens/s, the 256K median differs by
+  only 0.26 tokens/s. This small three-sample comparison shows no meaningful
+  decode-rate change; DFlash acceptance and sample variance remain factors.
+  Both sets hit the reasoning-token cap, so neither is a visible-answer test.
+- At 256K, Housekeeper reported 21,467/24,576 MB used and 2,658 MB free. The
+  original 512K Compose setting was restored through Housekeeper; a managed
+  canary succeeded and `/runtime` again reported `contextLength=524288`. The
+  final status showed 23,747/24,576 MB used and 378 MB free, with Mriczo idle.
