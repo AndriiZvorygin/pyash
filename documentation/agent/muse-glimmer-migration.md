@@ -331,3 +331,15 @@ results are recorded in §12.
 - The max-15 flag was temporary. Restored the original 512K/default-3 runtime
   through Housekeeper; a managed canary returned `2`, `/runtime` reported
   `contextLength=524288`, and Mriczo ended idle at 23,747/24,576 MB used.
+
+## 18. Persistent max-15 enablement — 2026-12-21
+
+- At the user's request, added `--spec-draft-n-max 15` to the Mriczo Glimmer
+  Compose command while retaining the 524,288 context and Q8 K/V cache. Compose
+  validation succeeded and Housekeeper deployed the setting.
+- The live container command reports context 524,288 and max draft 15. Managed
+  canary `job-55abc087e29b` returned `2` at 107.79 tokens/s; `/runtime`
+  reported Glimmer running at `contextLength=524288`.
+- Final Housekeeper status was healthy and idle with 23,747/24,576 MB used
+  (378 MB free). Unlike the A/B phase in §17, max 15 is now the persistent
+  configured setting.

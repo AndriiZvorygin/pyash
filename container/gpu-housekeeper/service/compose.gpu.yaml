@@ -73,6 +73,8 @@ services:
       - /models/glimmer/dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf
       - --spec-type
       - draft-dflash2
+      - --spec-draft-n-max
+      - "15"
       - --alias
       - meta-models/Muse-Glimmer-1.5-30B-INT4-Q4_K
       - --host
