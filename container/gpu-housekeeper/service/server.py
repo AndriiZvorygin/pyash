@@ -4646,6 +4646,15 @@ def submit_job(
     if not isinstance(job_spec.get("payload"), dict):
       return {"accepted": False, "error": "llama.cpp-chat jobSpec.payload must be map"}
 
+  if runtime_lower == "glimmer":
+    if not isinstance(job_spec, dict):
+      return {"accepted": False, "error": "glimmer jobSpec must be map"}
+    kind = normalize_text(job_spec.get("kind")).lower()
+    if kind != "glimmer-chat":
+      return {"accepted": False, "error": "glimmer jobSpec.kind must be glimmer-chat"}
+    if not isinstance(job_spec.get("payload"), dict):
+      return {"accepted": False, "error": "glimmer-chat jobSpec.payload must be map"}
+
   if runtime_lower == "qwen4_fast":
     if not isinstance(job_spec, dict):
       return {"accepted": False, "error": "qwen4_fast jobSpec must be map"}
@@ -6870,16 +6879,16 @@ def capacity_plan_for_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[
       target_loaded = request_strata_status().get("loaded") is True
     except Exception:
       target_loaded = False
-  if normalize_text(job.get("runtimeName")).lower() == "llama.cpp":
+  if normalize_text(job.get("runtimeName")).lower() in {"llama.cpp", "glimmer"}:
     try:
-      loaded_models = llama_cpp_model_names(runtime_registry.get("llama.cpp") or {})
+      loaded_models = llama_cpp_model_names(runtime_registry.get(normalize_text(job.get("runtimeName")).lower()) or {})
       target_loaded = target_profile in loaded_models
       if target_loaded:
         with _LOCK:
           _PROFILES[target_profile] = {
             **_PROFILES.get(target_profile, {}),
             "profileName": target_profile,
-            "runtimeName": "llama.cpp",
+            "runtimeName": normalize_text(job.get("runtimeName")).lower(),
             "loaded": True
           }
     except Exception:
@@ -8002,6 +8011,10 @@ def list_runtime_statuses(runtime_registry: Dict[str, Dict[str, Any]]) -> List[D
       status["openaiModelId"] = openai_model_id({"llama.cpp": entry})
       # Advertise vision so submitters/peers can keep image jobs on hosts whose
       # projector is loaded (see peer_route_candidate / local_route_state).
+      status["visionAvailable"] = llama_cpp_vision_available(entry)
+    elif normalize_text(runtime_name).lower() == "glimmer":
+      # The Glimmer runtime always loads its mmproj, so it advertises vision too.
+      status["openaiModelId"] = normalize_text(entry.get("openaiModelId"))
       status["visionAvailable"] = llama_cpp_vision_available(entry)
     status["concurrencySafe"] = bool(entry.get("concurrencySafe", False))
     status["exclusiveHostGpu"] = bool(entry.get("exclusiveHostGpu", False))
@@ -9933,6 +9946,70 @@ def execute_llama_cpp_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[
   return result
 
 
+def execute_glimmer_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+  job_spec = job.get("jobSpec")
+  if not isinstance(job_spec, dict) or normalize_text(job_spec.get("kind")).lower() != "glimmer-chat":
+    raise RuntimeError("unsupported glimmer job kind")
+  payload = job_spec.get("payload")
+  if not isinstance(payload, dict):
+    raise RuntimeError("glimmer-chat payload must be a map")
+  model = normalize_text(payload.get("model")) or normalize_text(job.get("profileName"))
+  if not model:
+    raise RuntimeError("glimmer-chat requires a model name or alias")
+
+  ensure_runtime_ready(runtime_registry, "glimmer")
+  runtime_entry = runtime_registry.get("glimmer") or {}
+  status = parse_runtime_status(runtime_entry)
+  if status.get("status") != "running" or status.get("loaded") is not True:
+    raise RuntimeError(status.get("message") or "glimmer model is not ready")
+
+  request = dict(payload)
+  request["model"] = model
+  request["stream"] = payload.get("stream") is True and callable(getattr(_JOB_CONTEXT, "on_chunk", None))
+  timeout_sec = int(job_spec.get("timeoutSec") or os.environ.get("GLIMMER_RUNTIME_TIMEOUT_SEC", "1800"))
+  def complete(body):
+    return request_llama_cpp_json(
+      "/v1/chat/completions", body, timeout_sec=timeout_sec, runtime_entry=runtime_entry
+    )
+
+  parse_error = "Failed to parse tool call arguments as JSON"
+  try:
+    try:
+      result = complete(request)
+    except RuntimeError as first:
+      # HTTP rejection precedes any streamed deltas. Never replay a partial
+      # stream. Keep the original tools and budget; free reasoning tokens.
+      if not (request.get("tools") and str(first).startswith("llama.cpp API request failed (500):")
+              and parse_error in str(first) and request.get("reasoning_effort") != "none"):
+        raise
+      result = complete(dict(request, reasoning_effort="none"))
+  except RuntimeError as err:
+    message = normalize_text(err)
+    if parse_error in message:
+      # A parser error alone cannot establish truncation or execution history.
+      result = {
+        "choices": [{
+          "message": {
+            "role": "assistant",
+            "content": "Housekeeper: glimmer reported invalid tool-call JSON. No valid call was returned for this step."
+          },
+          "finish_reason": "stop"
+        }],
+        "model": model,
+        "usage": None
+      }
+    else:
+      raise
+  profile_name = normalize_text(job.get("profileName")) or model
+  with _LOCK:
+    _PROFILES[profile_name] = {
+      "profileName": profile_name,
+      "runtimeName": "glimmer",
+      "loaded": True
+    }
+  return result
+
+
 def execute_qwen4_fast_job(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
   job_spec = job.get("jobSpec")
   if not isinstance(job_spec, dict) or normalize_text(job_spec.get("kind")).lower() != "qwen4-fast-chat":
@@ -10300,6 +10377,8 @@ def execute_job(
     return execute_strata_job(job, runtime_registry)
   if runtime_name == "llama.cpp":
     return execute_llama_cpp_job(job, runtime_registry)
+  if runtime_name == "glimmer":
+    return execute_glimmer_job(job, runtime_registry)
   if runtime_name == "qwen4_fast":
     return execute_qwen4_fast_job(job, runtime_registry)
   if runtime_name == "comfyui":
@@ -10340,6 +10419,10 @@ def load_runtime_registry() -> Dict[str, Dict[str, Any]]:
 
   registry: Dict[str, Dict[str, Any]] = {}
   if entries:
+    # The JSON registry is additive: configured entries layer over the default
+    # fleet runtimes (ollama, comfyui, katago, huggingface, vliw) so a single
+    # extra runtime such as glimmer never silently drops the defaults.
+    registry = {key: dict(value) for key, value in DEFAULT_RUNTIME_REGISTRY.items()}
     for item in entries:
       runtime_name = normalize_text(item.get("runtimeName")).lower()
       container_name = normalize_text(item.get("containerName"))

@@ -9174,5 +9174,174 @@ class HousekeeperQwen4PoolRuntimeTests(unittest.TestCase):
     self.assertEqual(job["resolvedModel"], "qwen4-mriczo-variant")
 
 
+class HousekeeperGlimmerRuntimeTests(unittest.TestCase):
+  GLIMMER_MODEL = "meta-models/Muse-Glimmer-1.5-30B-INT4-Q4_K"
+
+  def setUp(self):
+    self.jobs = dict(server._JOBS)
+    self.host_id = server.Handler.host_id
+    self.registry = server.Handler.runtime_registry
+    server._JOBS.clear()
+    server.Handler.host_id = "mriczo"
+
+  def tearDown(self):
+    server._JOBS.clear()
+    server.Handler.host_id = self.host_id
+    server.Handler.runtime_registry = self.registry
+
+  def glimmer_entry(self):
+    return {
+      "runtimeName": "glimmer",
+      "containerName": "glimmer",
+      "runtimeMode": "llama.cpp-openai",
+      "runtimeUrl": "http://glimmer:8083",
+      "openaiModelId": self.GLIMMER_MODEL,
+      "minimumVramRequiredMb": 22500,
+      "runtimeReadyTimeoutSec": 60,
+      "deviceId": "gpu0",
+      "gpuExpected": True,
+      "dischargeKind": "llama.cpp",
+      "activityProbe": "llama.cpp-housekeeper",
+      "keepWarm": False,
+      "concurrencySafe": False
+    }
+
+  def test_registry_json_entry_is_loaded_with_its_fields(self):
+    with patch.dict(os.environ, {"GPU_HOUSEKEEPER_RUNTIME_REGISTRY": json.dumps([self.glimmer_entry()])}):
+      registry = server.load_runtime_registry()
+    entry = registry.get("glimmer")
+    self.assertIsNotNone(entry)
+    self.assertEqual(entry["runtimeUrl"], "http://glimmer:8083")
+    self.assertEqual(entry["openaiModelId"], self.GLIMMER_MODEL)
+    self.assertEqual(entry["minimumVramRequiredMb"], 22500)
+    self.assertEqual(entry["runtimeReadyTimeoutSec"], 60)
+    self.assertEqual(entry["dischargeKind"], "llama.cpp")
+    self.assertEqual(entry["activityProbe"], "llama.cpp-housekeeper")
+    self.assertEqual(entry["beginAction"], ["start", "glimmer"])
+    self.assertEqual(entry["stopAction"], ["stop", "glimmer"])
+    self.assertEqual(entry["restartAction"], ["restart", "glimmer"])
+    self.assertIs(entry["keepWarm"], False)
+    self.assertIs(entry["concurrencySafe"], False)
+
+  def test_registry_json_entries_merge_over_the_default_fleet_runtimes(self):
+    with patch.dict(os.environ, {"GPU_HOUSEKEEPER_RUNTIME_REGISTRY": json.dumps([self.glimmer_entry()])}):
+      registry = server.load_runtime_registry()
+    self.assertIn("glimmer", registry)
+    for default_name in server.DEFAULT_RUNTIME_REGISTRY:
+      self.assertIn(default_name, registry)
+
+  def test_submit_accepts_glimmer_chat_and_rejects_other_kinds(self):
+    server.parse_nvidia_smi = lambda: {
+      "available": True,
+      "devices": [{"deviceId": "gpu0", "vramTotalMb": 24576, "vramUsedMb": 0, "vramFreeMb": 24576}]
+    }
+    registry = {"glimmer": self.glimmer_entry()}
+    job = {
+      "handleId": "glimmer-submit-test",
+      "runtimeName": "glimmer",
+      "profileName": self.GLIMMER_MODEL,
+      "jobSpec": {
+        "kind": "glimmer-chat",
+        "payload": {"model": self.GLIMMER_MODEL, "messages": [{"role": "user", "content": "hello"}]}
+      }
+    }
+    accepted = server.submit_job(job, registry, "mriczo", "127.0.0.1")
+    self.assertTrue(accepted.get("accepted"))
+    wrong = json.loads(json.dumps(job))
+    wrong["handleId"] = "glimmer-submit-wrong-kind"
+    wrong["jobSpec"]["kind"] = "llama.cpp-chat"
+    rejected = server.submit_job(wrong, registry, "mriczo", "127.0.0.1")
+    self.assertFalse(rejected.get("accepted"))
+    self.assertIn("glimmer-chat", rejected.get("error") or "")
+
+  def test_execute_glimmer_job_routes_to_the_glimmer_runtime_entry(self):
+    registry = {"glimmer": self.glimmer_entry()}
+    job = {
+      "runtimeName": "glimmer",
+      "profileName": self.GLIMMER_MODEL,
+      "jobSpec": {
+        "kind": "glimmer-chat",
+        "payload": {"model": self.GLIMMER_MODEL, "messages": [{"role": "user", "content": "hello"}]}
+      }
+    }
+    answer = {"choices": [{"message": {"content": "managed glimmer answer"}}]}
+    profile = self.GLIMMER_MODEL
+    previous_profile = server._PROFILES.pop(profile, None)
+    with patch.object(server, "ensure_runtime_ready") as ensure_ready, \
+         patch.object(server, "parse_runtime_status", return_value={"status": "running", "loaded": True}), \
+         patch.object(server, "request_llama_cpp_json", return_value=answer) as request:
+      try:
+        result = server.execute_glimmer_job(job, registry)
+        profile_after = dict(server._PROFILES[profile])
+      finally:
+        server._PROFILES.pop(profile, None)
+        if previous_profile is not None:
+          server._PROFILES[profile] = previous_profile
+
+    ensure_ready.assert_called_once_with(registry, "glimmer")
+    request.assert_called_once()
+    self.assertEqual(request.call_args.args[0], "/v1/chat/completions")
+    self.assertEqual(request.call_args.args[1]["model"], self.GLIMMER_MODEL)
+    self.assertFalse(request.call_args.args[1]["stream"])
+    self.assertEqual(request.call_args.kwargs.get("runtime_entry"), registry["glimmer"])
+    self.assertEqual(result, answer)
+    self.assertEqual(profile_after["runtimeName"], "glimmer")
+    self.assertTrue(profile_after["loaded"])
+
+  def test_execute_glimmer_job_rejects_the_llama_cpp_kind(self):
+    registry = {"glimmer": self.glimmer_entry()}
+    job = {
+      "runtimeName": "glimmer",
+      "profileName": self.GLIMMER_MODEL,
+      "jobSpec": {
+        "kind": "llama.cpp-chat",
+        "payload": {"model": self.GLIMMER_MODEL, "messages": []}
+      }
+    }
+    with patch.object(server, "ensure_runtime_ready"), \
+         patch.object(server, "parse_runtime_status", return_value={"status": "running", "loaded": True}):
+      with self.assertRaises(RuntimeError):
+        server.execute_glimmer_job(job, registry)
+
+  def test_capacity_plan_treats_a_loaded_glimmer_model_as_warm(self):
+    server.parse_nvidia_smi = lambda: {
+      "available": True,
+      "devices": [{"deviceId": "gpu0", "vramTotalMb": 24576, "vramUsedMb": 24000, "vramFreeMb": 576}],
+    }
+    server.llama_cpp_model_names = lambda runtime_entry=None: [self.GLIMMER_MODEL]
+    plan = server.capacity_plan_for_job({
+      "runtimeName": "glimmer",
+      "profileName": self.GLIMMER_MODEL,
+      "jobSpec": {
+        "kind": "glimmer-chat",
+        "resourceRequest": {"vramRequiredMb": 22500},
+        "payload": {"model": self.GLIMMER_MODEL, "messages": []},
+      },
+    }, {"glimmer": self.glimmer_entry()})
+    self.assertEqual(plan["decision"], "fits")
+    self.assertTrue(plan["targetProfileLoaded"])
+
+  def test_status_advertises_all_runtimes_and_glimmer_vision(self):
+    entries = {
+      "glimmer": self.glimmer_entry(),
+      "llama.cpp": {"runtimeName": "llama.cpp"},
+      "vliw": {"runtimeName": "vliw"}
+    }
+    with patch.object(
+      server, "parse_runtime_status",
+      side_effect=lambda entry: {"runtimeName": entry.get("runtimeName"), "status": "running"}
+    ), patch.object(server, "openai_model_id", return_value=self.GLIMMER_MODEL), \
+         patch.object(server, "llama_cpp_vision_available", return_value=True):
+      statuses = server.list_runtime_statuses(entries)
+    self.assertEqual({item["runtimeName"] for item in statuses}, {"glimmer", "llama.cpp", "vliw"})
+    glimmer = next(item for item in statuses if item["runtimeName"] == "glimmer")
+    self.assertEqual(glimmer["openaiModelId"], self.GLIMMER_MODEL)
+    self.assertIs(glimmer["visionAvailable"], True)
+
+  def test_glimmer_runtime_is_not_a_qwen4_pool_member(self):
+    self.assertEqual(server.runtime_qwen4_pool_model(self.glimmer_entry()), "")
+    self.assertEqual(server.qwen4_pool_llama_cpp_model({"glimmer": self.glimmer_entry()}), "")
+
+
 if __name__ == "__main__":
   unittest.main()

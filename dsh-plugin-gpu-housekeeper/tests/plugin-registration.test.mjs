@@ -100,3 +100,26 @@ test("refuses model ids that are not the pool or a host pin", async () => {
     /Unsupported Housekeeper model route/
   );
 });
+
+test("serves glimmer as a selectable model routed to the glimmer runtime", async () => {
+  const config = Config({
+    managerUrl: "http://housekeeper.test",
+    models: ["qwen4-swac", "qwen4-mriczo", "qwen4-macstudio", "glimmer"]
+  });
+  assert.deepEqual(routableModels(config), ["qwen4", "qwen4-swac", "qwen4-mriczo", "qwen4-macstudio", "glimmer"]);
+
+  let adapter;
+  const ctx = {
+    get: () => ({ readImageRequest: async () => { throw new Error("unused"); } }),
+    llm: { registerAdapter: (_providers, a) => { adapter = a; return () => {}; } },
+    effect: (effect) => effect()
+  };
+  apply(ctx, config);
+
+  const models = await adapter.listModels("pyash-gpu-housekeeper");
+  assert.ok(models.some((m) => m.id === "glimmer"));
+  assert.match(models.find((m) => m.id === "glimmer").description, /glimmer/i);
+
+  const resolved = await adapter.resolveModel("pyash-gpu-housekeeper", "glimmer");
+  assert.equal(resolved.id, "glimmer");
+});

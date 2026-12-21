@@ -58,6 +58,58 @@ services:
         read_only: true
         bind:
           create_host_path: false
+  glimmer:
+    container_name: glimmer
+    profiles: [managed-runtimes]
+    build:
+      context: ../../glimmer
+    image: liberit/glimmer:cuda12.8-sm86-7e9975545
+    command:
+      - --model
+      - /models/glimmer/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf
+      - --mmproj
+      - /models/glimmer/mmproj-Muse-Glimmer-1.5-30B-INT4.gguf
+      - --model-draft
+      - /models/glimmer/dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf
+      - --spec-type
+      - draft-dflash2
+      - --alias
+      - meta-models/Muse-Glimmer-1.5-30B-INT4-Q4_K
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8083"
+      - --ctx-size
+      - "32768"
+      - --n-gpu-layers
+      - all
+      - --parallel
+      - "1"
+      - --flash-attn
+      - on
+      - --no-webui
+    networks:
+      - default
+    expose:
+      - "8083"
+    restart: unless-stopped
+    runtime: nvidia
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    environment:
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+    volumes:
+      - type: bind
+        source: ${GPU_HOUSEKEEPER_GLIMMER_MODEL_DIR:-/tmp}
+        target: /models/glimmer
+        read_only: true
+        bind:
+          create_host_path: false
   gpu-housekeeper:
     container_name: gpu-housekeeper
     build:

@@ -453,6 +453,16 @@ async function cancelAcceptedJob(base, remoteJobId, headers, fetchImpl) {
   }
 }
 
+// The Housekeeper accepts each model route as a distinct runtime: qwen4 ids
+// (pool or host pin) run as durable Strata jobs; `glimmer` runs as a Glimmer
+// llama.cpp job. The envelope is derived from the model id so placement stays
+// explicit and the two runtimes never cross.
+export function jobEnvelopeForModel(model) {
+  return String(model ?? "").trim().toLowerCase() === "glimmer"
+    ? { runtimeName: "glimmer", jobKind: "glimmer-chat" }
+    : { runtimeName: "strata", jobKind: "strata-chat" };
+}
+
 export async function* streamAndWait({
   baseUrl,
   model,
@@ -474,11 +484,11 @@ export async function* streamAndWait({
     method: "POST",
     body: {
       handleId,
-      runtimeName: "strata",
+      runtimeName: jobEnvelopeForModel(model).runtimeName,
       profileName: model,
       ...(sessionId ? { sessionAffinityKey: String(sessionId) } : {}),
       jobSpec: {
-        kind: "strata-chat",
+        kind: jobEnvelopeForModel(model).jobKind,
         payload: { ...payload, stream: true },
         resourceRequest: { vramRequiredMb }
       }

@@ -24,7 +24,8 @@ export const Config = Schema.object({
 // Names the Housekeeper accepts as a placement request. `qwen4` is the only
 // cross-host pool name; `qwen4-<host>` pins one enrolled host, so the id is
 // checked for shape here and enrolment is enforced by the Housekeeper itself.
-const MODEL_ID = /^qwen4(-[a-z0-9][a-z0-9._-]*)?$/;
+const GLIMMER_MODEL = "glimmer";
+const MODEL_ID = /^qwen4(-[a-z0-9][a-z0-9._-]*)?$|^glimmer$/;
 
 export function routableModels(config) {
   const ids = [config.model, ...(config.models || [])];
@@ -32,6 +33,12 @@ export function routableModels(config) {
 }
 
 function describeModel(id) {
+  if (id === GLIMMER_MODEL) {
+    return {
+      name: "glimmer",
+      description: "Muse Glimmer 30B on mriczo via the Housekeeper glimmer runtime; queued like any other model."
+    };
+  }
   if (id === DEFAULT_MODEL) {
     return {
       name: "qwen4 (pool)",

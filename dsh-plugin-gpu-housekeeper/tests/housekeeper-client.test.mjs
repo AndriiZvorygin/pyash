@@ -396,3 +396,37 @@ test("preserves streamed deltas and cancels the accepted job when DSH aborts", a
   assert.equal(received.filter((chunk) => chunk.type === "text-delta").map((chunk) => chunk.text).join(""), "partial");
   assert.deepEqual(paths, ["/submit", "/job/job-cancel/wait", "/job/job-cancel/wait", "/cancel"]);
 });
+
+test("submits glimmer jobs to the glimmer runtime with the glimmer-chat kind", async () => {
+  const received = [];
+  const fetchImpl = async (url, init) => {
+    const parsed = new URL(String(url));
+    if (parsed.pathname === "/submit") {
+      const submitted = JSON.parse(init.body);
+      assert.equal(submitted.runtimeName, "glimmer");
+      assert.equal(submitted.profileName, "glimmer");
+      assert.equal(submitted.jobSpec.kind, "glimmer-chat");
+      assert.equal(submitted.jobSpec.payload.stream, true);
+      assert.deepEqual(submitted.jobSpec.resourceRequest, { vramRequiredMb: 22500 });
+      return Response.json({ accepted: true, remoteJobId: "job-glimmer" });
+    }
+    assert.equal(parsed.pathname, "/job/job-glimmer/wait");
+    return Response.json({
+      status: "success",
+      chunks: [],
+      result: { choices: [{ finish_reason: "stop", message: { content: "hello" } }] }
+    });
+  };
+
+  for await (const chunk of streamAndWait({
+    baseUrl: "http://housekeeper.test",
+    model: "glimmer",
+    payload: { model: "glimmer", messages: [] },
+    vramRequiredMb: 22500,
+    timeoutMs: 60000,
+    fetchImpl
+  })) received.push(chunk);
+
+  assert.equal(received.filter((chunk) => chunk.type === "text-delta").map((chunk) => chunk.text).join(""), "hello");
+  assert.deepEqual(received.at(-1), { type: "finish", reason: { kind: "stop" } });
+});

@@ -69,4 +69,60 @@ Operator approved staging the official artifacts for Mriczo on 2026-12-19. Downl
 | `mmproj-Muse-Glimmer-1.5-30B-INT4.gguf` | 1,664,293,760 | `7b7ccaf0d05732d42c6c41add16616086cffdf426c7c55b9460db82429da2827` |
 | `LICENSE` (Apache-2.0) | 11,358 | `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30` |
 
-Total 19,234,558,750 bytes. `/home` free after staging: 160 GB. The Qwen4 weights (`~/models/qwen4-swift-jakeatx-atx`) remain untouched as the rollback boundary. No runtime profile, container, or routing change has been made; §2 (runtime decision) and §4–§5 remain pending operator approval.
+Total 19,234,558,750 bytes. `/home` free after staging: 160 GB. The Qwen4 weights (`~/models/qwen4-swift-jakeatx-atx`) remain untouched as the rollback boundary.
+
+## 9. Canary record — 2026-12-21 (bounded canary authorized; no cutover)
+
+The operator authorized a bounded canary only: additive wiring, one managed
+text canary, no Qwen4 retirement. What was built and verified:
+
+- Runtime: R1 pinned build of upstream llama.cpp `master` at
+  `7e99755453eb8bde3054c969bc737ae8c5433268` (contains the Glimmer 1.5 vision
+  merge `b4db4ebf`), CUDA 12.8, `sm_86`,
+  `GGML_CUDA_FA_QUANTS=f16-f16;bf16-bf16;q4_0-q4_0;q8_0-q8_0`, curl off.
+  First packaged as a host tar; the host build's libraries required
+  `GLIBC_2.38` while the runtime container base provides `GLIBC_2.35`, so the
+  runtime moved into a purpose-built image (`container/glimmer/`) built against
+  the Ubuntu 22.04 userspace.
+- Housekeeper wiring: `glimmer-chat` kind, dedicated `glimmer` runtime
+  (container port 8083, alias `meta-models/Muse-Glimmer-1.5-30B-INT4-Q4_K`,
+  `vramRequiredMb` 22500, readiness ceiling 60 s, `keepWarm=false`), additive
+  over the Qwen4 registration. DSH plugin exposes `glimmer` alongside the
+  Qwen4 pool ids.
+- Status fix: `list_runtime_statuses` previously appended only the last
+  alphabetically-sorted runtime (masking glimmer/qwen4 in `/runtime`); fixed
+  with a regression test.
+- First canary (`job-030b4822cd0d`) failed at runtime start: the bind-mounted
+  host binaries crashed with `GLIBC_2.38 not found` under the Ubuntu 22.04
+  runtime image. Stopped through `/runtime/stop`; no OOM, no GPU impact, Qwen4
+  untouched.
+- Qwen4 fallback restored through Housekeeper `/runtime/begin` and verified
+  with a bounded smoke job (`job-00231063c78d`, success).
+
+- Image-based canary rerun (2026-12-21, same day): PASSED. The container image
+  `liberit/glimmer:cuda12.8-sm86-7e9975545` loads the full model stack
+  (main + dflash draft + mmproj) in ~19 s and listens on :8083. Three canary
+  jobs exercised the full Housekeeper swap cycle:
+
+  | Job | Setting | Outcome |
+  | --- | --- | --- |
+  | `job-95d740f31faa` | `max_tokens=8` | success; empty content, 8 tokens spent on reasoning (`finish=length`) |
+  | `job-223669eff2b6` | `max_tokens=1024` | success; content exactly `GLIMMER_OK`, 131 completion tokens (`finish=stop`) |
+  | `job-3173e445a405` | `chat_template_kwargs.reasoning_effort="low"` | success; content exactly `GLIMMER_OK`, 31 completion tokens (`finish=stop`) |
+
+  Each job proved the admission cycle end to end: Qwen4 discharged through the
+  capacity plan's provider hook, glimmer admitted at 22500 MiB on gpu0, the
+  chat ran, the idle reaper (60 s grace) discharged glimmer, and Qwen4
+  auto-restored.
+
+- Reasoning-effort control: the Glimmer chat template (read from the GGUF
+  metadata) declares `reasoning_effort` ∈ `low` (8 tokens), `medium` (32),
+  `high` (256), `xhigh` (512), default **`xhigh`**. It must be passed through
+  `chat_template_kwargs`; the OpenAI-top-level `reasoning_effort` and
+  `enable_thinking=false` are ignored by this build (no thinking-off switch
+  exists). DSH-routed glimmer jobs should set an explicit modest effort (e.g.
+  `low` or `medium`) so short answers are not starved by the 512-token default
+  reasoning budget.
+
+Still pending: DFlash-2 decode-rate comparison, image/video modalities, and any
+replacement decision (none authorized).
