@@ -10,7 +10,8 @@ This Host plugin registers the `pyash-gpu-housekeeper` LLM provider. It keeps `q
 - VRAM admission request: 10,000 MB, keeping the 12 GiB SWAC RTX 3060 eligible; each host applies its own Strata minimum
 - Qwen4 context window: 262,144 tokens
 - Generic `llm` context window: 262,144 tokens by default, preserving DSH's 65,536-token compaction headroom; increase or decrease `llmContextWindow` only when the intended pool members and DSH compaction settings support it
-- Default output cap: one quarter of the selected model context (65,536 tokens at both default context windows)
+- Glimmer context window: 524,288 tokens by default (the runtime is launched at 512k); lower `glimmerContextWindow` if the runtime is ever launched with a smaller window
+- Default output cap: one quarter of the selected model context (65,536 tokens at every default context window)
 
 The plugin registers this model as a selectable DSH provider. Choose it from the model selector for agents that should use Housekeeper; installation leaves the profile's existing default unchanged. Existing sessions keep their recorded model route.
 

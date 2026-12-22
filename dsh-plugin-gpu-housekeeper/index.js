@@ -19,6 +19,9 @@ export const Config = Schema.object({
   // Generic pool context must leave DSH's 65536-token compaction headroom in
   // addition to the default completion allowance; keep it aligned with qwen4.
   llmContextWindow: Schema.number().default(262144),
+  // The glimmer runtime is launched at 512k; keep its advertised window
+  // ahead of the shared qwen4 default so the dropdown can select it.
+  glimmerContextWindow: Schema.number().default(524288),
   // Optional override for the completion allowance reserved by DSH.
   maxTokens: Schema.number(),
   vramRequiredMb: Schema.number().default(10000),
@@ -34,6 +37,12 @@ const MODEL_ID = /^llm$|^qwen4(-[a-z0-9][a-z0-9._-]*)?$|^glimmer$/;
 export function routableModels(config) {
   const ids = [config.model, LLM_POOL_MODEL, ...(config.models || [])];
   return [...new Set(ids)].filter((id) => MODEL_ID.test(id));
+}
+
+function contextWindowForModel(config, model) {
+  if (model === GLIMMER_MODEL) return config.glimmerContextWindow ?? 524288;
+  if (model === LLM_POOL_MODEL) return config.llmContextWindow ?? 32768;
+  return config.contextWindow;
 }
 
 function describeModel(id) {
@@ -114,7 +123,7 @@ class GpuHousekeeperAdapter extends LlmAdapter {
             { id: "high", name: "High" },
             { id: "xhigh", name: "Extra high" }
           ];
-    const contextWindow = model === LLM_POOL_MODEL ? this.config.llmContextWindow ?? 32768 : this.config.contextWindow;
+    const contextWindow = contextWindowForModel(this.config, model);
     return {
       provider,
       id: model,
@@ -138,9 +147,7 @@ class GpuHousekeeperAdapter extends LlmAdapter {
       ...attributionHeaders()
     };
     try {
-      const contextWindow = options.model === LLM_POOL_MODEL
-        ? this.config.llmContextWindow ?? 32768
-        : this.config.contextWindow;
+      const contextWindow = contextWindowForModel(this.config, options.model);
       const payload = await buildOpenAiPayload(options, {
         defaultMaxTokens: this.config.maxTokens,
         contextWindow,

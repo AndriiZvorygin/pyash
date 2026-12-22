@@ -135,6 +135,20 @@ test("serves glimmer as a selectable model routed to the glimmer runtime", async
   assert.equal(resolved.id, "glimmer");
   assert.equal(resolved.reasoning.defaultEffort, "xhigh");
   assert.deepEqual(resolved.reasoning.efforts.map((effort) => effort.id), ["low", "medium", "high", "xhigh"]);
+  // The glimmer runtime runs at 512k, not the qwen4 256k shared default.
+  assert.equal(config.glimmerContextWindow, 524288);
+  assert.equal(resolved.context.contextWindow, 524288);
+  assert.equal(resolved.defaultMaxTokens, 65536);
+
+  const customCtx = {
+    get: () => ({ readImageRequest: async () => { throw new Error("unused"); } }),
+    llm: { registerAdapter: (_providers, value) => { adapter = value; return () => {}; } },
+    effect: (effect) => effect()
+  };
+  apply(customCtx, Config({ managerUrl: "http://housekeeper.test", models: ["glimmer"], glimmerContextWindow: 262144 }));
+  const lowered = await adapter.resolveModel("pyash-gpu-housekeeper", "glimmer");
+  assert.equal(lowered.context.contextWindow, 262144);
+  assert.equal(lowered.defaultMaxTokens, 65536);
 });
 
 test("resolves llm as a capability-filtered generic chat pool", async () => {
