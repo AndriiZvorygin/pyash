@@ -1,4 +1,0 @@
-- insert:
-    - id: gpu-housekeeper-llm
-      name: '@local/dsh-gpu-housekeeper'
-      config: {}
