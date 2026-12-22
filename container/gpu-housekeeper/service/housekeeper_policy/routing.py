@@ -5,6 +5,10 @@ from typing import Any, Dict, List
 MIN_ROUTE_THROUGHPUT_SAMPLES = 3
 
 
+def normalize_runtime(item: Dict[str, Any]) -> str:
+  return str(item.get("runtimeName") or "").strip().lower()
+
+
 def select_fastest_route_candidate(
   candidates: List[Dict[str, Any]],
   host_id: str
@@ -65,12 +69,19 @@ def select_llm_pool_candidate(
   candidates: List[Dict[str, Any]],
   host_id: str
 ) -> tuple[Any, str]:
-  """Choose an eligible generic LLM route by expected completion time."""
+  """Choose an eligible generic LLM route by expected completion time.
+
+  Qwen4 destinations are primary: a glimmer candidate is a fallback and is
+  only selected when no non-glimmer candidate is available. Within a tier,
+  the latency rules below decide.
+  """
   available = [item for item in candidates if item.get("available")]
   if not available:
     return None, "llm-no-compatible-route"
-  immediate = [item for item in available if item.get("immediate")]
-  pool = immediate or available
+  primary = [item for item in available if normalize_runtime(item) != "glimmer"]
+  pool = primary or available
+  immediate = [item for item in pool if item.get("immediate")]
+  pool = immediate or pool
 
   def positive(value: Any) -> Any:
     return float(value) if isinstance(value, (int, float)) and value > 0 else None

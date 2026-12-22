@@ -9643,8 +9643,10 @@ class HousekeeperGlimmerRuntimeTests(unittest.TestCase):
     }
     with patch.object(server, "llm_pool_route_candidates", return_value=[qwen, glimmer]):
       route = server.select_llm_pool_route({}, job, {}, "mriczo")
-    self.assertEqual(route["selected"], glimmer)
-    self.assertTrue(route["forwarded"])
+    # Qwen4 destinations are primary; glimmer is the fallback even when it
+    # estimates faster, so the local llama.cpp Qwen4 candidate wins here.
+    self.assertEqual(route["selected"], qwen)
+    self.assertFalse(route["forwarded"])
     self.assertEqual(route["selectionPolicy"], "llm-expected-latency")
 
   def test_llm_pool_requirements_detect_tools_images_and_context(self):
