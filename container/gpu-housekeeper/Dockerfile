@@ -17,6 +17,7 @@ RUN apt-get update \
 WORKDIR /service
 
 COPY container/gpu-housekeeper/service/server.py /service/server.py
+COPY container/gpu-housekeeper/service/state.py /service/state.py
 COPY container/gpu-housekeeper/service/housekeeper_policy/ /service/housekeeper_policy/
 COPY container/gpu-housekeeper/service/pyac_wire.py /service/pyac_wire.py
 COPY container/gpu-housekeeper/service/kubernetes_runtime.py /service/kubernetes_runtime.py
