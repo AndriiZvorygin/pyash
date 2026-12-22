@@ -994,6 +994,23 @@ def strata_model_is_disabled(model_id: Any) -> bool:
   return normalize_text(model_id).lower() in set(strata_disabled_models())
 
 
+def normalized_disabled_model_ids(value: Any) -> List[str]:
+  items = value.split(",") if isinstance(value, str) else value
+  if not isinstance(items, (list, tuple, set)):
+    return []
+  return sorted({normalize_text(item).lower() for item in items if normalize_text(item)})
+
+
+def llama_cpp_disabled_models() -> List[str]:
+  """This host's locally disabled exact llama.cpp model IDs, sorted."""
+  return normalized_disabled_model_ids(os.environ.get("GPU_HOUSEKEEPER_LLAMACPP_DISABLED_MODELS", ""))
+
+
+def llama_cpp_model_is_disabled(model_id: Any, disabled_models: Any = None) -> bool:
+  disabled = llama_cpp_disabled_models() if disabled_models is None else normalized_disabled_model_ids(disabled_models)
+  return normalize_text(model_id).lower() in set(disabled)
+
+
 def local_qwen4_model() -> str:
   """This host's exact Qwen4 model, from the configured alias or the live runtime status."""
   entry = {}
@@ -1044,12 +1061,12 @@ def runtime_qwen4_pool_model(runtime_entry: Any) -> str:
   return model if QWEN4_POOL_ALIAS in model.lower() else ""
 
 
-def qwen4_pool_llama_cpp_model(runtimes: Any) -> str:
+def qwen4_pool_llama_cpp_model(runtimes: Any, disabled_models: Any = None) -> str:
   """This host's or a peer's exact Qwen4 llama.cpp model, or "" when it has none."""
   entries = runtimes.values() if isinstance(runtimes, dict) else (runtimes or [])
   for entry in entries:
     model = runtime_qwen4_pool_model(entry)
-    if model:
+    if model and not llama_cpp_model_is_disabled(model, disabled_models):
       return model
   return ""
 
@@ -1388,7 +1405,7 @@ def openai_model_id(runtime_registry: Dict[str, Dict[str, Any]]) -> str:
 
 def openai_model_catalog(runtime_registry: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
   models = []
-  if "llama.cpp" in runtime_registry:
+  if "llama.cpp" in runtime_registry and not llama_cpp_model_is_disabled(openai_model_id(runtime_registry)):
     models.append({
       "id": openai_model_id(runtime_registry),
       "object": "model",
@@ -2779,49 +2796,65 @@ def local_route_state(job: Dict[str, Any], runtime_registry: Dict[str, Dict[str,
     job_spec = job.get("jobSpec") if isinstance(job.get("jobSpec"), dict) else {}
     payload = job_spec.get("payload") if isinstance(job_spec.get("payload"), dict) else job_spec
     model_name = normalize_text(payload.get("model")) or normalize_text(job.get("profileName"))
-    if runtime_name == "strata":
-      try:
-        strata_status = parse_runtime_status(runtime_entry)
-      except Exception as err:
-        strata_status = {"status": "unknown", "message": normalize_text(err)}
-      vision_available = strata_vision_available(strata_status)
-      if strata_job_requires_vision(job) and vision_available is not True:
-        return {"hostId": host_id, "available": False, "immediate": False,
-                "deviceId": explicit_execution_device_id(job), "modelName": model_name,
-                "reason": "Strata runtime does not advertise image support",
-                "visionAvailable": vision_available}
-      resolved_model, model_error = resolve_strata_model(
-        normalize_text(job.get("profileName")), normalize_text(payload.get("model")),
-        runtime_entry, strata_status
+  if runtime_name == "llama.cpp":
+    disabled_model = next((
+      model for model in (
+        normalize_text(job.get("resolvedModel")), model_name, openai_model_id(runtime_registry)
+      ) if model and llama_cpp_model_is_disabled(model)
+    ), "")
+    if disabled_model:
+      return {
+        "hostId": host_id,
+        "available": False,
+        "immediate": False,
+        "deviceId": explicit_execution_device_id(job),
+        "modelName": model_name or disabled_model,
+        "resolvedModel": disabled_model,
+        "reason": f"llama.cpp model disabled on this host: {disabled_model}"
+      }
+  if runtime_name == "strata":
+    try:
+      strata_status = parse_runtime_status(runtime_entry)
+    except Exception as err:
+      strata_status = {"status": "unknown", "message": normalize_text(err)}
+    vision_available = strata_vision_available(strata_status)
+    if strata_job_requires_vision(job) and vision_available is not True:
+      return {"hostId": host_id, "available": False, "immediate": False,
+              "deviceId": explicit_execution_device_id(job), "modelName": model_name,
+              "reason": "Strata runtime does not advertise image support",
+              "visionAvailable": vision_available}
+    resolved_model, model_error = resolve_strata_model(
+      normalize_text(job.get("profileName")), normalize_text(payload.get("model")),
+      runtime_entry, strata_status
+    )
+    if model_error:
+      return {
+        "hostId": host_id,
+        "available": False,
+        "immediate": False,
+        "deviceId": explicit_execution_device_id(job),
+        "modelName": model_name,
+        "reason": model_error
+      }
+    if strata_model_is_disabled(resolved_model):
+      fallback_model = (
+        qwen4_pool_llama_cpp_model(runtime_registry)
+        if is_logical_qwen4_pool_job(job)
+        else ""
       )
-      if model_error:
-        return {
-          "hostId": host_id,
-          "available": False,
-          "immediate": False,
-          "deviceId": explicit_execution_device_id(job),
-          "modelName": model_name,
-          "reason": model_error
-        }
-      if strata_model_is_disabled(resolved_model):
-        fallback_model = (
-          qwen4_pool_llama_cpp_model(runtime_registry)
-          if is_logical_qwen4_pool_job(job)
-          else ""
+      if fallback_model:
+        return local_route_state(
+          qwen4_pool_job_for_llama_cpp(job, fallback_model), runtime_registry, host_id
         )
-        if fallback_model:
-          return local_route_state(
-            qwen4_pool_job_for_llama_cpp(job, fallback_model), runtime_registry, host_id
-          )
-        return {
-          "hostId": host_id,
-          "available": False,
-          "immediate": False,
-          "deviceId": explicit_execution_device_id(job),
-          "modelName": model_name,
-          "resolvedModel": resolved_model,
-          "reason": f"Strata model disabled on this host: {resolved_model}"
-        }
+      return {
+        "hostId": host_id,
+        "available": False,
+        "immediate": False,
+        "deviceId": explicit_execution_device_id(job),
+        "modelName": model_name,
+        "resolvedModel": resolved_model,
+        "reason": f"Strata model disabled on this host: {resolved_model}"
+      }
   running_models = ollama_running_model_status() if runtime_name == "ollama" else {"available": True, "models": []}
   if runtime_name == "ollama" and running_models.get("available"):
     sync_ollama_profiles(running_models.get("models", []))
@@ -3143,7 +3176,9 @@ def peer_route_candidate(
     # The Qwen4 pool is runtime-independent: a peer that does not advertise the
     # job's runtime can still serve the pool through its llama.cpp model. A host
     # pin uses this fallback only on its explicitly selected host.
-    advertised = qwen4_pool_llama_cpp_model(runtimes)
+    advertised = qwen4_pool_llama_cpp_model(
+      runtimes, snapshot.get("llamaCppDisabledModels", [])
+    )
     if advertised:
       candidate_job = qwen4_pool_job_for_llama_cpp(job, advertised)
       candidate_job["resolvedModel"] = advertised
@@ -3152,6 +3187,19 @@ def peer_route_candidate(
   if not isinstance(runtime, dict):
     return {"hostId": peer_host_id, "url": peer_url, "available": False, "reason": f"runtime not advertised: {runtime_name}"}
   if runtime_name == "llama.cpp":
+    job_spec = candidate_job.get("jobSpec") if isinstance(candidate_job.get("jobSpec"), dict) else {}
+    payload = job_spec.get("payload") if isinstance(job_spec.get("payload"), dict) else job_spec
+    model_id = normalize_text(
+      candidate_job.get("resolvedModel") or payload.get("model") or candidate_job.get("profileName")
+      or runtime.get("model") or runtime.get("openaiModelId")
+    )
+    if llama_cpp_model_is_disabled(model_id, snapshot.get("llamaCppDisabledModels", [])):
+      return {
+        "hostId": peer_host_id,
+        "url": peer_url,
+        "available": False,
+        "reason": f"peer llama.cpp model {model_id} is disabled"
+      }
     if llama_cpp_job_requires_vision(job) and runtime.get("visionAvailable") is not True:
       return {
         "hostId": peer_host_id,
@@ -3187,7 +3235,7 @@ def peer_route_candidate(
       }
       if normalize_text(expected_model).lower() in peer_disabled:
         fallback_model = (
-          qwen4_pool_llama_cpp_model(runtimes)
+          qwen4_pool_llama_cpp_model(runtimes, snapshot.get("llamaCppDisabledModels", []))
           if requested_alias == QWEN4_POOL_ALIAS and is_logical_qwen4_pool_job(job)
           else ""
         )
@@ -4566,6 +4614,7 @@ def make_snapshot(host_id: str) -> Dict[str, Any]:
     "modelCallEstimates": route_estimates["callEstimates"],
     "strataConversationCache": strata_cache_metrics_snapshot(),
     "strataDisabledModels": strata_disabled_models(),
+    "llamaCppDisabledModels": llama_cpp_disabled_models(),
     "ollamaRunningModels": ollama_residency,
     "ollamaModelCatalog": ollama_model_catalog(),
     "comfyuiModelCatalog": comfyui_model_catalog(),
@@ -11809,6 +11858,15 @@ class Handler(BaseHTTPRequestHandler):
     payload = read_json_body(self)
     model = normalize_text(payload.get("model"))
     model_id = openai_model_id(self.runtime_registry)
+    if llama_cpp_model_is_disabled(model_id):
+      json_response(
+        self, 404,
+        openai_error_payload(
+          f"Model not found: {model or '(missing)'}",
+          "invalid_request_error", "model_not_found"
+        )
+      )
+      return
     if model != model_id and model not in LEGACY_LLAMACPP_MODEL_IDS:
       json_response(self, 404, openai_error_payload(f"Model not found: {model or '(missing)'}", "invalid_request_error", "model_not_found"))
       return

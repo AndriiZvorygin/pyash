@@ -557,6 +557,15 @@ and `GPU_HOUSEKEEPER_STRATA_KEEP_WARM=false`; Housekeeper then blocks new local
 routes and can still discharge an already-loaded Strata model safely. Generic
 Qwen4 pool work remains available on its other enrolled hosts.
 
+The same exclusion applies to a host's own llama.cpp model: list its exact ID
+in `GPU_HOUSEKEEPER_LLAMACPP_DISABLED_MODELS` and set
+`GPU_HOUSEKEEPER_LLAMACPP_KEEP_WARM=false`. Housekeeper then omits it from
+`/v1/models`, rejects `/v1/chat/completions` for it, skips it in local routing
+and in the Qwen4 pool fallback, and advertises it in each snapshot as
+`llamaCppDisabledModels` so peers route around that host. Use
+`./housekeeper model disable <exact llama.cpp ID>` on the host; it discharges
+through Housekeeper when loaded, persists the exclusion, restarts, and verifies.
+
 For a DSH custom model provider, use base URL `http://mriczo:18886/v1`, protocol
 **OpenAI Chat Completions**, provider ID `mriczo-llamampere`, and model ID
 `jakeatx/Swift-Qwen4-35B-A3B-ATX-24GB-4.6bpw-GGUF`. In DSH 0.3.0-rc.1,

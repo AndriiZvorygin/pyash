@@ -329,6 +329,32 @@ class HousekeeperOpenAIEndpointTests(unittest.TestCase):
     start_job.assert_called_once_with("job-openai", server.Handler.runtime_registry)
     wait_job.assert_called_once_with("job-openai", timeout_ms=25000)
 
+  def test_disabled_llama_cpp_model_is_not_advertised_or_accepted(self):
+    model = "jakeatx/Swift-Qwen4-35B-A3B-ATX-24GB-4.6bpw-GGUF"
+    with patch.dict(os.environ, {
+      "GPU_HOUSEKEEPER_OPENAI_API_KEY": "",
+      "GPU_HOUSEKEEPER_LLAMACPP_DISABLED_MODELS": model
+    }), patch.object(server, "startup_status", return_value={"ready": True}), \
+         patch.object(server, "submit_job") as submit_job:
+      with urlopen(f"{self.root}/v1/models", timeout=2) as response:
+        catalog = json.loads(response.read())
+      request = Request(
+        f"{self.root}/v1/chat/completions",
+        data=json.dumps({
+          "model": model,
+          "messages": [{"role": "user", "content": "hello"}]
+        }).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST"
+      )
+      with self.assertRaises(HTTPError) as rejected:
+        urlopen(request, timeout=2)
+
+    self.assertEqual(catalog["data"], [])
+    self.assertEqual(rejected.exception.code, 404)
+    self.assertIn("model_not_found", rejected.exception.read().decode())
+    submit_job.assert_not_called()
+
   def test_streaming_completion_forwards_queued_sse_chunks(self):
     chunks = [
       {"object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"content": "hi"}, "finish_reason": None}]},
@@ -8740,10 +8766,12 @@ class HousekeeperQwen4SwiftRoutingTests(unittest.TestCase):
 
   def test_snapshot_advertises_sorted_strata_disabled_models(self):
     with patch.dict(os.environ, {
-      "GPU_HOUSEKEEPER_STRATA_DISABLED_MODELS": "b-model, a-model,,b-model"
+      "GPU_HOUSEKEEPER_STRATA_DISABLED_MODELS": "b-model, a-model,,b-model",
+      "GPU_HOUSEKEEPER_LLAMACPP_DISABLED_MODELS": "llama-b, llama-a,,llama-b"
     }):
       snapshot = server.make_snapshot("mriczo")
     self.assertEqual(snapshot["strataDisabledModels"], ["a-model", "b-model"])
+    self.assertEqual(snapshot["llamaCppDisabledModels"], ["llama-a", "llama-b"])
 
   def test_peer_route_candidate_rejects_peer_with_disabled_qwen4_target(self):
     saved_peer_models = dict(server._PEER_QWEN4_MODELS)
@@ -8921,6 +8949,27 @@ class HousekeeperQwen4PoolRuntimeTests(unittest.TestCase):
     self.assertEqual(state["runtimeName"], "llama.cpp")
     self.assertEqual(state["resolvedModel"], self.LLAMA_MODEL)
 
+  def test_disabled_local_llama_cpp_model_is_not_routable(self):
+    job = {
+      "runtimeName": "llama.cpp",
+      "profileName": self.LLAMA_MODEL,
+      "jobSpec": {"kind": "llama.cpp-chat", "payload": {"model": self.LLAMA_MODEL}}
+    }
+    with patch.dict(os.environ, {"GPU_HOUSEKEEPER_LLAMACPP_DISABLED_MODELS": self.LLAMA_MODEL}):
+      state = server.local_route_state(job, self.llama_registry(self.LLAMA_MODEL), "mriczo")
+
+    self.assertFalse(state["available"])
+    self.assertIn("llama.cpp model disabled", state["reason"])
+
+  def test_disabled_llama_cpp_model_is_not_a_qwen4_pool_fallback(self):
+    with patch.dict(os.environ, {"GPU_HOUSEKEEPER_LLAMACPP_DISABLED_MODELS": self.LLAMA_MODEL}):
+      state = server.local_route_state(
+        self.qwen4_job(), self.llama_registry(self.LLAMA_MODEL), "mriczo"
+      )
+
+    self.assertFalse(state["available"])
+    self.assertIn("runtime not managed: strata", state["reason"])
+
   def test_local_llama_cpp_runtime_serves_a_local_qwen4_host_pin(self):
     telemetry = {"available": True, "devices": [{"deviceId": "gpu0", "vramFreeMb": 40000}]}
     with patch.object(server, "parse_nvidia_smi", return_value=telemetry), \
@@ -9014,6 +9063,21 @@ class HousekeeperQwen4PoolRuntimeTests(unittest.TestCase):
     self.assertTrue(candidate["available"])
     self.assertEqual(candidate["runtimeName"], "llama.cpp")
     self.assertEqual(candidate["resolvedModel"], self.LLAMA_MODEL)
+
+  def test_peer_with_disabled_llama_cpp_model_is_not_a_candidate(self):
+    snapshot = self.peer_snapshot(self.LLAMA_MODEL)
+    snapshot["llamaCppDisabledModels"] = [self.LLAMA_MODEL]
+    job = {
+      "runtimeName": "llama.cpp",
+      "profileName": self.LLAMA_MODEL,
+      "jobSpec": {"kind": "llama.cpp-chat", "payload": {"model": self.LLAMA_MODEL}}
+    }
+    candidate = server.peer_route_candidate(
+      "mriczo", "http://mriczo:18886", job, snapshot_data=snapshot
+    )
+
+    self.assertFalse(candidate["available"])
+    self.assertIn("peer llama.cpp model", candidate["reason"])
 
   def test_peer_llama_cpp_runtime_serves_a_pinned_qwen4_host(self):
     responses = iter([self.peer_snapshot(self.LLAMA_MODEL), {"feasible": True, "decision": "fits"}])

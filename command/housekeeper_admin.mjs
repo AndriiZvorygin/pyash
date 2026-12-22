@@ -9,6 +9,8 @@ const exec = promisify(execFile);
 const root = fileURLToPath(new URL("../container/gpu-housekeeper/", import.meta.url));
 const disabled = "GPU_HOUSEKEEPER_STRATA_DISABLED_MODELS";
 const warm = "GPU_HOUSEKEEPER_STRATA_KEEP_WARM";
+const llamaDisabled = "GPU_HOUSEKEEPER_LLAMACPP_DISABLED_MODELS";
+const llamaWarm = "GPU_HOUSEKEEPER_LLAMACPP_KEEP_WARM";
 const usage = "usage: ./housekeeper status | restart | deploy | model disable|load|verify MODEL";
 
 const local = {
@@ -33,24 +35,40 @@ const local = {
     });
     console.log(stdout.trim());
   },
-  async blocked(model) {
+  async blocked(model, runtimeName = "strata") {
+    const [disabledKey, warmKey] = runtimeName === "llama.cpp"
+      ? [llamaDisabled, llamaWarm]
+      : [disabled, warm];
     const { stdout } = await exec("docker", ["--context", "default", "exec", "gpu-housekeeper",
-      "printenv", disabled, warm], { timeout: 5000 });
+      "printenv", disabledKey, warmKey], { timeout: 5000 });
     const [ids, keepWarm] = stdout.split("\n");
     return ids.split(",").map((id) => id.trim()).includes(model) && keepWarm === "false";
   },
 };
 
-function blockConfig(text, model) {
+function runtimeForModel(state, runtimeName, model) {
+  return state.runtimes.find((row) => row.runtimeName === runtimeName
+    && (row.model === model || row.openaiModelId === model));
+}
+
+// The server advertises disabled IDs lowercased; compare case-insensitively.
+function hasDisabledId(list, model) {
+  return (list || []).some((id) => String(id).toLowerCase() === model.toLowerCase());
+}
+
+function blockConfig(text, model, runtimeName) {
   const lines = text.trimEnd().split("\n");
-  for (const key of [disabled, warm]) {
+  const [disabledKey, warmKey] = runtimeName === "llama.cpp"
+    ? [llamaDisabled, llamaWarm]
+    : [disabled, warm];
+  for (const key of [disabledKey, warmKey]) {
     const hits = lines.filter((line) => new RegExp(`^\\s*(?:export\\s+)?${key}\\b`).test(line));
     if (hits.length > 1 || (hits.length && !hits[0].startsWith(`${key}=`))) throw new Error(`ambiguous ${key}`);
     const value = hits[0]?.slice(key.length + 1) ?? "";
     if (!/^[\w./:, -]*$/.test(value)) throw new Error(`unsupported ${key} syntax`);
     const ids = value.split(",").map((id) => id.trim()).filter(Boolean);
     const index = hits.length ? lines.indexOf(hits[0]) : lines.length;
-    lines[index] = `${key}=${key === warm ? "false" : [...new Set([...ids, model])].join(",")}`;
+    lines[index] = `${key}=${key === warmKey ? "false" : [...new Set([...ids, model])].join(",")}`;
   }
   return `${lines.join("\n")}\n`;
 }
@@ -71,22 +89,37 @@ async function inspect(io, mutate) {
   return state;
 }
 
-async function disable(io, state, runtime) {
-  const model = runtime.model;
-  if (runtime.status !== "running" || typeof runtime.loaded !== "boolean") throw new Error("unknown Strata state");
+async function disable(io, state, runtime, model) {
+  if (!model) throw new Error("disable requires an exact model ID");
+  const runtimeName = runtime.runtimeName;
+  if (runtimeName === "strata") {
+    if (runtime.status !== "running" || typeof runtime.loaded !== "boolean") throw new Error("unknown Strata state");
+  } else if (runtimeName === "llama.cpp") {
+    if (!["running", "stopped"].includes(runtime.status) || typeof runtime.loaded !== "boolean") {
+      throw new Error("unknown llama.cpp state");
+    }
+  } else {
+    throw new Error(`unsupported runtime for disable: ${runtimeName}`);
+  }
   const original = await readFile(io.file, "utf8");
-  const updated = blockConfig(original, model);
+  const updated = blockConfig(original, model, runtimeName);
   // The in-memory profile may disappear on redeploy. Never send a blanket discharge.
   if (runtime.loaded) {
     const profiles = state.profiles.filter((row) => row.profileName === model);
-    if (profiles.length !== 1 || profiles[0].runtimeName !== "strata") throw new Error("no unique Strata profile");
+    // Strata unloads are model-specific, so require a unique profile. A
+    // llama.cpp runtime serves one model, so discharging by model ID is
+    // unambiguous; discharge() still fails closed if no profile is resident.
+    if (runtimeName === "strata" && (profiles.length !== 1 || profiles[0].runtimeName !== runtimeName)) {
+      throw new Error(`no unique ${runtimeName} profile`);
+    }
     const result = await io.request("/discharge", { profileName: model });
-    if (result.success !== true || result.discharged !== true || result.runtimeName !== "strata") {
-      throw new Error("Housekeeper did not confirm Strata discharge");
+    if (result.success !== true || result.discharged !== true || result.runtimeName !== runtimeName) {
+      throw new Error(`Housekeeper did not confirm ${runtimeName} discharge`);
     }
     const after = await inspect(io, true);
-    if (!after.runtimes.some((row) => row.runtimeName === "strata" && row.model === model && row.loaded === false)) {
-      throw new Error("Strata discharge not visible in snapshot");
+    if (!after.runtimes.some((row) => row.runtimeName === runtimeName && row.loaded === false
+      && (!row.model || row.model === model) && (!row.openaiModelId || row.openaiModelId === model))) {
+      throw new Error(`${runtimeName} discharge not visible in snapshot`);
     }
   }
   if (original !== updated) {
@@ -111,12 +144,18 @@ export async function admin(args, io = local) {
   if (command !== "model" || args.length !== 3 || !["disable", "load", "verify"].includes(action)
     || !/^[\w][\w./:-]*$/.test(model)) throw new Error(usage);
   const state = await inspect(io, action !== "verify");
-  const strata = state.runtimes.find((row) => row.runtimeName === "strata" && row.model === model);
+  const strata = runtimeForModel(state, "strata", model);
+  let llama = runtimeForModel(state, "llama.cpp", model);
+  if (!llama && state.runtimes.some((row) => row.runtimeName === "llama.cpp" && !row.model && !row.openaiModelId)) {
+    if ((await io.request("/v1/models")).data.some((row) => row.id === model)) {
+      llama = state.runtimes.find((row) => row.runtimeName === "llama.cpp");
+    }
+  }
   if (action === "disable") {
-    if (!strata) throw new Error("expected exact local Strata model ID");
-    await disable(io, state, strata);
+    const runtime = strata || llama;
+    if (!runtime) throw new Error("expected exact local model ID");
+    await disable(io, state, runtime, model);
   } else if (action === "load") {
-    const llama = state.runtimes.find((row) => row.runtimeName === "llama.cpp");
     if (strata || !llama || (llama.model && llama.model !== model)
       || !(await io.request("/v1/models")).data.some((row) => row.id === model)) {
       throw new Error("expected exact configured llama.cpp model ID");
@@ -127,12 +166,29 @@ export async function admin(args, io = local) {
     if (!result.choices?.[0]?.message) throw new Error("managed load did not complete");
   }
   const live = action === "verify" ? state : await inspect(io, false);
-  const name = strata ? "strata" : "llama.cpp";
-  const runtime = live.runtimes.find((row) => row.runtimeName === name && row.model === model);
-  if (runtime?.status !== "running") throw new Error("unknown or unavailable local model");
-  if (strata) {
-    if (runtime.loaded !== false || !await io.blocked(model)) throw new Error("Strata not verified disabled and unloaded");
-  } else if (runtime.loaded !== true) throw new Error("llama.cpp not loaded");
-  console.log(`${io.host}: ${name} ${model} ${strata ? "disabled and unloaded" : "loaded"}`);
-  return 0;
+  if (action === "load") {
+    const runtime = runtimeForModel(live, "llama.cpp", model);
+    if (runtime?.status !== "running" || runtime.loaded !== true) throw new Error("llama.cpp not loaded");
+    console.log(`${io.host}: llama.cpp ${model} loaded`);
+    return 0;
+  }
+  const liveStrata = runtimeForModel(live, "strata", model);
+  if (liveStrata) {
+    if (liveStrata.status !== "running" || liveStrata.loaded !== false
+      || !hasDisabledId(live.strataDisabledModels, model) || !await io.blocked(model, "strata")) {
+      throw new Error("Strata not verified disabled and unloaded");
+    }
+    console.log(`${io.host}: strata ${model} disabled and unloaded`);
+    return 0;
+  }
+  const liveLlama = runtimeForModel(live, "llama.cpp", model);
+  if (liveLlama) {
+    if (!["running", "stopped"].includes(liveLlama.status) || liveLlama.loaded !== false
+      || !hasDisabledId(live.llamaCppDisabledModels, model) || !await io.blocked(model, "llama.cpp")) {
+      throw new Error("llama.cpp not verified disabled and unloaded");
+    }
+    console.log(`${io.host}: llama.cpp ${model} disabled and unloaded`);
+    return 0;
+  }
+  throw new Error("unknown or unavailable local model");
 }
