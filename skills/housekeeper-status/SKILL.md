@@ -5,6 +5,8 @@ description: "Check GPU Housekeeper fleet health, queues, device slots and loade
 
 # Inspect fleet status
 
+For unexpected placement, query `/job/<remoteJobId>` on the entry host and display only `handleId`, `route.selectionPolicy`, `route.reason` and timings. Compare both jobs: a `dsh-gpu-` session can carry cache affinity that an `openai-` probe lacks. Response latency alone does not identify the execution host.
+
 From the repository root:
 
 ```sh
