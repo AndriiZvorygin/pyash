@@ -3,6 +3,7 @@
 | Concept | Explanation | Runnable |
 | --- | --- | --- |
 | Hello world | — | `examples/pyash/hello-world.pya` |
+| LLM pool mind | Housekeeper `llm-chat` via `be mind` | `examples/pyash/mind-llm-pool.pya` |
 | Sentence basics | `examples/core/add-basic.md` | `examples/pyash/add-basic.pya` |
 | Conditionals | `examples/core/tiny-conditional.md` | `examples/pyash/tiny-conditional.pya` |
 | Loops | `examples/core/until-loop.md` | `examples/pyash/until-loop.pya` |

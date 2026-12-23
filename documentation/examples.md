@@ -8,6 +8,7 @@ Notes:
 - To run the example suite with optional skips, use `command/run_examples.sh` (see flags in the script header).
 
 - `examples/pyash/hello-world.pya` — minimal runnable program that prints `Hello, world!`.
+- `examples/pyash/mind-llm-pool.pya` — asks the generic `llm` pool through Housekeeper (requires `PYA_GPU_HOUSEKEEPER_URL`).
 - `examples/pyash/add-basic.pya` — stores a number, adds to it, and reports the result.
 - `examples/core/` — minimal, happy-path interactions that show the baseline language flow (parsing, moods, verbs like plus/read) and can double as smoke checks.
 - `examples/features/` — focused samples for specific capabilities or new verbs (mind, understand, compositional roles), kept small and self-contained.
