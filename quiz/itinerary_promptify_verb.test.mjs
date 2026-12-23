@@ -348,3 +348,66 @@ test("promptify can mark generated person prompts with custom character route", 
     globalThis.fetch = priorFetch;
   }
 });
+
+test("promptify routes through the housekeeper when the mind backend is strata", async () => {
+  forget();
+  doRemember({
+    mood: "ya",
+    su: { name: "teaching cuts" },
+    be: "itinerary",
+    ob: {
+      series: [
+        { mood: "ya", su: { name: "cut 001" }, since: { num: 0 }, until: { num: 2 }, ob: { text: "pray daily" }, be: "cut" },
+        { mood: "ya", su: { name: "cut 002" }, since: { num: 2 }, until: { num: 4 }, ob: { text: "serve others" }, be: "cut" }
+      ]
+    }
+  });
+  doRemember({ mood: "ya", su: { name: "mind backend" }, be: "default", ob: { name: "strata command mind" } });
+  doRemember({ mood: "ya", su: { name: "mind model" }, be: "default", ob: { text: "qwen4" } });
+  const priorManager = process.env.PYA_GPU_HOUSEKEEPER_URL;
+  process.env.PYA_GPU_HOUSEKEEPER_URL = "http://housekeeper.test";
+
+  const submissions = [];
+  const priorFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options = {}) => {
+    const target = String(url);
+    if (target.endsWith("/submit")) {
+      submissions.push(JSON.parse(String(options.body ?? "{}")));
+      return { ok: true, status: 200, json: async () => ({ jobId: `job-${submissions.length}` }) };
+    }
+    if (/\/job\/[^/]+\/wait/u.test(target)) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          status: "success",
+          result: { choices: [{ message: { content: `managed ${submissions.length}` } }] }
+        })
+      };
+    }
+    throw new Error(`unexpected housekeeper fetch ${target}`);
+  };
+
+  let rows = [];
+  try {
+    const sentence = parse(
+      "su name prompt stage from name itinerary teaching cuts ob text \"Turn this cut into an image prompt.\" for name mind to name itinerary teaching draw prompts be promptify do"
+    );
+    await interpret(sentence);
+    rows = Array.isArray(remember("result")?.ob?.series) ? remember("result").ob.series : [];
+  } finally {
+    globalThis.fetch = priorFetch;
+    if (priorManager === undefined) delete process.env.PYA_GPU_HOUSEKEEPER_URL;
+    else process.env.PYA_GPU_HOUSEKEEPER_URL = priorManager;
+    forget();
+  }
+
+  assert.equal(submissions.length, 2);
+  assert.equal(submissions[0].runtimeName, "strata");
+  assert.equal(submissions[0].profileName, "qwen4");
+  assert.equal(submissions[0].jobSpec?.kind, "strata-chat");
+  assert.equal(submissions[0].jobSpec?.payload?.messages?.[0]?.role, "system");
+  assert.equal(rows.length, 2);
+  assert.match(String(rows[0]?.ob?.text ?? ""), /managed 1/u);
+  assert.match(String(rows[1]?.ob?.text ?? ""), /managed 2/u);
+});

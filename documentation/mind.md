@@ -174,6 +174,22 @@ at `http://localhost:18886`; remote GPU hosts should set
 
 ## Optional llama.cpp Mind
 
+## Generic LLM pool backend
+
+The `llm` backend submits `llm-chat` jobs to the Housekeeper generic
+pool (`runtimeName: "llm"`, `profileName: "llm"`), which rewrites each
+request to the best eligible destination runtime and exact model
+(Qwen4 destinations first, Glimmer as fallback) by expected completion
+time, with capability and context filtering. Use it when a refinery
+should not be pinned to one model or host — for example, instead of an
+Ollama `qwen3.5:9b` job. The module is `module/mind_llm.pya`
+(`--llm --managed`); select it with
+`node command/pyash.mjs configure mind --backend llm`. Capacity
+admission uses `PYA_LLM_VRAM_REQUIRED_MB` (default 11600 MiB, the
+smallest destination floor); destination runtime entries raise it as
+needed. The direct, unmanaged path is refused — the pool only exists
+through Housekeeper admission.
+
 Pyash can use a llama.cpp `llama-server` endpoint as a GPU Housekeeper-managed
 mind. The server must expose `/health`, `/v1/models`, and
 `/v1/chat/completions`; for a local server use a loopback-only listener such as
@@ -183,20 +199,24 @@ mind. The server must expose `/health`, `/v1/models`, and
 node command/pyash.mjs configure mind --backend llama.cpp --host http://127.0.0.1:8082 --model GigaChat4-37B-A4B-Q4_K_M
 ```
 
-Register the same endpoint in Housekeeper with
-`GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_URL`. Set
-`PYA_LLAMACPP_VRAM_REQUIRED_MB` in Pyash to the model's measured GPU memory
-requirement; Housekeeper uses it for admission and queues the chat request.
-For optional server authentication, configure
+Register the runtime endpoint with Housekeeper using
+`GPU_HOUSEKEEPER_LLAMACPP_RUNTIME_URL`; Housekeeper performs admission and
+queues chat requests. Set `PYA_LLAMACPP_VRAM_REQUIRED_MB` to the model's
+measured GPU memory requirement. For optional server authentication, configure
 `LLAMACPP_API_KEY` in the Pyash environment for model discovery and
 `GPU_HOUSEKEEPER_LLAMACPP_API_KEY` in the Housekeeper environment for chat
-requests. When the endpoint is a Docker container, set
-`GPU_HOUSEKEEPER_LLAMACPP_CONTAINER` so the idle reaper can stop it safely.
-Housekeeper can instead launch a native server
-with `GPU_HOUSEKEEPER_LLAMACPP_COMMAND` plus `GPU_HOUSEKEEPER_LLAMACPP_ARGS` (a
-JSON array); its binary, model, and accelerator libraries must be accessible
-inside the Housekeeper container. Externally managed servers remain running
-after requests.
+requests.
+
+When Mriczo's Swift runtime is enabled, run LlamAmpere in its own
+`llamampere-qwen4` container on the private Housekeeper Compose network. The
+replacement is JakeATX's clean stock Swift Qwen4 ATX 24 GB 4.6 bpw GGUF, based
+on UkisAI's `Swift-Qwen4-35B-A3B`; use its shared Qwen4 PLE companion and mount
+the BF16 `mmproj` when vision is required. Set the Housekeeper URL to
+`http://llamampere-qwen4:8082` and
+`GPU_HOUSEKEEPER_LLAMACPP_CONTAINER=llamampere-qwen4`; mount the executable and
+model only into that runtime container. Do not run LlamAmpere inside
+Housekeeper or publish its API port to the host. While replacing weights,
+disable this runtime and route local Qwen4 work to Strata.
 
 The Housekeeper's Strata activity probe uses Strata's own in-flight and
 last-request status, and refuses to discharge it when those fields are absent

@@ -1,0 +1,3 @@
+ob text "node command/music_video_lyric_timing_audit.mjs examples/pyash/music-video-claudia-clip-timing-audit-request.pya" be command do
+ob text "node command/run_pya_program.mjs artifacts/music-video-claudia-clip-timing-audit/hear-batch.pya" be command do
+ob text "node command/music_video_lyric_timing_audit.mjs artifacts/music-video-claudia-clip-timing-audit/report-request.pya" be command do

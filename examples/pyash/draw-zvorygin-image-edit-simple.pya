@@ -13,5 +13,6 @@ su name zvorygin image edit replacements be map def
 prah
 
 su name zvorygin image edit prompt stage ob name map zvorygin image edit replacements in name text zvorygin image edit prompt template to name text zvorygin image edit prompt be instead do
+su name draw host ob text "http://mriczo:8188" be text ya
 
 ob name text zvorygin image edit prompt fromstate wo text become wo image to filename "examples/out/zvorygin-image-edit-simple.png" as text "andrii_zvorygin_image_flux2_klein_image_edit_4b_distilled" be draw do

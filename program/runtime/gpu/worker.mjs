@@ -2,6 +2,7 @@ import {
   claimOldestInputEnvelope,
   ackRuntimeEnvelopeSuccess,
   ackRuntimeEnvelopeFail,
+  requeueRuntimeEnvelope,
   listGpuRuntimeEnvelopes,
   queueDepth
 } from "./queue.mjs";
@@ -53,6 +54,12 @@ function jsonText(value) {
 
 function shortError(err) {
   return normalizeText(err?.message ?? err) || "gpu worker failed";
+}
+
+function isRetryableHousekeeperFailure(error) {
+  if (error?.retryable === true || error?.retryableTransport === true || error?.retryableRemoteStatus === true) return true;
+  const statusCode = Number(error?.statusCode);
+  return statusCode === 408 || statusCode === 429 || (statusCode >= 500 && statusCode < 600);
 }
 
 async function delay(ms) {
@@ -113,7 +120,7 @@ async function activeGpuLease(worldRoot, envelope, nowMs) {
 
 function staleRuntimeMessage(ageMs) {
   const ageMinutes = Math.max(1, Math.round(ageMs / 60000));
-  return `stale GPU runtime claim reclaimed after ${ageMinutes} minutes without a live lease`;
+  return `stale GPU runtime claim requeued after ${ageMinutes} minutes without a live lease`;
 }
 
 export async function reclaimStaleGpuRuntime({
@@ -166,26 +173,21 @@ export async function reclaimStaleGpuRuntime({
 
       const message = staleRuntimeMessage(ageMs);
       await writeGpuHandleStatus(worldRoot, envelope.handleId, {
-        status: "fail",
+        status: "queued",
         agentName: envelope.agentName,
         gpuId: envelope.gpuId,
         intent: envelope.intent,
         lane: envelope.lane,
         queuedAt: envelope.queuedAt,
-        startedAt: current?.startedAt || "",
-        finishedAt: new Date(nowMs).toISOString(),
-        retryCount: envelope.retryCount + 1,
-        outcome: "fail",
+        startedAt: "",
+        finishedAt: "",
+        retryCount: Math.max(envelope.retryCount, Number(current?.retryCount) || 0) + 1,
+        outcome: "queued",
         message,
         result: "",
-        error: JSON.stringify({ code: "stale_gpu_runtime", ageMs, message })
+        error: ""
       });
-      await ackRuntimeEnvelopeFail(worldRoot, {
-        runtimePath: candidate.path,
-        retryCount: envelope.retryCount,
-        maxRetries: envelope.retryCount,
-        requeuePhase: "input"
-      });
+      await requeueRuntimeEnvelope(worldRoot, { runtimePath: candidate.path, requeuePhase: "input" });
       for (const leaseId of [
         dispatchLeaseId(envelope, "dispatch"),
         dispatchLeaseId(envelope, "physical")
@@ -199,7 +201,7 @@ export async function reclaimStaleGpuRuntime({
         });
       }
       result.reclaimed += 1;
-      result.entries.push({ handleId: envelope.handleId, action: "failed_stale_runtime", message });
+      result.entries.push({ handleId: envelope.handleId, action: "requeued_stale_runtime", message });
       continue;
     }
 
@@ -275,8 +277,22 @@ async function pollRemoteJob({ adapter, remoteJobId, pollIntervalMs, maxPolls, h
     if (typeof heartbeat === "function") await heartbeat();
     await delay(pollIntervalMs);
   }
-  if (lastPollError) throw new Error(`gpu worker could not read remote job ${remoteJobId}: ${shortError(lastPollError)}`);
-  throw new Error(`gpu worker timed out waiting for remote job ${remoteJobId}`);
+  if (lastPollError) {
+    const error = new Error(`gpu worker could not read remote job ${remoteJobId}: ${shortError(lastPollError)}`, { cause: lastPollError });
+    if (lastPollError?.retryableTransport === true) error.retryableTransport = true;
+    if (lastPollError?.retryable === true) error.retryable = true;
+    if (lastPollError?.statusCode != null) error.statusCode = lastPollError.statusCode;
+    if (lastPollError?.retryAfterMs != null) error.retryAfterMs = lastPollError.retryAfterMs;
+    throw error;
+  }
+  const error = new Error(`gpu worker timed out waiting for remote job ${remoteJobId}`);
+  error.retryableRemoteStatus = true;
+  throw error;
+}
+
+async function persistedRetryCount(worldRoot, envelope) {
+  const previous = await readGpuHandleStatus(worldRoot, envelope.handleId);
+  return Math.max(envelope.retryCount, Number(previous?.retryCount) || 0);
 }
 
 async function markQueued(worldRoot, envelope) {
@@ -289,7 +305,7 @@ async function markQueued(worldRoot, envelope) {
     queuedAt: envelope.queuedAt,
     startedAt: "",
     finishedAt: "",
-    retryCount: envelope.retryCount,
+    retryCount: await persistedRetryCount(worldRoot, envelope),
     outcome: "queued",
     message: "queued",
     result: "",
@@ -306,7 +322,7 @@ async function markRunning(worldRoot, envelope) {
     lane: envelope.lane,
     queuedAt: envelope.queuedAt,
     startedAt: new Date().toISOString(),
-    retryCount: envelope.retryCount,
+    retryCount: await persistedRetryCount(worldRoot, envelope),
     outcome: "running",
     message: "running",
     error: ""
@@ -387,6 +403,7 @@ export async function runGpuWorkerOnce({
   const runtimeName = normalizeText(envelope.serviceName || jobSpec.runtimeName);
   const profileName = normalizeText(envelope.residencyName || jobSpec.profileName);
   let success = false;
+  let requeued = false;
   let recoveredRemoteJobs = 0;
 
   try {
@@ -434,7 +451,11 @@ export async function runGpuWorkerOnce({
         break;
       } catch (error) {
         const recoveryLimit = Math.max(0, Math.trunc(Number(remoteJobRecoveries) || 0));
-        if (Number(error?.statusCode) !== 404 || recoveredRemoteJobs >= recoveryLimit) throw error;
+        if (Number(error?.statusCode) !== 404) throw error;
+        if (recoveredRemoteJobs >= recoveryLimit) {
+          error.retryableRemoteStatus = true;
+          throw error;
+        }
         recoveredRemoteJobs += 1;
         console.warn(
           `[gpu worker] Housekeeper no longer has remote job ${remoteJobId}; resubmitting durable handle ${envelope.handleId} (${recoveredRemoteJobs}/${recoveryLimit})`
@@ -488,20 +509,38 @@ export async function runGpuWorkerOnce({
       });
     }
   } catch (err) {
-    await writeGpuHandleStatus(worldRoot, envelope.handleId, {
-      status: "fail",
-      finishedAt: new Date().toISOString(),
-      retryCount: envelope.retryCount + 1,
-      outcome: "fail",
-      message: shortError(err),
-      error: jsonText(shortError(err))
-    });
-    await ackRuntimeEnvelopeFail(worldRoot, {
-      runtimePath: claimed.path,
-      retryCount: envelope.retryCount,
-      maxRetries: retryMax,
-      requeuePhase: "input"
-    });
+    if (isRetryableHousekeeperFailure(err)) {
+      const previous = await readGpuHandleStatus(worldRoot, envelope.handleId);
+      const message = `waiting for Housekeeper; queued for retry: ${shortError(err)}`;
+      await writeGpuHandleStatus(worldRoot, envelope.handleId, {
+        status: "queued",
+        startedAt: "",
+        finishedAt: "",
+        retryCount: Math.max(envelope.retryCount, Number(previous?.retryCount) || 0) + 1,
+        outcome: "queued",
+        message,
+        result: "",
+        error: ""
+      });
+      await requeueRuntimeEnvelope(worldRoot, { runtimePath: claimed.path, requeuePhase: "input" });
+      requeued = true;
+      console.warn(`[gpu worker] retained ${envelope.handleId} in the GPU queue: ${shortError(err)}`);
+    } else {
+      await writeGpuHandleStatus(worldRoot, envelope.handleId, {
+        status: "fail",
+        finishedAt: new Date().toISOString(),
+        retryCount: envelope.retryCount + 1,
+        outcome: "fail",
+        message: shortError(err),
+        error: jsonText(shortError(err))
+      });
+      await ackRuntimeEnvelopeFail(worldRoot, {
+        runtimePath: claimed.path,
+        retryCount: envelope.retryCount,
+        maxRetries: retryMax,
+        requeuePhase: "input"
+      });
+    }
   } finally {
     await releaseGpuLease(worldRoot, {
       gpuId: leaseId,
@@ -515,6 +554,7 @@ export async function runGpuWorkerOnce({
     received: 1,
     handled: success ? 1 : 0,
     sent: success ? 1 : 0,
+    requeued: requeued ? 1 : 0,
     recoveredRemoteJobs: typeof recoveredRemoteJobs === "number" ? recoveredRemoteJobs : 0,
     dependencyWaiting: dependencySkips,
     queueDepth: depth.total

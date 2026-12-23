@@ -1,0 +1,15 @@
+ob ve filename text audio filename text lyrics be input ya
+
+from filename "./music-video-dense-claudia-from-lyrics-and-audio.pya" ob name draw system prompt to name claudia draw system prompt be import do
+from filename "./music-video-dense-claudia-from-lyrics-and-audio.pya" ob name lyric promptify packet to name claudia lyric promptify packet be import do
+from filename "./music-video-dense-claudia-from-lyrics-and-audio.pya" ob name lyric promptify instruction to name claudia lyric promptify instruction be import do
+
+su name claudia wide input bindings be map def
+su name audio ob filename of ob of audio ya
+su name lyrics ob filename of ob of lyrics ya
+su name draw system prompt ob text of ob of claudia draw system prompt ya
+su name lyric promptify packet ob text of ob of claudia lyric promptify packet ya
+su name lyric promptify instruction ob text of ob of claudia lyric promptify instruction ya
+prah
+
+from filename "examples/pyash/wide-music-video-dense-from-lyrics-and-audio.pya" ob name claudia wide input bindings to name map claudia wide result be refinery do

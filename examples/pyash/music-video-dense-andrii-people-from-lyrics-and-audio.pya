@@ -14,6 +14,7 @@ suffix: no severed body parts. no extra limbs. no text. no bad eyes. white scler
 prah
 
 su name draw workflow default ob text "andrii_zvorygin_image_flux2_klein_image_edit_4b_distilled" be text ya
+su name draw host ob text "http://mriczo:8188" be text ya
 
 exists su name draw system prompt ob text "same adult Andrii Zvorygin guy but cartoony, one Andrii only: broad pale canvas gardener hat, mostly straight long brown hair tucked under it, with a few strands visible, long brown auburn beard with copper tones, mature adult male face, late 30s to 40s, tall adult proportions. Simple 2D hand-drawn cartoon storybook illustration, bold clean outlines, flat colours, soft cel shading, rounded plant and landscape shapes, natural garden backgrounds, warm pastel light, clean uncluttered composition, gentle storybook mood. white sclera. irises visible." be text ya
 exists su name hear backend default ob text "qwen" be default ya

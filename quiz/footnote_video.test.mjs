@@ -21,7 +21,8 @@ function parseDialogues(ass) {
       const parts = line.split(",");
       return {
         start: assTimeToSeconds(parts[1]),
-        end: assTimeToSeconds(parts[2])
+        end: assTimeToSeconds(parts[2]),
+        text: parts.slice(9).join(",")
       };
     });
 }
@@ -58,3 +59,23 @@ for (const mode of ["karaoke", "wordflow"]) {
     }
   });
 }
+
+test("footnote karaoke preserves explicit source cue boundaries", () => {
+  const ass = buildAssFromSrt(shortSrt, {
+    mode: "karaoke",
+    fontSize: 28,
+    playResX: 720,
+    playResY: 1280,
+    maxLineChars: 40
+  });
+  const dialogues = parseDialogues(ass);
+  assert.equal(dialogues.length, 3);
+  assert.deepEqual(dialogues.map(({ start, end }) => [start, end]), [
+    [0, 0.06],
+    [0.06, 0.12],
+    [0.12, 0.18]
+  ]);
+  const firstCueText = dialogues[0].text.replace(/\{\\k\d+\}/gu, "");
+  assert.ok(firstCueText.includes("Of the One Infinite Creator's light."));
+  assert.ok(!firstCueText.includes("We call upon the Earth below"));
+});

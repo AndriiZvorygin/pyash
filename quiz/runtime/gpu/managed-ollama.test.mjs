@@ -116,6 +116,42 @@ test("concurrent managed GPU submissions get unique idempotency handles", async 
   }
 });
 
+test("managed Strata jobs use the 10GB capacity request for Qwen4 profiles", async () => {
+  const calls = [];
+  const priorGpu = process.env.PYA_GPU_VRAM_REQUIRED_MB;
+  const priorOllama = process.env.PYA_OLLAMA_VRAM_REQUIRED_MB;
+  delete process.env.PYA_GPU_VRAM_REQUIRED_MB;
+  delete process.env.PYA_OLLAMA_VRAM_REQUIRED_MB;
+  const fetchImpl = async (url, options = {}) => {
+    calls.push({ url, body: options.body ? JSON.parse(options.body) : null });
+    if (url.endsWith("/submit")) return response({ remoteJobId: "job-qwen4-strata" });
+    return response({ status: "success", result: { message: "ok" } });
+  };
+  try {
+    await submitManagedGpuJob({
+      runtimeName: "strata",
+      profileName: "qwen4-35b-a3b-compact",
+      managerUrl: "http://test-housekeeper:8090",
+      jobSpec: {
+        kind: "strata-chat",
+        payload: { model: "qwen4-35b-a3b-compact", messages: [] }
+      },
+      fetchImpl,
+      pollIntervalMs: 1,
+    });
+  } finally {
+    if (priorGpu === undefined) delete process.env.PYA_GPU_VRAM_REQUIRED_MB;
+    else process.env.PYA_GPU_VRAM_REQUIRED_MB = priorGpu;
+    if (priorOllama === undefined) delete process.env.PYA_OLLAMA_VRAM_REQUIRED_MB;
+    else process.env.PYA_OLLAMA_VRAM_REQUIRED_MB = priorOllama;
+  }
+
+  const submitted = calls.find((call) => call.url.endsWith("/submit"));
+  assert.ok(submitted);
+  assert.equal(submitted.body.jobSpec.payload.model, "qwen4-35b-a3b-compact");
+  assert.equal(submitted.body.jobSpec.resourceRequest.vramRequiredMb, 10000);
+});
+
 test("managed Ollama waits use the configured Housekeeper queue timeout, not the short caller timeout", async (t) => {
   const configRoot = await fs.mkdtemp(path.join(os.tmpdir(), "pyash-manager-queue-timeout-"));
   t.after(() => fs.rm(configRoot, { recursive: true, force: true }));

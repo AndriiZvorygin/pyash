@@ -1,4 +1,4 @@
-ob ve filename text audio filename text lyrics be input ya
+ob ve filename text audio filename text lyrics text text "draw system prompt" text text "lyric promptify packet" text text "lyric promptify instruction" be input ya
 from filename "../../module/video_common.pya" ob name video heading burn to name video heading burn be import do
 from filename "../../module/video_common.pya" ob name footnote mode to name footnote mode be import do
 

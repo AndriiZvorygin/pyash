@@ -108,5 +108,5 @@ This stores parsed sentences and JSON under `output`; memory keeps the command, 
 - Pyash to a persisted PyAC VLIW pack, then C and native executable: run `./run examples/pyash/compile-vliw-constant-arithmetic.pya`, then compile `examples/out/vliw-constant-arithmetic.c`; see the [end-to-end VLIW compiler architecture](reference/pyash-vliw-compiler-architecture.md) and [semantic-slice evidence](reference/pyac-vliw-semantic-slices.md).
 - PyAC VLIW pack to C source: `from filename "program.pyac" fromstate pyac tostate c to filename "program.c" be compile do`; see `documentation/reference/pyac-vliw-semantic-slices.md` for the supported codelets.
 - Translate Pyash text to English text: see `examples/pyash/translate-text-to-english.pya`
-- Translate English text back to Pyash sentences: see `examples/pyash/translate-plus-to-english.pya` and related translation examples.
+- Translate English text back to Pyash sentences: see `examples/pyash/translate-add-to-english.pya` and related translation examples.
 - Translate simple JavaScript assignments/arithmetic back to Pyash sentences: see `examples/pyash/translate-javascript-to-pyash.pya`.

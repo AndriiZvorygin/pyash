@@ -14,7 +14,9 @@ const MIND_BACKEND_ALIASES = new Map([
   ["vllm", "vllm command mind"],
   ["strata", "strata command mind"],
   ["llama.cpp", "local model command mind"],
-  ["llama-cpp", "local model command mind"]
+  ["llama-cpp", "local model command mind"],
+  ["llm", "llm pool command mind"],
+  ["llm pool", "llm pool command mind"]
 ]);
 
 function normalizeMindBackendName(value) {

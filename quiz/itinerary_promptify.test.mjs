@@ -2,11 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
+import os from "node:os";
 
 import { main, buildPromptifyPacket } from "../command/itinerary_promptify.mjs";
+import { forget, doRemember } from "../program/remember/index.mjs";
 
 test("itinerary_promptify rewrites cut text via mind responses", async () => {
-  const dir = await fs.mkdtemp(path.join(process.cwd(), "artifacts", "promptify-"));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "promptify-"));
   const input = path.join(dir, "cuts.pya");
   const output = path.join(dir, "prompts.pya");
   await fs.writeFile(input, [
@@ -63,7 +65,7 @@ test("itinerary_promptify rewrites cut text via mind responses", async () => {
 });
 
 test("itinerary_promptify neighbor context skips duplicate adjacent cuts", async () => {
-  const dir = await fs.mkdtemp(path.join(process.cwd(), "artifacts", "promptify-"));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "promptify-"));
   const input = path.join(dir, "cuts.pya");
   const output = path.join(dir, "prompts.pya");
   await fs.writeFile(input, [
@@ -113,7 +115,7 @@ test("itinerary_promptify neighbor context skips duplicate adjacent cuts", async
 });
 
 test("itinerary_promptify carries raw cut fields for each request", async () => {
-  const dir = await fs.mkdtemp(path.join(process.cwd(), "artifacts", "promptify-"));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "promptify-"));
   const input = path.join(dir, "cuts.pya");
   const output = path.join(dir, "prompts.pya");
   await fs.writeFile(input, [
@@ -200,4 +202,76 @@ test("callPromptMind retries transient fetch failure", async () => {
   } finally {
     globalThis.fetch = priorFetch;
   }
+});
+
+test("callPromptMind routes strata mind backend through housekeeper managed jobs", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "promptify-"));
+  const input = path.join(dir, "cuts.pya");
+  const output = path.join(dir, "prompts.pya");
+  await fs.writeFile(input, [
+    "su name teaching cuts be series def",
+    "su name cut 001 since num 0.000 until num 2.000 ob text \"first cut text\" ya",
+    "su name cut 002 since num 2.000 until num 4.000 ob text \"second cut text\" ya",
+    ""
+  ].join("\n"), "utf8");
+
+  forget();
+  doRemember({
+    mood: "ya",
+    su: { name: "mind backend" },
+    be: "default",
+    ob: { name: "strata command mind" }
+  });
+  const priorManager = process.env.PYA_GPU_HOUSEKEEPER_URL;
+  process.env.PYA_GPU_HOUSEKEEPER_URL = "http://housekeeper.test";
+
+  const submissions = [];
+  const priorFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options = {}) => {
+    const target = String(url);
+    if (target.endsWith("/submit")) {
+      submissions.push(JSON.parse(String(options.body ?? "{}")));
+      return { ok: true, status: 200, json: async () => ({ jobId: `job-${submissions.length}` }) };
+    }
+    if (/\/job\/[^/]+\/wait/u.test(target)) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          status: "success",
+          result: { choices: [{ message: { content: `managed prompt ${submissions.length}` } }] }
+        })
+      };
+    }
+    throw new Error(`unexpected housekeeper fetch ${target}`);
+  };
+  try {
+    await main([
+      "node",
+      "command/itinerary_promptify.mjs",
+      input,
+      output,
+      "--host",
+      "http://localhost:11434",
+      "--model",
+      "qwen4"
+    ]);
+  } finally {
+    globalThis.fetch = priorFetch;
+    if (priorManager === undefined) delete process.env.PYA_GPU_HOUSEKEEPER_URL;
+    else process.env.PYA_GPU_HOUSEKEEPER_URL = priorManager;
+    forget();
+  }
+
+  assert.equal(submissions.length, 2);
+  assert.equal(submissions[0].runtimeName, "strata");
+  assert.equal(submissions[0].profileName, "qwen4");
+  assert.equal(submissions[0].jobSpec?.kind, "strata-chat");
+  assert.equal(submissions[0].jobSpec?.payload?.model, "qwen4");
+  assert.equal(submissions[0].jobSpec?.payload?.stream, false);
+  assert.equal(submissions[0].jobSpec?.payload?.messages?.[0]?.role, "system");
+  assert.match(String(submissions[0].jobSpec?.payload?.messages?.[1]?.content ?? ""), /current_cut:\s*first cut text/u);
+  const outputText = await fs.readFile(output, "utf8");
+  assert.match(outputText, /managed prompt 1/u);
+  assert.match(outputText, /managed prompt 2/u);
 });

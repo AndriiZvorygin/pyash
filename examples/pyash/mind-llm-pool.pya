@@ -1,0 +1,9 @@
+su name example meta be map def
+su name required ob ve text "PYA_GPU_HOUSEKEEPER_URL" ya
+prah
+
+exists su name mind backend ob name llm pool command mind ya
+exists su name helper be mind as name "llm" ya
+
+ob text "Say exactly: hello from the llm pool." for name helper to name text output be write do
+ob name output be write do

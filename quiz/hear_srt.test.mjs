@@ -7,6 +7,34 @@ import { parse } from "../program/understand/index.mjs";
 import { interpret } from "../program/bridge/index.mjs";
 import { doRemember, forget, remember } from "../program/remember/index.mjs";
 import { state } from "../program/bridge/state.mjs";
+import { hear } from "../program/verbs/hear.mjs";
+
+async function makeSrtDir() {
+  const root = path.join(process.cwd(), "artifacts");
+  await fs.mkdir(root, { recursive: true });
+  return fs.mkdtemp(path.join(root, "hear-srt-"));
+}
+
+test("Qwen SRT distinguishes explicit zero cues from failed responses", async () => {
+  forget();
+  const dir = await makeSrtDir();
+  const input = path.join(dir, "input.wav");
+  const output = path.join(dir, "output.srt");
+  await fs.writeFile(input, "audio");
+  const request = parse(`su name test transcript from filename "${input}" become wo srt to filename "${output}" be hear do`);
+  const invoke = (transcribeQwenChunkedFn) => hear(request, {
+    remember: name => name === "hear backend default" ? { ob: { text: "qwen" } } : undefined,
+    transcribeQwenChunkedFn
+  });
+  for (const payload of [undefined, {}, { transcript: "words" }, { transcript: "words", srt: "" }, { srt: "" }]) {
+    await assert.rejects(invoke(async () => payload), /hear defective/);
+  }
+  await assert.rejects(invoke(async () => { throw new Error("backend offline"); }), /backend offline/);
+  await assert.rejects(fs.stat(output), { code: "ENOENT" });
+  await invoke(async () => ({ srt: "", transcript: "" }));
+  assert.equal(await fs.readFile(output, "utf8"), "");
+  assert.equal(JSON.parse(await fs.readFile(`${output}.metadata.json`, "utf8")).backend, "qwen-comfyui");
+});
 
 async function run(line) {
   const sentence = parse(line);
@@ -15,7 +43,7 @@ async function run(line) {
 
 test("hear become wo srt writes explicit output file with fixture", async () => {
   forget();
-  const dir = await fs.mkdtemp(path.join(process.cwd(), "artifacts", "hear-srt-"));
+  const dir = await makeSrtDir();
   const inputPath = path.join(dir, "input.wav");
   const outputPath = path.join(dir, "output.srt");
   await fs.writeFile(inputPath, "fake-audio", "utf8");
@@ -31,9 +59,28 @@ test("hear become wo srt writes explicit output file with fixture", async () => 
   }
 });
 
+test("hear become wo srt writes a zero-cue file for blank audio", async () => {
+  forget();
+  const dir = await makeSrtDir();
+  const inputPath = path.join(dir, "silent.wav");
+  const outputPath = path.join(dir, "silent.srt");
+  await fs.writeFile(inputPath, "fake-silent-audio", "utf8");
+  process.env.PYA_HEAR_FIXTURE = "[BLANK_AUDIO]";
+  try {
+    const result = await run(`su name silent transcript from filename "${inputPath}" become wo srt to filename "${outputPath}" be hear do`);
+    assert.equal(result?.value?.filename, outputPath);
+    assert.equal(await fs.readFile(outputPath, "utf8"), "");
+    const metadata = JSON.parse(await fs.readFile(`${outputPath}.metadata.json`, "utf8"));
+    assert.equal(metadata.format, "srt");
+    assert.equal(metadata.backend, "fixture");
+  } finally {
+    delete process.env.PYA_HEAR_FIXTURE;
+  }
+});
+
 test("hear become wo srt defaults to artifacts output path", async () => {
   forget();
-  const dir = await fs.mkdtemp(path.join(process.cwd(), "artifacts", "hear-srt-"));
+  const dir = await makeSrtDir();
   const inputPath = path.join(dir, "input.wav");
   await fs.writeFile(inputPath, "fake-audio", "utf8");
   process.env.PYA_HEAR_FIXTURE = "single line";
@@ -53,7 +100,7 @@ test("hear stream supports become wo srt", async () => {
   forget();
   process.env.PYA_HEAR_FIXTURE = "line one\nline two";
   try {
-    const dir = await fs.mkdtemp(path.join(process.cwd(), "artifacts", "hear-srt-"));
+    const dir = await makeSrtDir();
     const inputPath = path.join(dir, "stream.wav");
     const outputPath = path.join(dir, "stream.srt");
     await fs.writeFile(inputPath, "fake-audio", "utf8");
@@ -69,7 +116,7 @@ test("hear stream supports become wo srt", async () => {
 
 test("hear become wo srt resolves input from evoke artifact when from is omitted", async () => {
   forget();
-  const dir = await fs.mkdtemp(path.join(process.cwd(), "artifacts", "hear-srt-"));
+  const dir = await makeSrtDir();
   const inputPath = path.join(dir, "input.wav");
   const outputPath = path.join(dir, "output.srt");
   await fs.writeFile(inputPath, "fake-audio", "utf8");

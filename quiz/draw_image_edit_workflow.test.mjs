@@ -70,6 +70,23 @@ test("draw-zvorygin image-edit example keeps only scene paragraph swappable", as
 });
 
 
+test("flat UI graphs keep loader model names from widget values", () => {
+  const workflow = {
+    nodes: [
+      { id: 75070, type: "UNETLoader", inputs: [], widgets_values: ["flux-2-klein-4b-fp8.safetensors", "default"] },
+      { id: 75071, type: "CLIPLoader", inputs: [], widgets_values: ["qwen_3_4b.safetensors", "flux2", "default"] },
+      { id: 75072, type: "VAELoader", inputs: [], widgets_values: ["flux2-vae.safetensors"] },
+    ],
+    links: [],
+  };
+  const prompt = normalizePromptObject(workflow);
+  assert.equal(prompt["75070"]?.inputs?.unet_name, "flux-2-klein-4b-fp8.safetensors");
+  assert.equal(prompt["75070"]?.inputs?.weight_dtype, "default");
+  assert.equal(prompt["75071"]?.inputs?.clip_name, "qwen_3_4b.safetensors");
+  assert.equal(prompt["75071"]?.inputs?.type, "flux2");
+  assert.equal(prompt["75072"]?.inputs?.vae_name, "flux2-vae.safetensors");
+});
+
 test("draw-zvorygin simple image-edit example accepts the middle scene as input", async () => {
   const source = await fs.readFile("examples/pyash/draw-zvorygin-image-edit-simple.pya", "utf8");
   assert.match(source, /ob text text scene be input ya/u);

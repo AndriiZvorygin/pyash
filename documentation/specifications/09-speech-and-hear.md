@@ -66,6 +66,8 @@ Qwen hear implementations should:
 - merge chunk outputs deterministically, offsetting timestamps to source time,
 - deduplicate overlap text/timestamps so final transcript/SRT is monotonic and non-overlapping.
 
+An SRT request with no recognized speech succeeds with a zero-cue (empty) SRT and normal artifact metadata. This does not establish silence. For Qwen, an empty SRT requires an explicit empty transcript after blank-audio filtering and no segments. A missing response, missing SRT field, or backend failure is an error, not a zero-cue result.
+
 ## 6. Conformance
 
 Implementation conforms when speech/hear surfaces are sentence-shaped, stream-safe, and artifact-linked for replay.

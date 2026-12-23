@@ -24,6 +24,12 @@
 !container/gpu-housekeeper/
 !container/gpu-housekeeper/service/
 !container/gpu-housekeeper/service/server.py
+!container/gpu-housekeeper/service/housekeeper_policy/
+!container/gpu-housekeeper/service/housekeeper_policy/*.py
+!container/gpu-housekeeper/service/kubernetes_runtime.py
+!container/gpu-housekeeper/service/pyac_wire.py
+!container/gpu-housekeeper/service/strata_context_helper.py
+!container/gpu-housekeeper/service/strata_context_client.py
 !container/gpu-housekeeper/service/vliw_evaluator.py
 !module/
 !module/**

@@ -468,6 +468,11 @@ export async function ackRuntimeEnvelopeFail(
   });
 }
 
+export async function requeueRuntimeEnvelope(worldRoot, { runtimePath, requeuePhase = "input" } = {}) {
+  const paths = await ensureGpuQueueDirs(worldRoot);
+  return requeueClaim(paths, { path: runtimePath }, requeuePhase);
+}
+
 export async function queueDepth(worldRoot) {
   const paths = await ensureGpuQueueDirs(worldRoot);
   const [input, runtime, produceWaiting] = await Promise.all([
