@@ -9,6 +9,20 @@ node --test quiz/signature_dispatch.test.mjs
 
 For another subsystem, substitute its [focused check](repository-map.md). For GPU state, run [`./housekeeper status`](../../housekeeper) and follow the [status skill](../../skills/housekeeper-status/SKILL.md). See [troubleshooting](troubleshooting.md) before taking action.
 
+## GPU Housekeeper submodule
+
+`container/gpu-housekeeper` is a git submodule of
+[AndriiZvorygin/gpu-housekeeper](https://github.com/AndriiZvorygin/gpu-housekeeper);
+the standalone repo is the source of truth for the service. Clone with
+`git clone --recurse-submodules`, and run `git submodule update --init`
+in any existing checkout or worktree before using `./housekeeper`.
+Housekeeper code changes are made in the submodule, tested there, and
+pushed; then bump the pointer in pyash (`git add container/gpu-housekeeper`)
+and push pyash. Deploys read from the submodule checkout, so a stale
+submodule means deploying stale code — check `git submodule status`
+before `./housekeeper deploy`. Peer hosts that deploy from their own
+pyash checkout need the same submodule update before `command/begin.sh`.
+
 ## Build, Quiz, and Development Commands
 - `npm test` (or `node --test quiz`) runs the full suite. On a `dev*` working branch, run the targeted quizzes for the paths you changed instead; the full suite is the merge gate when a branch is merged into `dev` or `master`.
 - `npm test` is pre-approved; no extra confirmation is needed to run it.
