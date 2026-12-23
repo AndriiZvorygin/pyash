@@ -63,6 +63,12 @@ Shipped in housekeeper `c89bb7d` / pyash `bcf73501b`, deployed housekeeper-only 
 - Idle-first: glimmer submissions retry (bounded) when a peer probe is pending and the local slot is not immediate, instead of queueing locally blind. Busy-owner yield between turns shipped earlier in `09640bc`.
 - Deferred: dispatcher re-routing of already-queued jobs (jobs execute locally in a thread); atomic glimmer placement reservations; cache inventory beyond `slotCount` and registry-configured `cacheRamMb` (no public cache-budget endpoint; SWAC's bel-server does not answer `/slots`); parallel-slot concurrency and cache-swap benchmarks (separate approval per §7).
 
+Shipped 2026-12-23 (housekeeper `05ab245`, `c2c5437`, `50cf96f`, `7014a48`), all deployed housekeeper-only, SWAC first then mriczo, Glimmer containers untouched:
+
+- Queued-job re-route: the latency-guideline rehome (60s wait, 5s sweep) now covers `glimmer` as well as `strata`, including a longer peer probe for Glimmer. Overdue queued Glimmer jobs are forwarded to an idle peer before local execution.
+- Placement reservations: Glimmer selections reserve the chosen host for 5s; near-simultaneous submissions demote reserved hosts and spread. Released on forward/persist failure.
+- Cache inventory: launch args are parsed from `docker inspect` (top-level `Args` / `Config.Cmd`, 60s TTL cache) and surfaced as `cacheRamMb`/`cacheRamKnown`/`snapshotCache`/`parallelSlots`. Verified live on both hosts: `slots 1 · cache RAM off · snapshots off` — neither host passes `--cache-ram` or `--slot-save-path`, so RAM hot-swap and snapshot restore are not currently enabled anywhere. Remaining §7 work (enabling cache RAM and benchmarking A→B→A restore) requires restarting SWAC's Glimmer container and is blocked pending an operator-approved window.
+
 ## 7. Benchmark session swapping before adding slots
 
 - After separate approval, use an isolated SWAC sandbox through Housekeeper only. Compare cold A, warm A, then A → B → A with a matching prefix and a changed suffix. Verify restoration against uncached token counts and output correctness. Test eviction and incompatible snapshots. No synthetic load on live mriczo.
