@@ -171,6 +171,8 @@ test("human-readable report includes counts, job status, GPU, and runtime", asyn
   assert.match(output, /SWAC \(swac\) · QUEUE IDLE/u);
   assert.match(output, /Queued: 2 · running: 1/u);
   assert.match(output, /local-1 · running · ollama · model qwen3\.5:9b · from swac → mriczo/u);
+  assert.doesNotMatch(output, /from unknown/u);
+  assert.doesNotMatch(output, /swac-1 · queued · ollama · model qwen3\.5:9b · from/u);
   assert.doesNotMatch(output, /forwarded-1/u);
   assert.match(output, /VRAM 8,192\/24,576 MB · 16,384 MB free · GPU 65%/u);
   assert.match(output, /ollama · ready · loaded · model qwen3\.5:9b · GPU observed · stage prefill/u);

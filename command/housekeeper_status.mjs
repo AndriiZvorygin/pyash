@@ -202,7 +202,8 @@ function renderQueue(host, lines) {
     lines.push("  Jobs: none assigned locally");
   } else {
     for (const job of host.queue.jobs) {
-      const route = job.sourceHostId ? ` · from ${job.sourceHostId} → ${job.executionHostId}` : "";
+      const route = job.sourceHostId && job.sourceHostId !== "unknown" && job.sourceHostId !== job.executionHostId
+        ? ` · from ${job.sourceHostId} → ${job.executionHostId}` : "";
       lines.push(`  ${job.id} · ${job.status} · ${job.runtimeName}${job.model ? ` · model ${job.model}` : ""}${route}`);
     }
   }
