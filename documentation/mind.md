@@ -174,6 +174,22 @@ at `http://localhost:18886`; remote GPU hosts should set
 
 ## Optional llama.cpp Mind
 
+## Generic LLM pool backend
+
+The `llm` backend submits `llm-chat` jobs to the Housekeeper generic
+pool (`runtimeName: "llm"`, `profileName: "llm"`), which rewrites each
+request to the best eligible destination runtime and exact model
+(Qwen4 destinations first, Glimmer as fallback) by expected completion
+time, with capability and context filtering. Use it when a refinery
+should not be pinned to one model or host — for example, instead of an
+Ollama `qwen3.5:9b` job. The module is `module/mind_llm.pya`
+(`--llm --managed`); select it with
+`node command/pyash.mjs configure mind --backend llm`. Capacity
+admission uses `PYA_LLM_VRAM_REQUIRED_MB` (default 11600 MiB, the
+smallest destination floor); destination runtime entries raise it as
+needed. The direct, unmanaged path is refused — the pool only exists
+through Housekeeper admission.
+
 Pyash can use a llama.cpp `llama-server` endpoint as a GPU Housekeeper-managed
 mind. The server must expose `/health`, `/v1/models`, and
 `/v1/chat/completions`; for a local server use a loopback-only listener such as

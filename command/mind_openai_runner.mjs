@@ -24,6 +24,7 @@ function parseArgs(argv) {
   const stream = args.includes("--stream");
   const strata = args.includes("--strata");
   const llamaCpp = args.includes("--llama-cpp");
+  const llm = args.includes("--llm");
   const zaiCoding = args.includes("--zai-coding");
   const minimax = args.includes("--minimax");
   const managed = args.includes("--managed");
@@ -31,7 +32,7 @@ function parseArgs(argv) {
   const payloadFileIndex = args.indexOf("--payload-file");
   const payload = payloadIndex !== -1 ? args[payloadIndex + 1] ?? "" : null;
   const payloadFile = payloadFileIndex !== -1 ? args[payloadFileIndex + 1] ?? "" : null;
-  return { stream, strata, llamaCpp, managed, zaiCoding, minimax, payload, payloadFile };
+  return { stream, strata, llamaCpp, llm, managed, zaiCoding, minimax, payload, payloadFile };
 }
 
 function strataVramRequirementMb(payload = {}) {
@@ -55,7 +56,7 @@ function readStdin() {
 }
 
 async function parsePayload() {
-  const { stream, strata, llamaCpp, managed, zaiCoding, minimax, payload: payloadArg, payloadFile } = parseArgs(process.argv);
+  const { stream, strata, llamaCpp, llm, managed, zaiCoding, minimax, payload: payloadArg, payloadFile } = parseArgs(process.argv);
   let raw = "";
   if (payloadArg != null) raw = payloadArg;
   else if (payloadFile) raw = await fs.promises.readFile(payloadFile, "utf8");
@@ -68,7 +69,7 @@ async function parsePayload() {
     throw new Error(`mind_openai_runner: invalid JSON payload (${err?.message ?? err})`);
   }
   payload.stream = stream || payload.stream === true;
-  return { payload, strata, llamaCpp, managed, zaiCoding, minimax };
+  return { payload, strata, llamaCpp, llm, managed, zaiCoding, minimax };
 }
 
 function textPart(part) {
@@ -350,7 +351,7 @@ async function runCodexFallback(payload = {}, { stream = false, codexHome = "" }
 }
 
 async function main() {
-  const { payload, strata, llamaCpp, managed, zaiCoding, minimax } = await parsePayload();
+  const { payload, strata, llamaCpp, llm, managed, zaiCoding, minimax } = await parsePayload();
 
   if (process.env.PYA_COMMAND_RESPONSE) {
     process.stdout.write(`${process.env.PYA_COMMAND_RESPONSE}\n`);
@@ -358,6 +359,9 @@ async function main() {
   }
   if (llamaCpp && !managed) {
     throw new Error("llama.cpp inference must go through GPU Housekeeper; include --managed");
+  }
+  if (llm && !managed) {
+    throw new Error("llm pool inference must go through GPU Housekeeper; include --managed");
   }
 
   const host = zaiCoding ? resolveZaiCodingHost(payload.host) : resolveHost(payload);
@@ -387,7 +391,7 @@ async function main() {
   const strataKey = [payload.apiKey, process.env.STRATA_API_KEY]
     .map((value) => String(value ?? "").trim())
     .find(Boolean);
-  const apiKey = llamaCpp
+  const apiKey = llamaCpp || llm
     ? (explicitApiKey || process.env.LLAMACPP_API_KEY || "pyash-local")
     : minimax
     ? minimaxApiKey
@@ -396,7 +400,7 @@ async function main() {
       : strata
         ? (strataKey || "pyash-local")
         : resolveApiKey({ host, payload: providerPayload });
-  if (!apiKey && !strata && !llamaCpp) {
+  if (!apiKey && !strata && !llamaCpp && !llm) {
     const fallback = await runCodexFallback(payload, { stream: payload.stream === true });
     if (fallback) process.stdout.write(`${JSON.stringify(fallback)}\n`);
     return;
@@ -448,6 +452,38 @@ async function main() {
       timeoutMs: Number(process.env.PYA_GPU_MANAGER_TIMEOUT_MS || 1800000),
       jobSpec: {
         kind: "llama.cpp-chat",
+        payload: managedBody
+      }
+    });
+    if (payload.stream === true) {
+      const text = String(result?.choices?.[0]?.message?.content ?? result?.response ?? "");
+      writeMindStreamText(text);
+      writeMindStreamTerminal(result);
+    } else {
+      process.stdout.write(`${JSON.stringify(result)}\n`);
+    }
+    return;
+  }
+
+  if (llm && managed) {
+    // The llm pool rewrites the job to a destination runtime and exact
+    // model server-side, so the VRAM floor is only a capacity-admission
+    // hint: default to the smallest destination floor (Betelgeuse
+    // Glimmer's idle-device guard) and let destination entries raise it.
+    const requiredVramMb = Number(process.env.PYA_LLM_VRAM_REQUIRED_MB || 11600);
+    if (!Number.isFinite(requiredVramMb) || requiredVramMb <= 0) {
+      throw new Error("PYA_LLM_VRAM_REQUIRED_MB must be a positive number before using the llm pool through Housekeeper");
+    }
+    const managedBody = { ...body, stream: false, model: "llm" };
+    const result = await submitManagedGpuJob({
+      runtimeName: "llm",
+      profileName: "llm",
+      managerUrl: process.env.PYA_GPU_HOUSEKEEPER_URL || process.env.GPU_HOUSEKEEPER_URL || "",
+      providerUrl: host,
+      vramRequiredMb: Math.trunc(requiredVramMb),
+      timeoutMs: Number(process.env.PYA_GPU_MANAGER_TIMEOUT_MS || 1800000),
+      jobSpec: {
+        kind: "llm-chat",
         payload: managedBody
       }
     });
