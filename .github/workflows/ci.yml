@@ -15,6 +15,7 @@ jobs:
         with:
           fetch-depth: 0
           lfs: true
+          submodules: recursive
       - uses: actions/setup-node@v4
         with:
           node-version: 20
@@ -78,6 +79,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+          submodules: recursive
       - uses: actions/setup-node@v4
         with:
           node-version: 20
@@ -103,6 +105,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           lfs: true
+          submodules: recursive
       - name: Run Rust formatting, tests, and target builds
         run: bash command/run_rust_ci_checks.sh
 
@@ -112,6 +115,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+          submodules: recursive
       - uses: actions/setup-node@v4
         with:
           node-version: 20
