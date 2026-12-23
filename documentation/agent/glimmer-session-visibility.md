@@ -69,6 +69,21 @@ Shipped 2026-12-23 (housekeeper `05ab245`, `c2c5437`, `50cf96f`, `7014a48`), all
 - Placement reservations: Glimmer selections reserve the chosen host for 5s; near-simultaneous submissions demote reserved hosts and spread. Released on forward/persist failure.
 - Cache inventory: launch args are parsed from `docker inspect` (top-level `Args` / `Config.Cmd`, 60s TTL cache) and surfaced as `cacheRamMb`/`cacheRamKnown`/`snapshotCache`/`parallelSlots`. Verified live on both hosts: `slots 1 · cache RAM off · snapshots off` — neither host passes `--cache-ram` or `--slot-save-path`, so RAM hot-swap and snapshot restore are not currently enabled anywhere. Remaining §7 work (enabling cache RAM and benchmarking A→B→A restore) requires restarting SWAC's Glimmer container and is blocked pending an operator-approved window.
 
+## Benchmark result (SWAC, 2026-12-23)
+
+Ran `service/cache_swap_bench.py` (pinned `/submit`, 16,862-token prefixes, 64 output tokens) against SWAC after enabling `--cache-ram 16384`. bel-server's own `pp=`/`cached=` log lines confirm:
+
+| Run | TTFT | Prefill | Cached |
+|---|---:|---:|---:|
+| A cold | 21.49 s | 20,957 ms | 0 |
+| A warm (immediate repeat) | 0.28 s | 26.6 ms | 16,862 |
+| B cold | 21.24 s | 20,988 ms | 0 |
+| A restore (after B) | 21.32 s | 21,056 ms | 0 |
+
+`--cache-ram` makes back-to-back same-session turns ~75x faster, but does **not** preserve a prefix across a session switch on a single slot: B overwrites the slot and A's entry is gone. `--cache-ram` is kept on SWAC (it helps the common same-session case and costs RAM the host has). Session switching still costs full prefill; the remaining mechanisms are `--parallel` (VRAM-limited on the 3060) or explicit slot save/restore via `--slot-save-path` (snapshots currently off; needs Housekeeper integration, not just a flag).
+
+Stage detection: bel-server `/slots` blocks for the entire request, so the 2 s probe always times out during generation. Stage now derives from local job/chunk activity when a job is executing (verified live: `decoding` during a 300-token run, `idle` after). bel-server also does not populate `n_prompt_tokens_cache` in `/slots`; cache evidence comes from its request log lines.
+
 ## 7. Benchmark session swapping before adding slots
 
 - After separate approval, use an isolated SWAC sandbox through Housekeeper only. Compare cold A, warm A, then A → B → A with a matching prefix and a changed suffix. Verify restoration against uncached token counts and output correctness. Test eviction and incompatible snapshots. No synthetic load on live mriczo.
