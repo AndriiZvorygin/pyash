@@ -56,6 +56,20 @@ async function getJson(url, { fetchImpl, timeoutMs }) {
   return payload;
 }
 
+function normalizePromptProgress(progress) {
+  if (!isRecord(progress)) return null;
+  const fields = ["promptTokens", "cachedTokens", "uncachedTokens", "uncachedLeft", "progressPercent"]
+    .map((name) => numberOrNull(progress[name]));
+  if (fields.some((value) => value === null)) return null;
+  return {
+    promptTokens: fields[0],
+    cachedTokens: fields[1],
+    uncachedTokens: fields[2],
+    uncachedLeft: fields[3],
+    progressPercent: fields[4],
+  };
+}
+
 function normalizeHealth(payload) {
   return {
     status: textOrNull(payload.status) ?? "unknown",
@@ -90,6 +104,8 @@ function normalizeSnapshot(payload) {
       model: textOrNull(runtime.model),
       gpuObserved: booleanOrNull(runtime.gpuObserved),
       stage: textOrNull(runtime.stage),
+      promptProgress: normalizePromptProgress(runtime.promptProgress),
+      slotCount: numberOrNull(runtime.slotCount),
     })),
   };
 }
@@ -113,6 +129,7 @@ function normalizeQueue(payload, hostId, runtimes) {
         model: textOrNull(job.model) ?? textOrNull(job.modelName) ?? runtimeModel ?? textOrNull(job.profileName),
         executionHostId: hostId,
         sourceHostId: source ?? textOrNull(job.originHostId),
+        sessionTag: textOrNull(job.sessionTag) ?? "",
       };
     }),
   };
@@ -201,10 +218,26 @@ function renderQueue(host, lines) {
   if (host.queue.jobs.length === 0) {
     lines.push("  Jobs: none assigned locally");
   } else {
+    // Predecessor hints only when exactly one job of that runtime is
+    // running: then the previous same-runtime job is its unambiguous
+    // predecessor on an exclusive slot.
+    const runningByRuntime = new Map();
     for (const job of host.queue.jobs) {
+      if (job.status === "running") runningByRuntime.set(job.runtimeName, (runningByRuntime.get(job.runtimeName) ?? 0) + 1);
+    }
+    const predecessorByRuntime = new Map();
+    for (const job of host.queue.jobs) {
+      const previous = predecessorByRuntime.get(job.runtimeName);
+      let hint = "";
+      if (job.status === "queued" && previous?.status === "running" && runningByRuntime.get(job.runtimeName) === 1
+          && previous.sessionTag && job.sessionTag) {
+        hint = previous.sessionTag === job.sessionTag ? " · same session" : " · session change";
+      }
+      const session = job.sessionTag ? ` · session #${job.sessionTag}` : "";
       const route = job.sourceHostId && job.sourceHostId !== "unknown" && job.sourceHostId !== job.executionHostId
         ? ` · from ${job.sourceHostId} → ${job.executionHostId}` : "";
-      lines.push(`  ${job.id} · ${job.status} · ${job.runtimeName}${job.model ? ` · model ${job.model}` : ""}${route}`);
+      lines.push(`  ${job.id} · ${job.status} · ${job.runtimeName}${job.model ? ` · model ${job.model}` : ""}${session}${hint}${route}`);
+      predecessorByRuntime.set(job.runtimeName, job);
     }
   }
 }
@@ -233,6 +266,11 @@ function renderSnapshot(host, lines) {
     if (runtime.model) parts.push(`model ${runtime.model}`);
     if (runtime.gpuObserved !== null) parts.push(runtime.gpuObserved ? "GPU observed" : "GPU not observed");
     if (runtime.stage) parts.push(`stage ${runtime.stage}`);
+    if (runtime.promptProgress) {
+      const p = runtime.promptProgress;
+      parts.push(`prefill ${p.progressPercent}% · cached ${numberFormatter.format(p.cachedTokens)}/${numberFormatter.format(p.promptTokens)} · ${numberFormatter.format(p.uncachedLeft)} uncached left`);
+    }
+    if (runtime.slotCount) parts.push(`slots ${runtime.slotCount}`);
     lines.push(`  Runtime: ${parts.join(" · ")}`);
   }
 }

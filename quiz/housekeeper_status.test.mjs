@@ -118,6 +118,8 @@ test("snapshot output keeps only GPU metrics and runtime status fields", async (
     model: "qwen3.5:9b",
     gpuObserved: true,
     stage: "prefill",
+    promptProgress: null,
+    slotCount: null,
   }]);
 });
 
@@ -178,6 +180,37 @@ test("human-readable report includes counts, job status, GPU, and runtime", asyn
   assert.match(output, /ollama · ready · loaded · model qwen3\.5:9b · GPU observed · stage prefill/u);
   assert.match(output, /SWAC \(swac\)/u);
   assert.match(output, /Mac Studio \(macstudio\)/u);
+});
+
+test("glimmer jobs show session tags, predecessor hints and prefill progress", async () => {
+  const fetchImpl = async (url) => {
+    const match = /^http:\/\/([^/]+):18886\/(health|queue|snapshot)$/u.exec(String(url));
+    if (match[2] === "health") return new Response(JSON.stringify({ status: "ok" }), { status: 200 });
+    if (match[2] === "queue") {
+      const jobs = match[1] === "mriczo" ? [
+        { remoteJobId: "job-run", executionHostId: "mriczo", status: "running", runtimeName: "glimmer", profileName: "glimmer", sessionTag: "a31f92bc" },
+        { remoteJobId: "job-same", executionHostId: "mriczo", status: "queued", runtimeName: "glimmer", profileName: "glimmer", sessionTag: "a31f92bc" },
+        { remoteJobId: "job-other", executionHostId: "mriczo", status: "queued", runtimeName: "glimmer", profileName: "glimmer", sessionTag: "c8920e41" },
+        { remoteJobId: "job-anon", executionHostId: "mriczo", status: "queued", runtimeName: "glimmer", profileName: "glimmer" },
+      ] : [];
+      return new Response(JSON.stringify({ localQueuedCount: 3, localRunningCount: 1, dispatchPaused: false, jobs }), { status: 200 });
+    }
+    const runtimes = match[1] === "mriczo" ? [{
+      runtimeName: "glimmer", status: "running", loaded: true, model: "glimmer-model",
+      gpuObserved: true, stage: "prefill", slotCount: 1,
+      promptProgress: { promptTokens: 130000, cachedTokens: 120000, uncachedTokens: 10000, uncachedLeft: 6600, progressPercent: 34 },
+    }] : [];
+    return new Response(JSON.stringify({ devices: [], executionSlots: [], runtimes }), { status: 200 });
+  };
+  const result = await collectHousekeeperStatus({ fetchImpl });
+  const output = renderStatus(result, new Date("2026-12-23T19:00:00.000Z"));
+
+  assert.match(output, /job-run · running · glimmer · model glimmer-model · session #a31f92bc/u);
+  assert.match(output, /job-same · queued · glimmer · model glimmer-model · session #a31f92bc · same session/u);
+  assert.match(output, /job-other · queued · glimmer · model glimmer-model · session #c8920e41/u);
+  assert.doesNotMatch(output, /job-other.*same session/u);
+  assert.match(output, /job-anon · queued · glimmer · model glimmer-model$/um);
+  assert.match(output, /glimmer · running · loaded · model glimmer-model · GPU observed · stage prefill · prefill 34% · cached 120,000\/130,000 · 6,600 uncached left · slots 1/u);
 });
 
 test("CLI returns failure after printing all hosts when one host is unavailable", async () => {
