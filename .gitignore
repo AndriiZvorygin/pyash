@@ -71,6 +71,7 @@ container/building/compose.override.yaml
 container/pyash/building/compose.override.yaml
 container/compose.override.yaml
 container/configure/ecology/searxng.env
+container/searxng/configure/settings.yml
 .bash_history
 .gitconfig
 .viminfo
