@@ -54,6 +54,15 @@ The December 23 inspection found one active slot per host: mriczo, llama-server,
 3. Reserve the chosen capacity atomically, release on failure or expiry and recheck on rejection. Reevaluate waiting work when a host becomes free. Never interrupt a generation. Initially queue when all eligible hosts are busy; use cache locality and expected wait to reduce recomputation without starving older work.
 4. Test offline for both DSH Glimmer and `llm`: busy warm owner versus idle cold peer (peer wins), two idle peers (prefer reuse), simultaneous arrivals (spread), oversized context, stale probes, active same-session turn, explicit pin, and all busy followed by a newly idle peer. Record the winning reason and exclusions. Review the held patch against these tests rather than deploying it automatically.
 
+## Implementation status (2026-12-23)
+
+Shipped in housekeeper `c89bb7d` / pyash `bcf73501b`, deployed housekeeper-only to SWAC then mriczo with Glimmer containers untouched:
+
+- Session tags: `sessionDisplayTag` stored at submit, carried on every forwarding hop (display-only), emitted as `sessionTag` from `minimal_jobs`. CLI renders `session #<tag>` and same-session/session-change hints only when exactly one job of that runtime is running and the predecessor is that running job.
+- Prefill progress: `slot_prompt_progress` reports cached/uncached counts and percent while prefill is in flight; `n_decoded > 0` is now authoritative for `decoding`. Runtime status attaches `promptProgress` and `slotCount` from a single `/slots` probe.
+- Idle-first: glimmer submissions retry (bounded) when a peer probe is pending and the local slot is not immediate, instead of queueing locally blind. Busy-owner yield between turns shipped earlier in `09640bc`.
+- Deferred: dispatcher re-routing of already-queued jobs (jobs execute locally in a thread); atomic glimmer placement reservations; cache inventory beyond `slotCount` and registry-configured `cacheRamMb` (no public cache-budget endpoint; SWAC's bel-server does not answer `/slots`); parallel-slot concurrency and cache-swap benchmarks (separate approval per §7).
+
 ## 7. Benchmark session swapping before adding slots
 
 - After separate approval, use an isolated SWAC sandbox through Housekeeper only. Compare cold A, warm A, then A → B → A with a matching prefix and a changed suffix. Verify restoration against uncached token counts and output correctness. Test eviction and incompatible snapshots. No synthetic load on live mriczo.
