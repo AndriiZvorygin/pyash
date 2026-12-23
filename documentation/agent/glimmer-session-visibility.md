@@ -1,4 +1,6 @@
-# Glimmer handoff: show session continuity and prefill cost
+# Glimmer handoff: session visibility, idle-first routing and KV reuse
+
+**Throughput rule: spread before stacking.** Place independent work on idle eligible hosts first. Prefer cache reuse among idle choices; a busy cache owner must not win over an eligible idle host. Start with one active generation per GPU. Restoring a parked session is not concurrent generation.
 
 **First deliverable: status only.** Let the operator tell whether a queued turn follows the same conversation and how much prompt work the running turn actually needs. Do not change placement, affinity, admission, cache eviction or model lifecycle. Keep the pending routing patch `09640bc` on hold. It is already in the checkout: deploying this checkout would also activate that patch. No live deployment in this task.
 
@@ -38,6 +40,23 @@ Same session is a prediction, not `CACHE HIT`. A different session can share a p
 2. Run `python3 -m unittest discover -s container/gpu-housekeeper/service -p 'housekeeper_policy_test.py'`, `npm run test:gpu-housekeeper`, and `node --test quiz/housekeeper_status.test.mjs`. Exercise the real CLI against an isolated local service. Read-only `./housekeeper status` during ordinary use is sufficient for checking legacy compatibility. Do not submit prompts, spawn load, restart services or evict caches to obtain examples.
 3. Return sample output for same-session, changed-session and unknown cases, tests, and which counters were actually verified on each build. Flag missing evidence explicitly. Stop for operator review. Any later rollout must isolate the status-only diff from the held routing patch, validate in a sandbox, then use SWAC first with authorization and an idle queue.
 
-## Separate decision after observation
+## 5. Inventory cache capacity (read-only alongside status work)
 
-Use ordinary turns to compare queue wait, actual uncached tokens and time to first token where available. Distinguish time waiting behind an unrelated job from time rebuilding the prompt. Only then decide whether to keep affinity, move work, or protect a warm slot from independent jobs. Do not optimize for an empty queue at the expense of repeated long prefills.
+The December 23 inspection found one active slot per host: mriczo, llama-server, 524,288 context; SWAC, bel-server, 262,144 context. Both builds contain `--cache-ram`, `--cache-idle-slots` and `--slot-save-path` options. This does not establish enablement or successful restoration. Mriczo logged eviction of a 2,965 MiB prompt entry, not a fixed per-session size. Neither host's snapshot capacity is known.
+
+- Check effective settings, runtime version and telemetry separately per host. Distinguish active slots, GPU-resident prefixes, parked RAM entries and optional disk snapshots. Determine whether idle-slot caching requires unified KV or conflicts with draft decoding. Do not enable options during discovery.
+- Show active/total slots, RAM cache used/limit, entry count, eviction and restore events, and session tags only where verifiable. Show unknown rather than guessing from free RAM or affinity. A saved snapshot is not a confirmed hit. Track actual restored tokens, remaining prefill and restore time when available.
+
+## 6. Validate idle-first placement after review
+
+1. Preserve explicit host pins and ordered turns within a session. Do not run two dependent turns simultaneously. Filter for model, capabilities, context including output allowance, and admission capacity. SWAC is not eligible for every mriczo request.
+2. For each ready request, check all eligible hosts before queueing or adding a second generation to a busy GPU. Use bounded fresh probes when busy; unknown is not idle. Among idle hosts, favor a usable resident prefix, then a fast local restore, then cold prefill, accounting for measured speed and startup cost. Preserve the existing model preference for otherwise equivalent pool choices.
+3. Reserve the chosen capacity atomically, release on failure or expiry and recheck on rejection. Reevaluate waiting work when a host becomes free. Never interrupt a generation. Initially queue when all eligible hosts are busy; use cache locality and expected wait to reduce recomputation without starving older work.
+4. Test offline for both DSH Glimmer and `llm`: busy warm owner versus idle cold peer (peer wins), two idle peers (prefer reuse), simultaneous arrivals (spread), oversized context, stale probes, active same-session turn, explicit pin, and all busy followed by a newly idle peer. Record the winning reason and exclusions. Review the held patch against these tests rather than deploying it automatically.
+
+## 7. Benchmark session swapping before adding slots
+
+- After separate approval, use an isolated SWAC sandbox through Housekeeper only. Compare cold A, warm A, then A → B → A with a matching prefix and a changed suffix. Verify restoration against uncached token counts and output correctness. Test eviction and incompatible snapshots. No synthetic load on live mriczo.
+- Prefer native RAM caching first. Size a bounded budget from measured entry sizes and system memory pressure, leaving headroom and avoiding OS swap. Consider local NVMe only if RAM eviction is frequent and disk restore beats recomputation. Treat snapshots as private conversation data: isolate by user, host, model, build and KV settings; enforce retention and invalidate incompatible entries. Never assume snapshots transfer between these builds.
+- Compare aggregate generated tokens per wall-clock second, completed turns, p50/p95 time to first token, queue wait, restore time, uncached tokens and evictions. Compare identical workloads and separate queueing from prefill.
+- **Concurrency is overflow only.** Benchmark a second active slot only if every eligible offload destination is occupied and backlog persists. Enable it only with proven aggregate throughput gains, acceptable latency and sufficient VRAM/context headroom. Otherwise keep serial admission. When an idle host becomes available, prefer it for the next independent request.
