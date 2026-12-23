@@ -106,6 +106,9 @@ function normalizeSnapshot(payload) {
       stage: textOrNull(runtime.stage),
       promptProgress: normalizePromptProgress(runtime.promptProgress),
       slotCount: numberOrNull(runtime.slotCount),
+      cacheRamMb: numberOrNull(runtime.cacheRamMb),
+      cacheRamKnown: booleanOrNull(runtime.cacheRamKnown),
+      snapshotCache: booleanOrNull(runtime.snapshotCache),
     })),
   };
 }
@@ -271,6 +274,10 @@ function renderSnapshot(host, lines) {
       parts.push(`prefill ${p.progressPercent}% · cached ${numberFormatter.format(p.cachedTokens)}/${numberFormatter.format(p.promptTokens)} · ${numberFormatter.format(p.uncachedLeft)} uncached left`);
     }
     if (runtime.slotCount) parts.push(`slots ${runtime.slotCount}`);
+    if (runtime.cacheRamKnown === true) {
+      parts.push(runtime.cacheRamMb ? `cache RAM ${numberFormatter.format(runtime.cacheRamMb)} MB` : "cache RAM off");
+    }
+    if (runtime.snapshotCache !== null) parts.push(`snapshots ${runtime.snapshotCache ? "on" : "off"}`);
     lines.push(`  Runtime: ${parts.join(" · ")}`);
   }
 }
