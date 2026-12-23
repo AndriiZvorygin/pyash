@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { REPORTER_FULL_PIPELINE_TIMEOUT_MS } from '../program/library/reporter_shared/reporter-pipeline-timeouts.mjs';
 
 function usage() {
   return [
@@ -59,7 +60,7 @@ function main() {
         String(req.discussion_url || ''),
       ],
       env: {
-        PYA_COMMAND_TIMEOUT_MS: String(req.timeout_ms || 28800000),
+        PYA_COMMAND_TIMEOUT_MS: String(req.timeout_ms || REPORTER_FULL_PIPELINE_TIMEOUT_MS),
         OWEN_PIPELINE_SKIP_IMAGE: String(req.skip_image || '0'),
         OWEN_PIPELINE_SKIP_LEMMY: String(req.skip_lemmy || '0'),
       },

@@ -14,6 +14,7 @@ import { runCoverPromptifyStage, buildRetryPromptForBackgroundRisk } from "../pr
 import { selectCoverOverlaySource } from "../program/library/reporter_shared/cover-overlay-source.mjs";
 import { diagnoseCoverBackground } from "../program/library/reporter_shared/cover-background-diagnostics.mjs";
 import { resolveVisionModel } from "../program/runtime/gpu/text-model.mjs";
+import { appendYoutubeExtractorArgs } from "../program/library/reporter_shared/youtube-extractor-args.mjs";
 
 const COMMAND_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(COMMAND_DIR, "..");
@@ -102,13 +103,11 @@ function youtubeVideoId(sourceUrl) {
   return '';
 }
 
-function ytDlpExtractorArgs() {
-  const value = String(
-    process.env.ANDRII_YTDLP_EXTRACTOR_ARGS
-      || process.env.YTDLP_EXTRACTOR_ARGS
-      || "youtube:player_client=android",
-  ).trim();
-  return value ? ["--extractor-args", value] : [];
+export function ytDlpExtractorArgs(sourceUrl = "", extractorArgs = undefined) {
+  const configured = extractorArgs === undefined
+    ? (process.env.ANDRII_YTDLP_EXTRACTOR_ARGS || process.env.YTDLP_EXTRACTOR_ARGS || "")
+    : extractorArgs;
+  return appendYoutubeExtractorArgs([], sourceUrl, configured);
 }
 
 async function downloadYoutubeSourceThumbnail(sourceUrl, sourceDir) {
@@ -152,7 +151,7 @@ async function sourceVideoDuration(sourceUrl, drawRunCwd) {
   try {
     const result = await runWithStreaming({
       cmd: 'yt-dlp',
-      args: ['--quiet', '--no-warnings', '--no-playlist', '--dump-single-json', '--skip-download', ...ytDlpExtractorArgs(), sourceUrl],
+      args: ['--quiet', '--no-warnings', '--no-playlist', '--dump-single-json', '--skip-download', ...ytDlpExtractorArgs(sourceUrl), sourceUrl],
       cwd: drawRunCwd,
       timeoutMs: 90 * 1000,
       label: 'meeting-cover-probe-video-duration',
@@ -193,7 +192,7 @@ async function downloadCandidateClip({ sourceUrl, sourceDir, startSeconds, drawR
         '--force-keyframes-at-cuts',
         '-f', 'bestvideo[height<=720]/best[height<=720]',
         '-o', clipTemplate,
-        ...ytDlpExtractorArgs(),
+        ...ytDlpExtractorArgs(sourceUrl),
         sourceUrl,
       ],
       cwd: drawRunCwd,
@@ -285,7 +284,7 @@ async function prepareVideoFrameBackground({ transcriptDir, prefix, drawRunCwd }
           '--force-keyframes-at-cuts',
           '-f', 'bestvideo[height<=720]/best[height<=720]',
           '-o', clipTemplate,
-          ...ytDlpExtractorArgs(),
+          ...ytDlpExtractorArgs(sourceUrl),
           sourceUrl,
         ],
         cwd: drawRunCwd,
@@ -948,7 +947,9 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  process.stderr.write(`${String(err?.stack || err?.message || err)}\n`);
-  process.exit(1);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
+  main().catch((err) => {
+    process.stderr.write(`${String(err?.stack || err?.message || err)}\n`);
+    process.exit(1);
+  });
+}

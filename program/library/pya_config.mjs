@@ -11,11 +11,11 @@ function safeParse(line) {
   }
 }
 
-export function readPyaTextValues(filePath, wantedNames = []) {
+function readPyaValues(filePath, wantedNames = [], pickValue = () => "", emptyValue = "") {
   const names = Array.isArray(wantedNames) ? wantedNames.map((value) => String(value || "").trim()) : [];
   const wanted = new Set(names.filter(Boolean).map((name) => name.toLowerCase()));
   const out = Object.create(null);
-  for (const name of names) out[name] = "";
+  for (const name of names) out[name] = emptyValue;
 
   if (!filePath || !fs.existsSync(filePath)) return out;
   const source = fs.readFileSync(filePath, "utf8");
@@ -24,8 +24,28 @@ export function readPyaTextValues(filePath, wantedNames = []) {
     const sentence = safeParse(String(raw || "").trim());
     const suName = String(sentence?.su?.name || "").trim();
     if (!suName || !wanted.has(suName.toLowerCase())) continue;
-    const text = String(sentence?.ob?.text || sentence?.as?.text || "").trim();
-    if (text) out[suName] = text;
+    const value = pickValue(sentence);
+    if (value !== undefined && value !== null && (typeof value !== "string" || value.trim())) out[suName] = value;
   }
   return out;
+}
+
+export function readPyaTextValues(filePath, wantedNames = []) {
+  return readPyaValues(
+    filePath,
+    wantedNames,
+    (sentence) => String(sentence?.ob?.text || sentence?.as?.text || "").trim(),
+  );
+}
+
+export function readPyaNumberValues(filePath, wantedNames = []) {
+  return readPyaValues(
+    filePath,
+    wantedNames,
+    (sentence) => {
+      const value = sentence?.ob?.num ?? sentence?.as?.num;
+      return Number.isFinite(Number(value)) ? Number(value) : undefined;
+    },
+    undefined,
+  );
 }

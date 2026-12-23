@@ -1304,8 +1304,8 @@ test("coding saddle does not treat historical transcript models as current selec
 
     const restored = await prepareSaddle({ cwd, runtimeRoot, worldRoot });
     assert.equal(restored.mindName, "mind");
-    assert.equal(restored.backend, "ollama");
-    assert.equal(restored.model, "qwen3.5:9b");
+    assert.equal(restored.backend, "strata");
+    assert.equal(restored.model, "qwen4");
     assert.equal(restored.selectionSource, "configured mind");
   } finally {
     for (const key of envKeys) {
@@ -1335,8 +1335,8 @@ test("coding saddle loads its configured mind when launched from another project
     assert.equal(remember("agent cwd strict relative paths")?.ob?.boolean, true);
     assert.equal(config.runtimeRoot, runtimeRoot);
     assert.equal(config.mindName, "mind");
-    assert.equal(config.backend, "ollama");
-    assert.equal(config.model, "qwen3.5:9b");
+    assert.equal(config.backend, "strata");
+    assert.equal(config.model, "qwen4");
     assert.equal(remember("run root")?.ob?.filename, runtimeRoot);
 
     await configureSaddleSelection(config, { model: "replacement-model" });
@@ -1560,8 +1560,8 @@ test("coding saddle selects named Pyash minds without changing global defaults",
   try {
     const defaultMind = await prepareSaddle({ cwd: root, runtimeRoot, worldRoot });
     assert.equal(defaultMind.mindName, "mind");
-    assert.equal(defaultMind.backend, "ollama");
-    assert.equal(defaultMind.model, "qwen3.5:9b");
+    assert.equal(defaultMind.backend, "strata");
+    assert.equal(defaultMind.model, "qwen4");
 
     const zai = await prepareSaddle({
       cwd: root,

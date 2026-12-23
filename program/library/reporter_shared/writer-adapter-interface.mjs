@@ -58,6 +58,9 @@ export function buildRunNextConfig(adapter, {
     ...(d.require_upcoming_supporting_docs !== undefined
       ? { require_upcoming_supporting_docs: d.require_upcoming_supporting_docs }
       : {}),
+    ...(d.require_agenda_source_for_transcript !== undefined
+      ? { require_agenda_source_for_transcript: d.require_agenda_source_for_transcript }
+      : {}),
     ...extra,
   };
   return cfg;

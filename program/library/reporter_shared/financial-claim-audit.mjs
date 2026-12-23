@@ -147,13 +147,19 @@ export async function auditFinancialClaim({ ask, sourceText = "", candidateText 
       raw: "",
     };
   }
-  const raw = await ask(
-    [
-      { role: "system", content: "You are a strict financial-claim verifier for civic reporting." },
-      { role: "user", content: buildFinancialClaimAuditPrompt({ sourceText, candidateText, context }) },
-    ],
-    { numPredict },
-  );
-  const parsed = parseFinancialClaimAudit(raw);
+  const messages = [
+    { role: "system", content: "You are a strict financial-claim verifier for civic reporting." },
+    { role: "user", content: buildFinancialClaimAuditPrompt({ sourceText, candidateText, context }) },
+  ];
+  // Empty or malformed JSON is a transport/model transient, not evidence that
+  // the candidate passed or failed. Retry the bounded audit before returning
+  // the strict invalid result that keeps the publish gate closed.
+  let raw = "";
+  let parsed = parseFinancialClaimAudit(raw);
+  for (let attempt = 1; attempt <= 4; attempt += 1) {
+    raw = await ask(messages, { numPredict });
+    parsed = parseFinancialClaimAudit(raw);
+    if (parsed.valid) break;
+  }
   return { required: true, ...parsed };
 }

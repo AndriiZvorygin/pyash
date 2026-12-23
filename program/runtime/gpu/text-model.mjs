@@ -19,6 +19,7 @@ function optionValues(options = {}) {
     && (Object.prototype.hasOwnProperty.call(value, "PYA_TEXT_MODEL")
       || Object.prototype.hasOwnProperty.call(value, "PYA_VISION_MODEL")
       || Object.prototype.hasOwnProperty.call(value, "PYA_SEE_MODEL")
+      || Object.prototype.hasOwnProperty.call(value, "PYA_TEXT_BACKEND")
       || Object.prototype.hasOwnProperty.call(value, "PYA_RUNTIME_FILE")
       || Object.prototype.hasOwnProperty.call(value, "OLLAMA_HOST"));
   return looksLikeEnv ? { env: value } : value;
@@ -48,12 +49,39 @@ function configuredModel({ env = process.env, cwd = process.cwd(), runtimePath =
   return String(runtimeValues.model || defaultValues["mind model"] || "").trim();
 }
 
+function configuredRuntimePath({ env = process.env, cwd = process.cwd(), runtimePath = "" } = {}) {
+  return String(runtimePath || env?.PYA_RUNTIME_FILE || "").trim()
+    || discoverRuntimePath(cwd)
+    || path.join(cwd, "conduct", "runtime.pya");
+}
+
+function configuredBackend({ env = process.env, cwd = process.cwd(), runtimePath = "" } = {}) {
+  const selectedRuntimePath = configuredRuntimePath({ env, cwd, runtimePath });
+  const runtimeValues = readPyaTextValues(selectedRuntimePath, ["backend"]);
+  const defaultValues = readPyaTextValues(DEFAULTS_PATH, ["mind backend"]);
+  return String(runtimeValues.backend || defaultValues["mind backend"] || "").trim();
+}
+
 export function resolveTextModel(explicit = "", options = {}) {
   const { env = process.env, cwd = process.cwd(), runtimePath = "" } = optionValues(options);
   const requested = String(explicit || "").trim();
   if (requested) return requested;
   const configured = String(env?.PYA_TEXT_MODEL || "").trim();
   return configured || configuredModel({ env, cwd, runtimePath });
+}
+
+/**
+ * Resolve the configured text backend alongside the model. House runtimes may
+ * pin a backend for their GPU lane; otherwise the repository mind backend is
+ * used. Keeping this in configuration lets callers dispatch qwen4 through
+ * Strata without embedding provider-specific model names in code.
+ */
+export function resolveTextBackend(explicit = "", options = {}) {
+  const { env = process.env, cwd = process.cwd(), runtimePath = "" } = optionValues(options);
+  const requested = String(explicit || "").trim();
+  if (requested) return requested;
+  const configured = String(env?.PYA_TEXT_BACKEND || "").trim();
+  return configured || configuredBackend({ env, cwd, runtimePath });
 }
 
 /** Resolve the independently configured vision model used by image requests. */
@@ -74,3 +102,4 @@ export function resolveVisionModel(explicit = "", options = {}) {
 // Kept as a compatibility export for callers that need to inspect the active
 // setting; its value is still loaded from .pya rather than declared here.
 export const DEFAULT_TEXT_MODEL = resolveTextModel();
+export const DEFAULT_TEXT_BACKEND = resolveTextBackend();

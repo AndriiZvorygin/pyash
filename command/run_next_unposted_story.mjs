@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 
+import { REPORTER_MEETING_TIMEOUT_MS } from '../program/library/reporter_shared/reporter-pipeline-timeouts.mjs';
 import { isiMeetingVideoIsReachable } from '../program/library/reporter_shared/video-source-availability.mjs';
+import { resolveMeetingDir, slugify } from '../program/library/reporter_shared/meeting-workspace.mjs';
 
 const DEFAULTS = {
   timezone: process.env.TZ || 'America/Toronto',
@@ -131,14 +133,6 @@ function nowLocalDate(timezone) {
   );
 }
 
-function slugify(input) {
-  return String(input || '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 70) || 'meeting';
-}
-
 function inferPrimaryBodySlugFromPayload(payload = {}) {
   const meetingName = String(payload?.meeting_name || '').toLowerCase();
   const meetingType = String(payload?.meeting_type || '').toLowerCase();
@@ -174,55 +168,6 @@ function inferBodySlugCandidatesFromPayload(payload = {}, bodyDefault = '') {
     add('committee');
   }
   return out;
-}
-
-function inferFolder(row) {
-  const payload = row.payload || {};
-  const day = String(row.since || '').slice(0, 10) || 'unknown-day';
-  const id = String(payload.meeting_id || 'unknown-id');
-  return `${day}_${slugify(payload.meeting_name)}_${id.slice(0, 8)}`;
-}
-
-function resolveMeetingDir(row, meetingsDir) {
-  const inferredFolder = inferFolder(row);
-  const inferredDir = path.join(meetingsDir, inferredFolder);
-  if (fs.existsSync(inferredDir)) {
-    return { folder: inferredFolder, meetingDir: inferredDir };
-  }
-
-  const payload = row.payload || {};
-  const day = String(row.since || '').slice(0, 10) || 'unknown-day';
-  const id8 = String(payload.meeting_id || 'unknown-id').slice(0, 8);
-  if (!fs.existsSync(meetingsDir) || !day || !id8) {
-    return { folder: inferredFolder, meetingDir: inferredDir };
-  }
-
-  const suffix = `_${id8}`;
-  const matches = fs.readdirSync(meetingsDir, { withFileTypes: true })
-    .filter((d) => d.isDirectory())
-    .map((d) => d.name)
-    .filter((name) => name.startsWith(`${day}_`) && name.endsWith(suffix))
-    .sort();
-  if (matches.length) {
-    const folder = matches[matches.length - 1];
-    return { folder, meetingDir: path.join(meetingsDir, folder) };
-  }
-
-  // Some sources publish timestamps in UTC while their meeting workspace is
-  // named from the source's local calendar date. The stable meeting id is a
-  // stronger identity than the derived day, so accept a unique cross-day id
-  // match instead of writing results into a nonexistent inferred directory.
-  const idMatches = fs.readdirSync(meetingsDir, { withFileTypes: true })
-    .filter((d) => d.isDirectory())
-    .map((d) => d.name)
-    .filter((name) => name.endsWith(suffix))
-    .sort();
-  if (idMatches.length === 1) {
-    const folder = idMatches[0];
-    return { folder, meetingDir: path.join(meetingsDir, folder) };
-  }
-
-  return { folder: inferredFolder, meetingDir: inferredDir };
 }
 
 function findPublishResponsePath(transcriptDir, basePrefix) {
@@ -493,16 +438,27 @@ function eligibleUpcomingAgendaStates(states, timezone, cfg = {}) {
     .sort((a, b) => a.since_date - b.since_date);
 }
 
+function hasAgendaSource(state) {
+  const payload = state?.row?.payload || {};
+  // A cover page or minutes alone do not establish the canonical agenda item
+  // sequence used by transcript segmentation. Require the agenda document or
+  // structured agenda route itself when this adapter opts into the gate.
+  return Array.isArray(payload.agenda)
+    && payload.agenda.some((value) => String(value || '').trim());
+}
+
 function pickCandidate(states, timezone, cfg = {}) {
   const now = nowLocalDate(timezone);
   const backfill = /^(1|true|yes|on)$/iu.test(String(cfg.backfill || ""));
   const skipped = skippedMeetingIds(cfg);
+  const requireAgendaSource = /^(1|true|yes|on)$/iu.test(String(cfg.require_agenda_source_for_transcript || "0"));
   const notPostedPastVideo = states
     .filter((s) => !s.posted_transcript && s.since_date instanceof Date)
     .filter((s) => !skipped.has(String(s?.row?.payload?.meeting_id || "").trim()));
 
   const pastWithVideo = notPostedPastVideo
     .filter((s) => s.has_video && s.since_date < now)
+    .filter((s) => !requireAgendaSource || hasAgendaSource(s))
     .filter((s) => !backfill || historicalBackfillEligible(s, cfg))
     .sort((a, b) => b.since_date - a.since_date);
   const recentPastMaxAgeDays = Math.max(0, Number(cfg.prefer_past_video_max_age_days || 14));
@@ -651,6 +607,7 @@ async function pickCandidateWithRemoteProbe(states, timezone, cfg) {
   const pastWithVideo = states
     .filter((s) => s.since_date instanceof Date)
     .filter((s) => s.has_video && s.since_date < now)
+    .filter((s) => !/^(1|true|yes|on)$/iu.test(String(cfg.require_agenda_source_for_transcript || "0")) || hasAgendaSource(s))
     .filter((s) => !/^(1|true|yes|on)$/iu.test(String(cfg.backfill || "")) || historicalBackfillEligible(s, cfg))
     .sort((a, b) => b.since_date - a.since_date)
     .map((s) => ({ mode: 'past_video', state: s }));
@@ -946,7 +903,7 @@ async function main() {
 
   const env = {
     ...process.env,
-    PYA_COMMAND_TIMEOUT_MS: process.env.PYA_COMMAND_TIMEOUT_MS || '28800000',
+    PYA_COMMAND_TIMEOUT_MS: process.env.PYA_COMMAND_TIMEOUT_MS || '32400000',
     OWEN_PIPELINE_DIARIZE_ONLY: diarizeOnly ? '1' : (process.env.OWEN_PIPELINE_DIARIZE_ONLY || '0'),
     OWEN_PIPELINE_SKIP_IMAGE: process.env.OWEN_PIPELINE_SKIP_IMAGE || process.env.PIPELINE_SKIP_IMAGE || '0',
     OWEN_PIPELINE_SKIP_LEMMY: process.env.OWEN_PIPELINE_SKIP_LEMMY || process.env.PIPELINE_SKIP_POST || '0',
@@ -970,6 +927,7 @@ async function main() {
     env.OWEN_LEMMY_POST_COMMAND = `node ${path.join(cfg.house_root, 'program/publish-meeting-to-helpos-from-payload.mjs')}`;
   }
 
+  const pipelineStartedAtMs = Date.now();
   await runWithStreaming({
     cmd: cfg.run_meeting_from_ref_cmd[0],
     args: [
@@ -984,9 +942,19 @@ async function main() {
     ],
     cwd: cfg.house_root,
     env,
-    timeoutMs: 8 * 60 * 60 * 1000,
+    timeoutMs: REPORTER_MEETING_TIMEOUT_MS,
     label: 'run-meeting',
   });
+
+  const completedWorkspace = resolveMeetingDir(state.row, cfg.meetings_dir, {
+    modifiedSinceMs: pipelineStartedAtMs,
+  });
+  if (!fs.existsSync(completedWorkspace.meetingDir)) {
+    throw new Error(`run-meeting completed without a workspace for meeting ${String(payload.meeting_id || meetingRef)}`);
+  }
+  state.folder = completedWorkspace.folder;
+  state.meeting_dir = completedWorkspace.meetingDir;
+  state.transcript_dir = path.join(state.meeting_dir, 'transcript');
 
   const responsePath = findPublishResponsePath(state.transcript_dir, cfg.base_prefix);
   const agendaResponsePath = findAgendaPublishResponsePath(state.transcript_dir, cfg.base_prefix);

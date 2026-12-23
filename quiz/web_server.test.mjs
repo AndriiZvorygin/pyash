@@ -268,7 +268,7 @@ test("web routes use injected runtime without starting a model", async () => {
     assert.deepEqual((await tools.json()).tools.map((tool) => tool.name), ["be_search"]);
 
     const models = await fetch(`${base}/api/models`);
-    assert.deepEqual((await models.json()).models, ["qwen3.5:9b", "qwen3.8:27b"]);
+    assert.deepEqual((await models.json()).models, ["qwen4", "qwen3.8:27b"]);
 
     const chat = await fetch(`${base}/api/chat`, {
       method: "POST",

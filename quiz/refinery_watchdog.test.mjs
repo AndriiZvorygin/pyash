@@ -10,6 +10,7 @@ import {
   classifyProbe,
   mergeManagedCrontab,
   nightlyReporterInvocation,
+  reexecLockArgs,
   REPORTERS,
   readRecoveryState,
   recoveryIsDeduplicated,
@@ -18,10 +19,27 @@ import {
   writeRecoveryState,
 } from "../world/house/refinery-watchdog/program/watchdog-lib.mjs";
 
+test("watchdog waits for the shared pipeline lock before starting its run budget", () => {
+  const args = reexecLockArgs({
+    lockPath: "/tmp/municipal-reporter-pipeline.lock",
+    scriptPath: "/repo/run-nightly-refinery.mjs",
+    args: ["grey"],
+    waitForLock: true,
+  });
+  assert.deepEqual(args, [
+    "/tmp/municipal-reporter-pipeline.lock",
+    process.execPath,
+    "/repo/run-nightly-refinery.mjs",
+    "grey",
+  ]);
+  assert.ok(!args.includes("-n"));
+});
+
 test("nightly recovery can pin a supported reporter meeting without changing scheduled defaults", () => {
   const scheduled = nightlyReporterInvocation(REPORTERS.owen);
   assert.equal(scheduled.cmd, REPORTERS.owen.runScript);
   assert.deepEqual(scheduled.args, ["--refresh"]);
+  assert.deepEqual(scheduled.env, { REPORTER_SHARED_PIPELINE_LOCK: "0" });
 
   const pinned = nightlyReporterInvocation(
     REPORTERS.owen,
@@ -38,6 +56,7 @@ test("nightly recovery can pin a supported reporter meeting without changing sch
     PIPELINE_FORCE_POST: "1",
     MEETING_PUBLISH_COMMUNITY_NAME: "owen-sound-council",
     MEETING_PUBLISH_POST_REF: "https://helpos.ca/c/owen-sound-council/8526/example",
+    AGENDA_PUBLISH_POST_REF: "https://helpos.ca/c/owen-sound-council/8526/example",
   });
 });
 
@@ -58,6 +77,7 @@ test("nightly recovery can pin and republish a Grey County meeting", () => {
     PIPELINE_FORCE_POST: "1",
     MEETING_PUBLISH_COMMUNITY_NAME: "grey-county-council",
     MEETING_PUBLISH_POST_REF: "https://helpos.ca/c/grey-county-council/8536/example",
+    AGENDA_PUBLISH_POST_REF: "https://helpos.ca/c/grey-county-council/8536/example",
   });
 });
 

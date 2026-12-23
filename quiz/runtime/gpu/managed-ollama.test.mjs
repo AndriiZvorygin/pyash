@@ -7,11 +7,13 @@ import path from "node:path";
 import {
   DEFAULT_TEXT_MODEL,
   ensureManagedOllamaModel,
+  normalizeManagedMessageContent,
   requestManagedOllamaChat,
   resolveManagedComfyUiProviderUrl,
   resolveGpuHousekeeperUrl,
   submitManagedGpuJob,
 } from "../../../program/runtime/gpu/managed-ollama.mjs";
+import { resolveConfiguredNumber } from "../../../program/runtime/gpu/configured-endpoints.mjs";
 import { resolveTextModel, resolveVisionModel } from "../../../program/runtime/gpu/text-model.mjs";
 
 function response(payload, status = 200, headers = {}) {
@@ -37,6 +39,7 @@ test("remote Ollama requests leave Qwen resource demand to the host housekeeper"
   const result = await requestManagedOllamaChat({
     ollamaUrl: "http://mriczo:11434/api/chat",
     managerUrl: "http://test-housekeeper:8090",
+    env: { PYA_TEXT_BACKEND: "ollama" },
     hostId: "debtcollecting",
     messages: [{ role: "user", content: "Say ok" }],
     sessionAffinityKey: "coding-session-1",
@@ -61,6 +64,15 @@ test("remote Ollama requests leave Qwen resource demand to the host housekeeper"
   assert.equal(calls[0].body.jobSpec.payload.model, DEFAULT_TEXT_MODEL);
   assert.equal(calls[0].body.sessionAffinityKey, "coding-session-1");
   assert.match(calls[1].url, /\/job\/job-abc\/wait\?timeoutMs=/u);
+});
+
+test("managed message content normalizes provider text blocks without inventing prose", () => {
+  assert.equal(normalizeManagedMessageContent("plain"), "plain");
+  assert.equal(normalizeManagedMessageContent([
+    { type: "text", text: "{\"summary\":" },
+    { type: "text", text: "\"ok\"}" },
+  ]), '{"summary":"ok"}');
+  assert.equal(normalizeManagedMessageContent({ content: "nested" }), "nested");
 });
 
 test("concurrent managed GPU submissions get unique idempotency handles", async () => {
@@ -140,6 +152,49 @@ test("managed Strata jobs use the 10GB capacity request for Qwen4 profiles", asy
   assert.equal(submitted.body.jobSpec.resourceRequest.vramRequiredMb, 10000);
 });
 
+test("managed Ollama waits use the configured Housekeeper queue timeout, not the short caller timeout", async (t) => {
+  const configRoot = await fs.mkdtemp(path.join(os.tmpdir(), "pyash-manager-queue-timeout-"));
+  t.after(() => fs.rm(configRoot, { recursive: true, force: true }));
+  const defaultsPath = path.join(configRoot, "configure", "default.pya");
+  await fs.mkdir(path.dirname(defaultsPath), { recursive: true });
+  await fs.writeFile(defaultsPath, [
+    'exists su name gpu queue wait milliseconds ob num 1000 be default ya',
+  ].join("\n"), "utf8");
+  assert.equal(resolveConfiguredNumber("gpu queue wait milliseconds", { cwd: configRoot }), 1000);
+
+  let polls = 0;
+  const fetchImpl = async (url) => {
+    if (url.endsWith("/submit")) return response({ remoteJobId: "job-after-queue" });
+    if (url.includes("/job/job-after-queue/wait?")) {
+      polls += 1;
+      return response(polls < 4
+        ? { status: "queued" }
+        : { status: "success", result: { message: { content: "completed" } } });
+    }
+    if (url.endsWith("/job/job-after-queue")) {
+      polls += 1;
+      return response(polls < 4
+        ? { status: "queued" }
+        : { status: "success", result: { message: { content: "completed" } } });
+    }
+    throw new Error(`unexpected URL ${url}`);
+  };
+
+  const result = await requestManagedOllamaChat({
+    cwd: configRoot,
+    env: { PYA_TEXT_BACKEND: "ollama" },
+    ollamaUrl: "http://ollama.invalid:11434/api/chat",
+    managerUrl: "http://housekeeper.invalid:18886",
+    messages: [{ role: "user", content: "wait for the queued job" }],
+    fetchImpl,
+    timeoutMs: 1,
+    pollIntervalMs: 5,
+  });
+
+  assert.equal(result.message.content, "completed");
+  assert.ok(polls >= 4);
+});
+
 test("aborting a managed Ollama turn cancels its Housekeeper job before returning", async () => {
   const controller = new AbortController();
   const calls = [];
@@ -167,6 +222,7 @@ test("aborting a managed Ollama turn cancels its Housekeeper job before returnin
   const pending = requestManagedOllamaChat({
     ollamaUrl: "http://mriczo:11434/api/chat",
     managerUrl: "http://test-housekeeper:8090",
+    env: { PYA_TEXT_BACKEND: "ollama" },
     messages: [{ role: "user", content: "original question" }],
     fetchImpl,
     signal: controller.signal,
@@ -213,6 +269,7 @@ test("managed Ollama retries transient Housekeeper transport failures with one s
   const result = await requestManagedOllamaChat({
     ollamaUrl: "http://mriczo:11434/api/chat",
     managerUrl: "http://test-housekeeper:8090",
+    env: { PYA_TEXT_BACKEND: "ollama" },
     messages: [{ role: "user", content: "Say ok" }],
     fetchImpl,
     pollIntervalMs: 1,
@@ -245,6 +302,7 @@ test("managed Ollama retries a transient long-poll failure without resubmitting 
   const result = await requestManagedOllamaChat({
     ollamaUrl: "http://mriczo:11434/api/chat",
     managerUrl: "http://test-housekeeper:8090",
+    env: { PYA_TEXT_BACKEND: "ollama" },
     messages: [{ role: "user", content: "Say recovered" }],
     fetchImpl,
     timeoutMs: 5000,
@@ -269,6 +327,7 @@ test("managed Ollama falls back to status polling when a peer lacks long-poll su
 
   const result = await requestManagedOllamaChat({
     model: "qwen3.5:9b",
+    env: { PYA_TEXT_BACKEND: "ollama" },
     messages: [{ role: "user", content: "Say ok" }],
     ollamaUrl: "http://ollama.invalid:11434",
     managerUrl: "http://housekeeper.invalid:18886",
@@ -288,7 +347,7 @@ test("manager-required Ollama requests fail closed before any direct provider ca
     requestManagedOllamaChat({
       ollamaUrl: "http://mriczo:11434/api/chat",
       requireManager: true,
-      env: {},
+      env: { PYA_TEXT_BACKEND: "ollama" },
       fetchImpl: async () => {
         providerCalls += 1;
         return response({ message: { content: "direct" } });
@@ -321,6 +380,7 @@ test("aborting a managed Ollama chat cancels its Housekeeper job and waits for t
 
   const pending = requestManagedOllamaChat({
     model: "qwen3.5:9b",
+    env: { PYA_TEXT_BACKEND: "ollama" },
     messages: [{ role: "user", content: "hold" }],
     ollamaUrl: "http://ollama.invalid:11434",
     managerUrl: "http://housekeeper.invalid:18886",
@@ -361,12 +421,109 @@ test("text and vision models are loaded from declarative pya configuration", asy
     ollamaUrl: "http://mriczo:11434/api/chat",
     managerUrl: "http://test-housekeeper:8090",
     runtimePath,
-    env: {},
+    env: { PYA_TEXT_BACKEND: "ollama" },
     messages: [{ role: "user", content: "hello" }],
     fetchImpl,
     pollIntervalMs: 1,
   });
   assert.equal(calls[0].body.jobSpec.payload.model, "runtime-text-model");
+});
+
+test("configured Strata text backends use the Housekeeper strata queue", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pyash-strata-model-config-"));
+  const runtimePath = path.join(dir, "runtime.pya");
+  await fs.writeFile(runtimePath, [
+    'su name backend ob text "strata command mind" ya',
+    'su name model ob text "qwen4" ya',
+  ].join("\n"), "utf8");
+  const calls = [];
+  const fetchImpl = async (url, options = {}) => {
+    calls.push({ url, body: options.body ? JSON.parse(options.body) : null });
+    if (url.endsWith("/submit")) return response({ remoteJobId: "strata-job" });
+    return response({
+      status: "success",
+      result: { choices: [{ message: { role: "assistant", content: "strata response" } }] },
+    });
+  };
+  const result = await requestManagedOllamaChat({
+    runtimePath,
+    env: {},
+    managerUrl: "http://test-housekeeper:18886",
+    messages: [{ role: "user", content: "hello" }],
+    fetchImpl,
+    pollIntervalMs: 1,
+  });
+  assert.equal(result.message.content, "strata response");
+  assert.equal(calls[0].body.runtimeName, "strata");
+  assert.equal(calls[0].body.profileName, "qwen4");
+  assert.equal(calls[0].body.jobSpec.kind, "strata-chat");
+  assert.equal(calls[0].body.jobSpec.resourceRequest.vramRequiredMb, 20000);
+  assert.equal(calls[0].body.jobSpec.payload.model, "qwen4");
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test("the repository default qwen4 model uses Strata without a house-local runtime file", async () => {
+  const calls = [];
+  const fetchImpl = async (url, options = {}) => {
+    calls.push({ url, body: options.body ? JSON.parse(options.body) : null });
+    if (url.endsWith("/submit")) return response({ remoteJobId: "default-strata-job" });
+    return response({
+      status: "success",
+      result: { choices: [{ message: { role: "assistant", content: "default strata response" } }] },
+    });
+  };
+  const result = await requestManagedOllamaChat({
+    env: {},
+    managerUrl: "http://test-housekeeper:18886",
+    messages: [{ role: "user", content: "hello" }],
+    fetchImpl,
+    pollIntervalMs: 1,
+  });
+  assert.equal(result.message.content, "default strata response");
+  assert.equal(calls[0].body.runtimeName, "strata");
+  assert.equal(calls[0].body.profileName, "qwen4");
+  assert.equal(calls[0].body.jobSpec.payload.model, "qwen4");
+});
+
+test("Strata converts Ollama JSON schemas to the supported JSON schema response format", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pyash-strata-json-format-"));
+  const runtimePath = path.join(dir, "runtime.pya");
+  await fs.writeFile(runtimePath, 'su name backend ob text "strata command mind" ya\n', "utf8");
+  const schema = {
+    type: "object",
+    properties: { summary: { type: "string" } },
+    required: ["summary"],
+    additionalProperties: false,
+  };
+  const calls = [];
+  const fetchImpl = async (url, options = {}) => {
+    calls.push({ url, body: options.body ? JSON.parse(options.body) : null });
+    if (url.endsWith("/submit")) return response({ remoteJobId: "strata-json-format-job" });
+    return response({
+      status: "success",
+      result: { choices: [{ message: { role: "assistant", content: "{\\\"summary\\\":\\\"grounded\\\"}" } }] },
+    });
+  };
+
+  await requestManagedOllamaChat({
+    runtimePath,
+    env: {},
+    managerUrl: "http://test-housekeeper:18886",
+    messages: [{ role: "user", content: "Return the summary." }],
+    format: schema,
+    fetchImpl,
+    pollIntervalMs: 1,
+  });
+
+  assert.equal(calls[0].body.profileName, DEFAULT_TEXT_MODEL);
+  assert.deepEqual(calls[0].body.jobSpec.payload.response_format, {
+    type: "json_schema",
+    json_schema: {
+      name: "pyash_response",
+      schema,
+    },
+  });
+  await fs.rm(dir, { recursive: true, force: true });
 });
 
 test("housekeeper URL comes from explicit configuration instead of provider host inference", async () => {

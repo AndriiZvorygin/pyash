@@ -10,7 +10,7 @@ This document defines how a **mind** (an LLM endpoint) is configured, how Pyash 
 - The selected backend module calls its provider adapter.
 - The compiler (JS) emits a call into a small JS HTTP helper instead of shelling out to `curl`.
 
-The default backend remains Ollama. Optional OpenAI-compatible backends use the same conversation and tool-call payloads through the OpenAI Chat Completions API.
+The default backend is the managed Strata runtime, with the `qwen4` model alias. Ollama remains available for minds that explicitly select it. OpenAI-compatible backends use the same conversation and tool-call payloads through the OpenAI Chat Completions API.
 
 ## Optional MiniMax Mind
 
@@ -69,12 +69,12 @@ This selects the Pyash mind named `zai`, whose default endpoint is `https://api.
 
 For Ollama inference, omit `resourceRequest.vramRequiredMb` to let each Housekeeper estimate cold-load demand from that host's installed model size and effective context. NVIDIA hosts use 1.10 times installed model size, 256 MiB fixed runtime headroom, and 160 MiB per 4K context, calibrated against deployed Qwen 3.5 9B Q4_K_M measurements at 4K and 32K context. Other memory backends retain their prior conservative estimate until they have independent measurements. See [GPU Housekeeper VRAM calibration](reference/gpu-housekeeper-vram-calibration.md). Use the Housekeeper `/snapshot` for actual residency evidence: `ollamaRunningModels.models[].sizeVram` is Ollama's model-resident figure, while `processVramMb` is the full NVIDIA compute-process allocation when one model is resident. The device's `vramUsedMb` includes all GPU users. Set `resourceRequest.vramRequiredMb` in the job map when a measured or specialized requirement is known; it overrides the estimate. `PYA_OLLAMA_VRAM_REQUIRED_MB` and `PYA_GPU_VRAM_REQUIRED_MB` remain explicit global overrides. Ollama model provisioning/pulls require an explicit VRAM request (and RAM/disk requests when pulling).
 
-## Optional Local Strata Backend
+## Local Strata Backend
 
-Pyash can use Strata as a selectable local backend without changing the default Ollama profile. Configure it with the backend key `strata`; its default host is `http://127.0.0.1:8081` and its OpenAI-compatible model alias is `strata`.
+Strata is the default managed local backend. Its default host is `http://127.0.0.1:8081`; the repository's default model alias is `qwen4` and requests are queued through GPU Housekeeper.
 
 ```sh
-node command/pyash.mjs configure mind --backend strata --host http://127.0.0.1:8081 --model strata
+node command/pyash.mjs configure mind --backend strata --host http://127.0.0.1:8081 --model qwen4
 ```
 
 Pyash sends requests to `http://127.0.0.1:8081/v1/chat/completions`. The Strata runner uses a local placeholder bearer token by default so it never falls through to Codex OAuth; if Strata API-key auth is enabled, provide that key through `STRATA_API_KEY` outside the repository.
@@ -243,24 +243,24 @@ ya
 
 Fields:
 
-* `from space` → host (default: `http://localhost:11434` if `OLLAMA_HOST` is unset).
+* `from space` → host (default: the configured backend host; Strata uses `http://127.0.0.1:8081`, while Ollama uses `http://localhost:11434`).
 * `from state` (`fromstate`) → backend/provider, using a short name such as `ollama`, `strata`, `openrouter`, or `vllm`.
 * `via state` (`as`) → model.
 
   * If omitted, the interpreter loads `mind model` from `configure/default.pya`
     (or `model` from the nearest house `conduct/runtime.pya`). The current
-    repository default is `qwen3.5:9b`.
+    repository default is `qwen4`.
 * `from discourse` (`fromtext`) → system prompt string for the mind.
 * `accordingto name <session>` → series-backed session history (optional).
 * `by num N` (quantity/way case) → history window for that mind (keeps ~N user+assistant pairs). Using the existing quantity axis avoids adding a new case; defaults to ~8 if omitted. Per-call override via `by num` is accepted too.
 
-For example, configure one mind to use Strata while leaving the global Ollama default unchanged:
+For example, configure one mind to use Ollama explicitly while leaving the global Strata default unchanged:
 
 ```pyash
 exists su stratahelper be mind
-  from state "strata"
-  from space "http://127.0.0.1:8081"
-  via state "qwen3.8-flash-next-iq2_xs"
+  from state "ollama"
+  from space "http://localhost:11434"
+  via state "qwen3.5:9b"
 ya
 ```
 

@@ -44,9 +44,10 @@ exists su say be default ob name piper command say ya
 exists su name mind backend be default ob name strata command mind ya
 exists su name see default mind ob la be see ko as text "qwen4" be default ya
 exists su name see default prompter ob la be see ko ob text "Describe the image." be default ya
-exists su name ai host ob text "http://localhost:11434" be default ya
+exists su name ai host ob text "http://127.0.0.1:8081" be default ya
 exists su name ollama host ob text "http://localhost:11434" be default ya
 exists su name mind model ob text "qwen4" be default ya
+exists su name gpu queue wait milliseconds ob num 21600000 be default ya
 # A thinking model answers in its reasoning and leaves the answer empty, which
 # reads as a stage that never replies. Off unless the house wants the reasoning.
 exists su name mind think ob bool lie be default ya
@@ -61,14 +62,14 @@ su name mind configure be map def
   su name max tool calls ob num 65535 ya
 prah
 su name agent delegation configure be map def
-  su name default allowed backends ob ve text "ollama" ya
-  su name zai allowed backends ob ve text "ollama" ya
-  su name openai allowed backends ob ve text "ollama" ya
-  su name minimax allowed backends ob ve text "ollama" ya
-  su name openrouter allowed backends ob ve text "ollama" ya
-  su name litellm allowed backends ob ve text "ollama" ya
-  su name vllm allowed backends ob ve text "ollama" ya
-  su name strata allowed backends ob ve text "ollama" ya
+  su name default allowed backends ob ve text "ollama" "strata" ya
+  su name zai allowed backends ob ve text "ollama" "strata" ya
+  su name openai allowed backends ob ve text "ollama" "strata" ya
+  su name minimax allowed backends ob ve text "ollama" "strata" ya
+  su name openrouter allowed backends ob ve text "ollama" "strata" ya
+  su name litellm allowed backends ob ve text "ollama" "strata" ya
+  su name vllm allowed backends ob ve text "ollama" "strata" ya
+  su name strata allowed backends ob ve text "ollama" "strata" ya
 prah
 exists su name draw host ob text "http://macstudio:8188" be default ya
 exists su name say host ob text "http://localhost:8188" be default ya
@@ -163,13 +164,13 @@ su name sandbox configure be map def
   su name max output bytes ob num 1048576 ya
   su name command env allowlist ob ve text "HOME" "LANG" "LC_ALL" "PATH" "PWD" "SHELL" "TERM" "TMPDIR" "USER" ya
 prah
-exists su name mind be mind from name http://localhost:11434 via state "qwen4" ya
+exists su name mind be mind ya
 exists su name verify brief prompter ob text "Verify TASK, ANSWER, and FLOW TRANSCRIPT. Give concise reasoning. Last non-empty line must be PASS, FAIL, or confidence 0..1." be text ya
-exists su name verify mind brief be mind as name "qwen4" fromtext name verify brief prompter ya
+exists su name verify mind brief be mind fromtext name verify brief prompter ya
 exists su name review brief prompter ob text "Review TASK, ANSWER, and FLOW TRANSCRIPT. Give concise reasoning. Last non-empty line must be PASS, FAIL, or confidence 0..1." be text ya
 exists su name review long prompter ob text "Review TASK, ANSWER, and FLOW TRANSCRIPT for factual support and contradictions. Give concise reasoning. Last non-empty line must be PASS, FAIL, or confidence 0..1." be text ya
-exists su name review mind brief be mind as name "qwen4" fromtext name review brief prompter ya
-exists su name review mind long be mind as name "qwen4" fromtext name review long prompter ya
+exists su name review mind brief be mind fromtext name review brief prompter ya
+exists su name review mind long be mind fromtext name review long prompter ya
 exists su hear be default ob name whisper command hear ya
 exists su name qwen say clip verify enabled ob bool truth be default ya
 exists su name zim cluster compression compound ob text "ksus mres" be default ya

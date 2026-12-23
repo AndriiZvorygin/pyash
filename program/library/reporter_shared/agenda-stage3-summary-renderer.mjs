@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -21,8 +22,13 @@ import {
   hasExplicitSpeakerIntroductionHandoffCandidate,
 } from "./speaker-handoff-candidates.mjs";
 import { auditFinancialClaim } from "./financial-claim-audit.mjs";
-import { buildAgendaPreviewChunkSpans } from "./agenda-preview-source-chunks.mjs";
-import { agendaChapterSourceLimit } from "./agenda-source-limits.mjs";
+import {
+  buildAgendaPreviewAttachmentChapterSpans,
+  buildAgendaPreviewChunkSpans,
+  groupAgendaPreviewChapters,
+  mapAgendaPreviewChapterLineage,
+} from "./agenda-preview-source-chunks.mjs";
+import { resolveAgendaChapterSourceLimit } from "./agenda-source-limits.mjs";
 import { createAuthoritativeAgendaItemSourceLookup } from "./agenda-structured-evidence.mjs";
 import {
   FRIENDLY_AMENDMENT_SEQUENCE_RULE,
@@ -35,10 +41,14 @@ import {
   SOURCE_STATUS_AND_DOCUMENT_TITLE_FIDELITY_RULE,
   STRUCTURED_TRANSCRIPT_ENTITY_IDENTITY_RULE,
   STATIC_LEGAL_DOCUMENT_CONTENT_RULE,
+  DOCUMENT_QUALIFIER_AND_RESOLUTION_STATUS_RULE,
   shouldUseExplicitMotionDispositionRepair,
   shouldUseProcedureOnlyGroundingRepair,
 } from "./agenda-stage3-repair-prompts.mjs";
-import { requestManagedOllamaChat } from "../../runtime/gpu/managed-ollama.mjs";
+import {
+  DEFAULT_FETCH as MANAGED_DEFAULT_FETCH,
+  requestManagedOllamaChat,
+} from "../../runtime/gpu/managed-ollama.mjs";
 import { BOUNDARY_RECOVERY_VERSION } from "./agenda-llm-segmentation.mjs";
 
 const PROCEDURAL_FLOOR_SEQUENCE_RULE = "When a source records a motion being moved, asks whether there are further questions, receives no substantive intervening discussion, and then records a vote or carried result, do not infer that discussion proceeded, that debate occurred, or that the floor was opened for consideration before the vote. Report only the source-supported motion and its disposition, or use the exact impersonal floor status if the source states it. A no-further-questions transition is not evidence of discussion, and 'the floor was opened for consideration' is not a substitute for the source's literal floor wording.";
@@ -64,7 +74,7 @@ const EXPLICIT_MOTION_DISPOSITION_PRIORITY_RULE = "High-priority disposition che
 const MOTION_CONTEXT_SEPARATION_RULE = "Keep a motion's source-supported action and disposition separate from background context. A recommendation or motion may follow a consultation, recruitment, partnership, or other process without the body passing it 'via' or 'through' that process. Preserve the exact object and scope: removing an expenditure or budget line is not removing the underlying service, software, platform, project, or program. Preserve proposal strength exactly: a speaker's suggestion, possibility, question, or discussion of a change is not a formal amendment, motion, recommendation, or decision unless the source explicitly uses and pairs that procedural act. A first-person statement that someone would or could support an idea, especially when qualified by a need for more information, is not by itself institutional consideration, a recommendation, or a motion. An uncompleted suggestion that a matter may be deferred or that a motion to defer would be needed is not an actual motion or decision; when no motion disposition is recorded, say only that a possible deferral was raised or discussed and do not call it a decision, a motion that was made, or a deferred outcome. Keep a proposed amendment distinct from a motion to amend: when the source says someone proposed, suggested, or discussed an amendment but does not explicitly record moving, seconding, voting on, or carrying that amendment, say that a proposed amendment was discussed or raised and do not call it a motion or imply procedural completion. A tentative first-person question such as 'I'm wondering if we can amend' supports 'a proposed amendment' or 'a speaker proposed amending the motion', but does not by itself support 'the amendment was moved', 'seconded', or 'carried'. Likewise, 'I would recommend a deferral' supports 'a speaker recommended deferral' without implying that the matter was actually deferred. Use proposed, suggested, recommended, considered, or discussed only when the source supports that speech act; when the distinction is uncertain, preserve the speaker's qualified statement or say only that the source records discussion, and omit the formal label. Procedural verbs such as moved, seconded, carried, or defeated attach only to the immediately stated motion subject; a topic introduced afterward by 'for discussion', 'regarding', 'about', or a question is separate debate context, not the purpose, condition, or object of the moving or seconding. Treat phrases such as 'the motion is not on the floor' or 'motion not on the floor' as procedural or quoted discussion language, not as proof that a formal motion with an identified subject was discussed. Do not attach a nearby conditional consequence such as 'if the body decides to remove an item' to that phrase or convert it into a motion to remove the item; if the source does not explicitly pair a motion with that subject and action, omit the formal motion clause and retain only neutral procedural discussion. Do not replace a literal source action such as remove, defer, return, or bring back with a procedural synonym such as reconsider or reconsidered unless the source itself uses that synonym; a future possibility or committee discussion is not reconsideration of a current item. An opportunity, invitation, or statement that someone may move or defer something is not itself a proposed amendment or introduced motion; report an amendment or motion only when the source explicitly records that it was proposed, moved, seconded, or put to a vote. Do not write that a motion was seconded for discussion of a separate topic, or that an offered opportunity was an amendment. Do not import a later motion or deferral from outside the supplied bounded source window or from sibling context when the current window ends before that procedural event. Do not turn contextual participants or process details into the mechanism of the vote; use neutral framing such as 'following' or 'after' only when that relationship is explicitly stated, or omit the context while retaining the supported motion outcome." + REPORT_RECEIPT_MOTION_RULE + " " + PROPOSAL_STATUS_AND_PARTICIPANT_RULE;
 const UNIVERSAL_BOUNDED_SOURCE_PROSE_RULE = "UNIVERSAL BOUNDED-SOURCE PROSE CONTRACT: use only the supplied source window for the requested prose and preserve its speech act and chronology. If the window ends before a motion, vote, deferral, recommendation outcome, or conclusion, do not report that later event. A possibility, conditional support statement, request for a future motion, recommendation to defer, or proposed deferral is not a completed decision, motion, table action, recommendation outcome, or disposition; do not call an item tabled unless the source explicitly records that procedural act. When a speaker only verbally suggests an amendment or deferral and no formal motion is recorded, use 'a speaker suggested' or 'a possible deferral was mentioned'; do not write 'a recommendation was raised/made' when that wording could imply a completed procedural act. A tentative first-person question such as 'I'm wondering if we can amend' supports 'a proposed amendment' or 'a speaker proposed amending the motion', but not that an amendment was formally moved, seconded, voted on, or carried. 'I would recommend a deferral' supports 'a speaker recommended deferral' without implying that the matter was actually deferred. A statement such as 'I would support it' followed by a request for more information or a condition supports qualified or conditional support ('a speaker said they would support it pending more information'), not unconditional past-tense support ('supported a proposal') or formal motion support. When the source explicitly records a speaker making a recommendation, 'a speaker recommended X' describes that speech act and does not imply that the recommendation was adopted, carried, or completed; use those stronger outcomes only when explicitly recorded. Preserve conditional relationships exactly: an 'if X, Y could/may happen' statement must remain conditional, and a possible consequence or future committee discussion is not evidence that the body discussed or decided X itself. Do not rewrite discussion of an item's possible consequence as discussion of whether to take the underlying action. When the source explicitly records a motion being moved and seconded, including through a chair's or clerk's procedural announcement such as 'it has been moved by ... and seconded by ...', a generic statement that a motion was moved and seconded is faithful even if the motion text or proposer lines are elsewhere in the bounded source; do not require the announcer to be the mover, and do not require unsupported mover or seconder names. Keep motion introduction/reporting separate from institutional disposition: the member who reports or moves a motion is not the actor who carries, approves, defeats, or adopts it unless the source explicitly says so; attribute those outcomes to the body or use a neutral passive construction. For an adjournment, if the source says the council, committee, board, or meeting is adjourned, report that stated outcome and do not re-label it as the motion being carried unless the source explicitly says the motion carried. A pause or moment for technology to switch meetings is transition context, not a separate call, direction, or decision; preserve a subsequent call to order as a distinct event. Omission of a later 'on the floor for discussion' or similar status qualifier is acceptable when the candidate makes no conflicting vote, decision, or outcome claim; this is an included-claim audit, not a completeness requirement. If a chair or clerk announces that a motion is 'now on the floor for discussion', describe that status impersonally ('the motion was on the floor for discussion') or omit it; never use 'placing', 'placed', 'brought', 'put', or 'moved' the item onto the floor for discussion, and do not say that the mover or another participant placed or brought the item onto the floor unless the source explicitly assigns that act to them. When the supplied bounded source ends mid-phrase or mid-sentence, do not complete the missing object, department, amount, outcome, or qualifier from sibling text, a broader meeting span, or inference; omit the incomplete modifier or use only the literal verified prefix. Keep an explicit motion subject separate from debate context: do not attach a topic introduced during discussion with 'regarding', 'about', or 'whether' to the motion's object unless the source explicitly states that topic as the motion subject. Report the motion first and put the debate topic in a separate neutral clause or omit it. Preserve literal actor spelling and identity: do not normalize, phonetic-match, or infer a mover's or seconder's name from conflicting forms such as Greg, Gray, or Gregg; when the source identity is ambiguous, omit the personal name and use a generic mover or seconder. Do not call an expenditure 'specific' unless the bounded source specifies its object. Willingness, availability, or openness to take direction—such as 'happy to', 'open to', or 'can take direction'—is not agreement, commitment, a promise to seek direction, or a completed next step. A speaker's acknowledgment, tentative plan, or statement such as 'we'll look to the CAO' or 'we'll take direction' is not by itself a recommendation, direction, commitment, or institutional decision; preserve it as consultation or willingness only when the source supports that wording. If an independent audit says a motion subject is absent or unpaired in this bounded window, omit that entire motion clause even if broader or sibling chronology mentions a related motion; do not import it. When audit evidence is internally contradictory, preserve only the conservative claim directly verified in this supplied window and omit the disputed procedural claim. Preserve a speaker's personal uncertainty, interest, or need for information as that speaker's statement, not as an objective institutional fact. A handoff, addressee, callout, or name/title mentioned inside another speaker's block does not establish that person's role or authorship; when attribution is uncertain, omit the actor-specific clause rather than inventing a named, titled, or generic actor. Do not derive a comparative numeric change (such as doubling, halving, percentage change, or an increase/decrease by a stated amount) by combining separate figures, separate speakers, or uncertain recollections. State each explicit amount with its own source pairing; include a comparison only when the bounded source explicitly states that comparison. Do not import facts from sibling text or a larger meeting span.";
 const OPTION_MOTION_SCOPE_RULE = "When a bounded source presents options, alternatives, proposed changes, or a request for direction, keep those proposals separate from any motion and disposition. An option's stated effect is not proof that a motion on that option was carried, passed, defeated, or approved. Attach a procedural outcome only when the same source chronology explicitly pairs that motion subject with the outcome; historical or later motions cannot supply the current option's disposition. Do not call transcript content a report, report description, or document unless the source explicitly identifies it that way. When the source gives an option without a paired outcome, describe it as an option, proposal, or direction under consideration and omit the outcome.";
-const MOTION_VOTE_OMISSION_RULE = "A grounded summary may omit a source vote count while retaining the source-supported motion outcome. Do not reject or call a candidate contradictory merely because it omits an explicit count; omission is conservative, especially when several motions share one bounded source. Include a count only when it is unmistakably paired with the same motion and does not conflict with the source's explicit disposition.";
+const MOTION_VOTE_OMISSION_RULE = "A grounded summary may omit a source vote count while retaining the source-supported motion outcome. Do not reject or call a candidate contradictory merely because it omits an explicit count; omission is conservative, especially when several motions share one bounded source. A broad description that votes were in favour and opposed reports only that both sides were represented; when the source records both sides, do not treat that wording as a different or unspecified numeric tally. Include a count only when it is unmistakably paired with the same motion and does not conflict with the source's explicit disposition. Reject only a contradicted outcome, an inaccurate explicit count, or unsupported unanimity.";
 const REPEATED_SUBJECT_MOTION_RULE = "Repeated subject matter does not make separate motions one motion. A procedural clarification that later motions address the same topic or continue the same step can describe their relationship, but it does not erase an earlier explicit defeat or transfer a later carried or amended disposition backward. Preserve each explicit move and disposition in chronological order, even when the motions repeat the same policy, location, recommendation, or requirements.";
 const STAGE3_SUMMARY_RESPONSE_FORMAT = Object.freeze({
   type: "object",
@@ -261,10 +271,16 @@ const STAGE3_SPEAKER_HANDOFF_EVIDENCE_FORMAT = Object.freeze({
 const COMPOSITE_MOTION_SCOPE_RULE = "When one source-recorded motion, consent action, or approval explicitly covers multiple listed items, preserve the complete supported scope in the prose. Do not narrow an all/each/three/list/range action to the first item or a singular item, and do not imply that a composite motion covered only one member of the source-listed set. Bind one motion to its complete immediately stated list when one mover/seconder and disposition follow that list; treat a new numbered or lettered item with its own motion statement as a separate motion. Do not split one listed motion into several motions or merge separately moved agenda items into one motion. When the structured current agenda label identifies a child item that the source explicitly pulls, excludes, or reserves from a parent consent or composite motion, do not attach the parent motion's subject, mover, seconder, or disposition to that child. Describe the child as pulled or reserved for separate discussion; report a later action for it only when the source chronology explicitly returns to that child. If you mention the parent motion in a child summary, state that it excluded the child rather than that it received, approved, adopted, or carried the child item.";
 const CLOSED_SESSION_AGENDA_SCOPE_RULE = "CLOSED-SESSION AGENDA SCOPE RULE: When a motion or agenda item lists proposed closed-session subjects, preserve distinct numbered matters even when they share a topic or privilege basis. Do not merge separate project matters into one or transfer qualifiers between them; when condensing, keep the count and each distinguishing scope qualifier attached to its matter. Keep the phrase 'Closed Session' attached when identifying minutes from a closed-session meeting. Describe listed subjects as matters the agenda or motion proposes to consider, not as discussion or action already completed, unless a transcript or minutes source records that event.";
 const MINUTES_EVENT_TIME_BINDING_RULE = "MINUTES EVENT-TIME BINDING RULE: In minutes, bind every time to the exact event it labels. A recess return, entry into closed session, and later return to open session are separate events even when nearby lines use similar words such as 'resumed' or 'session'; preserve each stated time without transferring or reconciling it with another event. A motion text that schedules an action for a time supports the proposed time, not necessarily the time the motion was moved or the action completed. State the motion's proposed timing unless the minutes explicitly record when the motion was moved or the action occurred.";
+const MINUTES_ATTENDANCE_AND_VOTE_AUDIT_RULE = "MINUTES ATTENDANCE AND RECORDED-VOTE AUDIT RULE: Read attendance statements in source order and keep each statement scoped to its phase. A roster heading does not override a nearby call-to-order exception. In particular, when the minutes say that all listed members or staff were present except a named person, that exception establishes the person's status at call to order even if the roster also lists them under MEMBERS PRESENT. A later statement that the person joined during a closed session corroborates the earlier absence and later attendance; it does not contradict or erase the phase-specific exception. Do not describe a person as simply present or absent for the whole meeting when the source distinguishes phases. Treat names under MEMBERS ABSENT/REGRETS as absent/regrets, not as present. Keep motion introduction, a request for a recorded vote, the vote, and the resulting meeting transition in source order. When the source says 'Prior to a vote on the motion' after its moved/seconded lines, this means the motion was introduced, the request followed, and the vote came later; do not reinterpret it as a request made before the motion was introduced. A request made before a motion to move into closed session is voted on is before the closed-session transition. For recorded votes, an explicit narrative tally paired with a motion is the authoritative aggregate count; do not recount X marks from flattened PDF table text or reject that tally based on a layout-ambiguous extraction. Named voter assignments are supported only when the source text unambiguously pairs each person with a vote column; otherwise omit individual assignments and preserve the explicit aggregate tally and disposition. If attendance phases, vote-request timing, or voter assignments remain disputed, omit those names and disputed timing claims while retaining the minutes' supported motion subject, chronology, discussion, and outcome.";
+const MINUTES_MOTION_DISPOSITION_ACTOR_RULE = "MINUTES MOTION/DISPOSITION ACTOR RULE: Keep a body's procedural transition separate from a neighboring motion disposition. If the source says Council moved into closed session and separately says that the resolution was carried, report those as separate events. A phrasal use such as 'passed into closed session' describes entry and can paraphrase 'moved into closed session'; do not mistake it for a motion or resolution being passed. A bare 'Carried' after a moved motion supports the motion or resolution as the grammatical subject of 'carried', not the body as the actor. When the requested action inside a motion's 'THAT' clause names a body to approve, adopt, direct, appoint, receive, or do something, that requested action is not the actor of a bare 'Carried'. Keep the motion as the subject of 'carried', for example 'A motion for the board to approve the service carried'; do not say that the board carried the motion or completed the requested action unless the source separately records that action. When motion wording says 'THAT [a by-law, document, or proposal] be passed, approved, or adopted' and a bare 'Carried' follows, retain the motion or its named object as the grammatical subject; do not recast it as '[the body] passed, approved, or adopted [the object]' merely because the deciding body's identity is known elsewhere. Name a deciding body only when the source directly pairs that body with the carried, passed, approved, or adopted action.";
+const MINUTES_DOCUMENT_MOTION_SUBJECT_RULE = "MINUTES DOCUMENT-MOTION SUBJECT RULE: When a moved motion's 'THAT' clause says that a by-law, document, or proposal 'be passed, approved, adopted, or enacted' and a bare 'Carried' follows, the motion is what carried. Use a form such as 'A motion to pass and enact [document] carried.' Do not say that Council or another body passed, approved, adopted, or enacted the document unless the minutes separately state that body-action pairing. A body named inside the requested action or in a separate motion is not the actor of this disposition. Keep adjacent procedural motions, report-outs, and document motions distinct and in source order.";
+const MINUTES_REPORT_OUT_AND_COLLECTIVE_DISPOSITION_RULE = "MINUTES REPORT-OUT AND COLLECTIVE DISPOSITION RULE: Keep each closed-session report-out bullet attached to its own matter. If one bullet says direction was provided to staff and neighboring bullets say no direction was provided, preserve those as separate outcomes; do not transfer a neighboring no-direction result to the other matter. For by-laws, when one motion names multiple by-law numbers, says they 'be passed and enacted', and is followed by 'Carried', report one carried motion covering the full named list. The single disposition applies collectively to every by-law named in that motion; do not invent separate motions or separate votes for each by-law. Preserve any supported purpose or title details without changing the collective action into individually moved actions.";
 const CONTAINER_HANDOFF_RULE = "A parent/container status is not an executable report. This parent/container boundary may contain preview text, but when the current source span explicitly hands off to a child or another agenda item, summarize only the parent's procedural handoff. Stop at the first explicit child handoff. A welcome, invitation, request to hear a report, advance announcement, proposed ordering, or preview before the handoff is not proof that the report was presented or that its recommendations, motion, or outcome occurred. Do not copy the child agenda code, date, committee or document identity, recommendation, report substance, motion, speaker, presenter, or outcome into the parent/container summary merely because the source span contains trailing child material.";
 const STRUCTURED_IDENTITY_BINDING_RULE = "Structured agenda identity is authoritative for the current report, minutes, committee, board, document, and date. When a bounded source span later mentions a different committee or document, that mention is a handoff boundary even when no numeric agenda code is spoken: do not replace the current label's identity with the neighboring name or attach the neighboring document's date to the current item, and exclude the later neighboring content. If the transcript date is absent or conflicts with the authoritative current label date, use the structured label date for identity framing or omit the date; never repeat an ASR date that conflicts with the structured agenda. A grounding audit must accept the authoritative label date as identity evidence when the transcript supplies a conflicting date and must not treat that conflict as a candidate defect. Never borrow a later neighboring date. Summarize only facts and actions explicitly tied to the current label, or use a generic current-item description when the ownership is unclear.";
 const CATEGORY_ACTION_BINDING_RULE = "When the bounded source lists several adjacent agenda categories or headings and then states a generic procedural outcome such as 'carried', do not attach that outcome to the current category unless the source explicitly identifies the current category as the motion's subject. A category in a list does not inherit a later motion, approval, or carried status; identify the explicit motion scope or omit the outcome rather than assigning it to every listed category.";
 const AGENDA_CATEGORY_FRAGMENT_RULE = "When the bounded source is only a bare agenda-category list, heading, or fragment plus a generic follow-up, do not infer a staff report, speaker, motion subject, approval, or carried outcome from the agenda label or neighboring categories. A collective phrase such as 'all in favour' or 'that is carried' without an explicit motion subject is not evidence that each listed category was moved, passed, or carried, and it is not evidence that a named member moved the list. Use fresh LLM prose that neutrally says the current category was listed among several parallel agenda items and that no specific disposition is recorded in this excerpt; do not say it was under, within, part of, or subordinate to another category, and do not report the trailing generic 'carried' phrase as an action for the current category.";
+const AGENDA_PACKAGE_PREVIEW_RULE = "AGENDA-PACKAGE SOURCE RULE: This grounded unit comes from an agenda package, not a meeting transcript. Describe listed topics, proposed actions, recommendations, and requirements as agenda or document content. Do not claim that meeting discussion, presentations, motions, votes, or outcomes occurred unless the supplied source explicitly records them. When only a bare agenda heading is available, summarize it as a listed agenda item without adding details or outcomes.";
+const AGENDA_PACKAGE_AUDIT_RULE = "AGENDA-PACKAGE AUDIT RULE: The source kind and agenda marker establish that the item is listed in the supplied agenda. A candidate that says the agenda lists, schedules, proposes, recommends, or requests the named subject is grounded when the source gives that label. Do not treat this as a claim that discussion or an outcome occurred; reject only unsupported event or result claims.";
 const PROCEDURAL_FRAGMENT_RULE = "For a short or fragmentary procedural span, preserve literal announcements, questions, answers, and speaker self-reports at their stated strength. An announcement such as 'Calling the meeting to order' supports only that the meeting was called to order; use impersonal wording when the source does not identify the actor, and do not add a governing body, formal outcome, or additional-business result. A terse reply such as 'Just me' is not evidence that no business was presented. An isolated reply such as 'Thank you.' is only a literal reply: do not pluralize it, infer reciprocal thanks, or turn it into an event. A bare title or address token such as 'Worship.' is only literal speech and is not evidence of a topic, action, or subject being addressed; quote it as speech or omit it. Do not turn 'back to' into proof that an item was addressed, a question-and-answer such as 'Did I cover ...? No' into a formal record or confirmation, or 'I've covered' into a completed agenda action; do not claim that minutes record an event unless the source explicitly says so.";
 const DOCUMENT_SOURCE_SPEECH_ACT_RULE = "When GROUNDED_SOURCE contains an Attachment:, Document:, or Source: block, treat the following text as a document or attachment, not a meeting transcript. Describe what the notice, order, report, or other document states, requires, schedules, permits, or warns. Preserve the document's speech act exactly: a declarative capability or availability statement such as 'we could accommodate' is not a question or request, so use 'the correspondence stated' or 'the document reported' rather than 'the City asked'; call something a question or request only when the document explicitly does so. Keep separately listed formal remedies or requested actions as separate requests; do not join them with 'due to', 'because', or another causal relationship unless the document explicitly makes that connection. Background findings may be reported separately from the relief requested. High-priority conservative document audit rule: a concise candidate may report one source-supported formal request or a broad source-supported descriptor without enumerating every additional remedy or every list member; omission is not a grounding defect unless the candidate denies, contradicts, or changes the requested relief. For example, a source-supported request to confirm an order remains grounded when the candidate omits a separately listed request to dismiss the appeal, and an umbrella such as roof maintenance violations is acceptable when the document enumerates roof-related maintenance defects. Do not turn instructions, conditions, permissions, or hypothetical questions into events that occurred, and do not write that a party asked a question, another person answered, or a hearing discussed or decided something unless the document explicitly records that event. For example, 'Questions of clarification may be asked' is permission, not evidence that anyone asked or answered a question. A document's explicit formal request is also document evidence: when it identifies a party, respondent, applicant, or organization and says that party requests, seeks, submits, argues, or asks for relief, a neutral paraphrase such as 'the Respondent requested confirmation' or 'the City requested that the order be confirmed' preserves the document's actor and request; it does not claim that the meeting body decided the request or that the party spoke live. Do not reject that paraphrase because the legal addressee is implicit or because the document lists additional requested remedies that the concise candidate omits. Reject only a changed actor, action, or outcome, such as turning a party's request into a committee decision or live dialogue. Email or correspondence blocks marked Email from, From, To, or Subject are also document evidence: describe a recorded email, reply, representation, or correspondence, not a meeting speaker. First-person wording in an email identifies the recorded sender's party or organization and must not become 'the speaker' or a live meeting statement. Use neutral document framing such as 'The notice states', 'The order requires', or 'The email reported'.";
 const DOCUMENT_MINUTES_EXCHANGE_AND_MOTION_SCOPE_RULE = "MINUTES EXCHANGE AND MOTION SCOPE RULE: When an attachment's minutes explicitly record a participant asking a question and an official replying, that supports a concise account of the question and reply. Preserve the reply's tense and modality, and do not describe the question alone as a broad Board or committee discussion; keep later remarks on the topic distinct from that exchange. When the minutes record general discussion or several named members raising related questions and concerns, a concise description such as 'members discussed' or 'members raised concerns' is a faithful coverage summary; do not reject it merely because it omits participant names, and do not inflate it into a Board vote or formal decision. When the minutes quote a numbered motion and explicitly record 'Carried', that directly supports the motion's carried disposition; keep that outcome attached to the same motion and its stated object and scope, including named activities, committees, travel, and related costs. Prefer the source's exact 'motion carried' status, and do not repeat a prior audit allegation that the motion had no disposition when the exact motion and its carried line appear in this bounded source. Do not broaden a motion about specified committee activities into a claim about transition costs generally, and keep the motion separate from nearby questions and discussion. When different members make distinct comments, prefer source-paired questions and statements or describe the minutes as recording the subjects of concern; do not overgeneralize those comments into a collective institutional action. For a numbered motion with named mover, seconder, operative direction, and carried disposition, preserve those source-paired roles and status when concise; state the motion's operative direction as its object, not as an action by an unnamed staff member. Avoid ambiguous nominalizations such as 'a motion directing staff was carried' when the source gives a numbered motion and explicit mover, seconder, and carried line.";
@@ -273,10 +289,19 @@ const DOCUMENT_PACKAGE_INTERNAL_ITEM_SCOPE_RULE = "INFORMATION-PACKAGE INTERNAL 
 const MATRIX_TABLE_CELL_ASSIGNMENT_RULE = "MATRIX TABLE CELL-ASSIGNMENT RULE: In a matrix or selection sheet, names and offices in the heading row are candidate columns, not appointments to every row. A selection, membership, or assignment is supported only by an explicit mark/value in the exact row-column cell or separate prose that directly states it; a blank cell and a row's seat count do not assign anyone. Keep multi-line column headings attached to their own x-coordinate column, and do not combine adjacent names or roles merely because PDF text extraction interleaves them. Bind every mark to its own row and column; do not propagate headings or infer membership from adjacency. When PDF table layout evidence is present, use its row and column coordinates to resolve the cell. When the pairing remains unclear, report the row labels and stated seat counts or terms, and omit the assignment. A candidate that claims a person serves on, is listed for, or was selected to a row without an explicit cell mark or direct prose must be rejected.";
 const PDF_TABLE_LAYOUT_COORDINATE_RULE = "PDF TABLE LAYOUT COORDINATE RULE: Supplemental PDF layout evidence gives each word's center x and row y in PDF points. Words with near-equal x coordinates share a column, and words with near-equal y coordinates share a row. Use those coordinates to bind every table value and description to its exact row and column, not only marks in a matrix. When cells wrap across several y levels, keep each wrapped cell with the row whose other columns begin at the same row-start y, ending that row when the next row's first-column entry begins. Do not let flattened reading order transfer a vendor, amount, date, subject, or description between adjacent rows. Do not mention coordinates or extraction metadata in the summary.";
 const DOCUMENT_TABLE_ROW_ALIGNMENT_RULE = "STRUCTURED TABLE ROW-ALIGNMENT RULE: Treat each table column as a separate field. Pair a row's subject, description, date, party, status, and amount from their shared row start; in coordinate evidence, values beginning at near-equal y across the columns belong to the same row. Text wrapped onto lower lines remains within that row until the next row begins. Never transfer a vendor, amount, location, or description to an adjacent row because flattened text interleaves wrapped cells or column reading order. If coordinates clearly pair a candidate's details in one row, accept that pairing as source-supported even when neighboring rows have similar topics; do not assert the opposite row assignment. Omit a detail only when its row remains genuinely ambiguous.";
+const DOCUMENT_PARTIAL_LIST_SCOPE_RULE = "DOCUMENT PARTIAL-LIST SCOPE RULE: When a document names entries and says additional entries or details appear in another table, section, schedule, or attachment, describe the current entries as entries from that source location or as some of the named category; preserve the stated continuation when relevant. Do not imply that a non-exhaustive list is complete, and do not deny that its explicitly identified entries belong to the named category merely because more entries exist elsewhere.";
 const INFORMATION_ONLY_CORRESPONDENCE_RULE = "INFORMATION-ONLY CORRESPONDENCE RULE: when the structured agenda label identifies correspondence received and presented for information, keep the correspondence as the agenda item and distinguish it from any staff report. Describe supported councillor reactions, concerns, requests, and motions as transcript speech; do not say that a report described, presented, or reported the correspondence unless the bounded source explicitly identifies a separate report as that source. If the transcript says staff may compile answers in a report for a later meeting, describe only that future follow-up and do not recast the current correspondence as a report. Preserve the label's information-only status and do not infer that the correspondence itself was approved, adopted, or decided.";
 const STRUCTURED_DOCUMENT_TABLE_AUDIT_RULE = "HIGH-PRIORITY STRUCTURED-DOCUMENT EVIDENCE RULE: Text in a table, calendar grid, schedule, legend, or other structured document layout is literal source evidence even when it is not written as narrative prose. Validate an included claim against the exact row, column, label, value, or legend entry in the bounded excerpt; do not reject explicitly listed dates, times, meeting types, or categories solely because the source presents them in a grid or table. Preserve the source's label-to-value pairing. Do not infer a cell-to-event mapping, a specific holiday closure, or another relationship when the flattened excerpt does not make that pairing clear; omit only that ambiguous detail while accepting other explicitly paired table facts.";
+const TABLE_ONLY_DOCUMENT_FRAMING_RULE = "TABLE-ONLY DOCUMENT FRAMING: When the bounded source contains table rows, headings, and values without narrative sentences, describe only what the table or document lists, shows, records, or describes in its entries. A table can describe its subject matter without narrative sentences. Accept a concise, source-supported paraphrase of the listed subjects even when the exact umbrella noun does not appear as a row label; verify the actual row items and relationships. Treat 'the document describes' as content framing, not a claim that the meeting body presented the attachment. Do not say that the table, budget, or attachment presents, recommends, proposes, approves, or requests anything unless the source explicitly assigns that speech act to an actor or event. Do not turn a row label into a meeting action, purpose, decision, or claim that the body presented the item. Bind every value to its explicit row and heading; if the source is tabular only, omit inferred intent, purpose, cause, comparison, or outcome. Treat 'the table lists' as neutral document-content framing, not a claim that someone presented the item.";
+const DOCUMENT_CONTENT_ACTOR_RULE = "DOCUMENT CONTENT AND ACTOR BOUNDARY: A document is evidence about its contents, not an actor that performed a meeting action. Do not say that an attachment, report, budget, table, or document presented, requested, recommended, proposed, approved, or decided an action unless the literal bounded source explicitly assigns that speech act to the document. An agenda label or attachment title identifies the material, not a current meeting action: a static attachment that lists draft budget documents, figures, recommendations, or other contents does not establish that the current body presented, discussed, received, approved, adopted, or otherwise acted on that material. Assign current meeting actions only from explicit bounded transcript evidence. If an attachment reports a past action, attribute it to the stated actor and time. When a document records an action or request by a named person, party, organization, or body, preserve that actor and the source's modality; otherwise use neutral content framing such as 'the document lists', 'the report describes', or 'the budget materials include'. A heading, table-of-contents entry, summary label, or forward reference does not establish substantive details that are absent from this source excerpt.";
+const BOUNDED_SOURCE_PART_RULE = ({ partIndex, partTotal }) => `BOUNDED SOURCE PART CONTRACT: This is part ${partIndex} of ${partTotal} of a larger source. Base this summary only on the literal source excerpt for this part. Do not import facts from earlier or later pages, adjacent chunks, parent summaries, sibling summaries, filenames, or general knowledge. If this part ends before a sentence or detail is complete, omit the missing continuation; do not complete it from another part. A heading, contents entry, introductory overview, or statement that later pages will provide details identifies or announces material; it is not evidence for those absent details. If this part contains only a heading, listing, or forward reference, summarize only that supported content and do not anticipate a request, recommendation, amount, actor, action, or outcome that appears in another part.`;
+const DOCUMENT_FACT_RELATIONSHIP_SCOPE_RULE = "DOCUMENT FACT AND RELATIONSHIP SCOPE: Preserve whether the literal source presents a statement as description, benefit, possibility, forecast, request, recommendation, or approved decision. A described benefit or future effect is not automatically a formal request, recommendation, or proposal; report it as the document's description unless the source explicitly labels that speech act. Keep actions, actors, locations, causes, benefits, and periods attached only where the source explicitly links them. Adjacency, a shared topic, headings, or a location elsewhere in the same attachment do not establish that a proposal occurs at that location or that one fact causes or qualifies another. Bind every table amount to its row and explicit fiscal-period column: a document or budget title year identifies the document, not the period for a line-item amount. When title year and fiscal-period columns differ, omit the title year from item-level prose; mention it only in a separate source-identification clause if needed, without a row amount. Do not frame a row as '[fund or item] in <title year>' when stating an amount from a different fiscal-period column. For each amount, name its exact column period in the same clause; when several periods matter, state each row-and-period pairing separately. If one document gives differing totals for the same contribution or result, do not calculate, reconcile, or select one total. If the source does not clearly assign the figures to distinct scopes, omit the disputed numeric claim and retain only independently supported qualitative substance. If the period link is ambiguous, name the exact column periods or omit the year rather than attaching the title year to an amount. State separate facts independently or omit an unsupported relationship.";
+const DOCUMENT_SUBSECTION_CONTEXT_AUDIT_RULE = "DOCUMENT SUBSECTION CONTEXT AUDIT: Structured agenda metadata establishes the parent item and attachment ownership for a bounded child drawn from a longer document; output headings may carry that context without repeating it in every child summary. Do not reject a supported child summary solely because it omits the parent agenda title, attachment title, filename, or subsection heading, and do not infer that the subsection is presented as a separate report or meeting item unless the candidate explicitly misidentifies its source or scope. Treat missing repeated context as an omission, not an unsupported claim. Reject only an explicit source, item, or ownership misidentification, an unsupported action or speech act, or another concrete contradiction.";
+
 const DOCUMENT_SOURCE_AUDIT_PRIORITY_RULE = [
-  "DOCUMENT-ONLY AUDIT PRIORITY: This is static document or correspondence evidence, not a live transcript. Accept a concise candidate when each included request, actor, descriptor, date, and action is directly supported or clearly entailed by the bounded source excerpt for this unit. The separately marked AUTHORITATIVE STRUCTURED E-SCRIBE block supports exact item identity, report code and title, report-originating office or role labels, and attachment title and ownership; it does not support substantive document claims, speech, meeting actions, or outcomes. Do not reject a candidate that uses a detail from that block only as item or source identity. For an ordinary child unit, do not supply factual support from unrelated parts of a parent document, sibling summaries, other attachments, or general knowledge. In a parent overview whose GROUNDED_SOURCE is explicitly marked PARENT SOURCE EVIDENCE, the independently audited child summaries are source-derived evidence for complete parent coverage; use each child summary with its paired literal anchor and do not treat that evidence as unrelated sibling text. Grounding audits check claims the candidate makes, not whether it lists every important source detail. Do not reject a true concise claim because the candidate omits a price, deadline, appeal condition, notice period, schedule member, or other detail, even if the source calls that detail key, critical, or specific; omissions are coverage findings unless the candidate explicitly claims an exhaustive or complete account or contradicts the omitted detail. Do not reject a supported document identifier solely because capitalization or insignificant whitespace differs while its words, digits, and referent remain the same. Do not reject solely because the candidate omits another separately listed remedy, compresses an enumerated defect list into a supported umbrella, or uses 'the City' for a document-defined Respondent identified as the City. Reject a changed or contradicted claim, a date transferred to a different event, a source-type or ownership error, a claim imported from outside the bounded excerpt or its authorized child coverage, or a live-meeting speech act. If the candidate is conservative and the source supports the included claim, return grounded=true.",
+  DOCUMENT_CONTENT_ACTOR_RULE,
+  DOCUMENT_FACT_RELATIONSHIP_SCOPE_RULE,
+  "DOCUMENT-ONLY AUDIT PRIORITY: This is static document or correspondence evidence, not a live transcript. Accept a concise candidate when each included request, actor, descriptor, date, and action is directly supported or clearly entailed by the bounded source excerpt for this unit. The separately marked AUTHORITATIVE STRUCTURED E-SCRIBE block supports exact item identity, report code and title, report-originating office or role labels, and attachment title and ownership; it does not support substantive document claims, speech, meeting actions, or outcomes. For identity only, that block takes priority over a conflicting subordinate boilerplate or miscellaneous line inside an attachment; do not treat such a line as renaming the structured agenda item or attachment. Do not reject a candidate that uses a detail from that block only as item or source identity. For an ordinary child unit, do not supply factual support from unrelated parts of a parent document, sibling summaries, other attachments, or general knowledge, and do not complete a sentence cut by a part boundary. In a parent overview whose GROUNDED_SOURCE is explicitly marked PARENT SOURCE EVIDENCE, the independently audited child summaries are source-derived evidence for complete parent coverage; use each child summary with its paired literal anchor and do not treat that evidence as unrelated sibling text. Grounding audits check claims the candidate makes, not whether it lists every important source detail. Do not reject a true concise claim because the candidate omits a price, deadline, appeal condition, notice period, schedule member, or other detail, even if the source calls that detail key, critical, or specific; omissions are coverage findings unless the candidate explicitly claims an exhaustive or complete account or contradicts the omitted detail. Do not reject a supported document identifier solely because capitalization or insignificant whitespace differs while its words, digits, and referent remain the same. Do not reject solely because the candidate omits another separately listed remedy, compresses an enumerated defect list into a supported umbrella, or uses 'the City' for a document-defined Respondent identified as the City. Reject a changed or contradicted claim, a date transferred to a different event, a source-type or ownership error, a claim imported from outside the bounded excerpt or its authorized child coverage, or a live-meeting speech act. If the candidate is conservative and the source supports the included claim, return grounded=true.",
   ATTACHMENT_OWNERSHIP_AND_BOUNDARIES_RULE,
   DELEGATED_APPROVAL_REPORT_RULE,
   DOCUMENT_MINUTES_EXCHANGE_AND_MOTION_SCOPE_RULE,
@@ -289,6 +314,7 @@ const DOCUMENT_SOURCE_AUDIT_PRIORITY_RULE = [
   MATRIX_TABLE_CELL_ASSIGNMENT_RULE,
   DOCUMENT_TABLE_ROW_ALIGNMENT_RULE,
   STRUCTURED_DOCUMENT_TABLE_AUDIT_RULE,
+  TABLE_ONLY_DOCUMENT_FRAMING_RULE,
   PDF_TABLE_LAYOUT_COORDINATE_RULE,
 ].join(" ");
 const GENERAL_CONSERVATIVE_OMISSION_AUDIT_RULE = "HIGH-PRIORITY GENERAL GROUNDING RULE: Audit the claims the candidate includes, not whether it reproduces every source detail. A concise candidate may omit source-supported qualifiers, exact historical or projected time windows, one member of a list, secondary context, or a later outcome when the wording it retains remains true. For example, a source-supported request for historical and projected data remains grounded when the source gives exact past and forecast periods; those omitted qualifiers are a coverage issue, not an unsupported claim. Preserve any timing, actor, action, outcome, amount, location, and relationship that the candidate does state, and reject only wording that changes, contradicts, or materially broadens or narrows the retained claim. If the retained core claim is supported, return grounded=true even when a more complete summary could add non-contradictory detail.";
@@ -320,7 +346,7 @@ const AMENDMENT_EVIDENCE_PRIORITY_RULE = "When structured amendment evidence is 
 const AMENDMENT_SEQUENCE_REPAIR_RULE = "When the source contains a proposed amendment to a motion, later says that no amendment was made or accepted to that motion, then says the motion on the screen carried, keep the layers separate: the original motion's explicitly named document amendment may be described as carried, the proposed wording amendment to the motion was not accepted, and any later nomination or acclamation is a separate action. If the original motion explicitly contains both a document amendment and a separate appointment or nomination, preserve both source-supported actions; a repair that mentions only the document amendment is incomplete. Do not turn a whereas clause or explanatory rationale into a causal purpose such as 'to replace' or 'in place of' unless the source explicitly states that purpose; when the audit rejects that paraphrase, omit it and retain the literal appointment or nomination. A rejected causal relationship is a hard ban: do not repeat the rejected wording or a synonym such as replace, replacement, substitute, or in place of; use only the literal source-supported appointment or nomination. Use explicit document-qualified wording and never merge the rejected motion amendment with the carried original motion or with a later nomination. Do not infer the mover, seconder, recipient, or rejecting official from an agenda label, a speaker label, or a nearby name. If the source does not pair a person's name with that action in the same source sentence, use a generic motion subject. 'No amendment was made' or 'wasn't accepted' does not identify a person who declined it.";
 const ORDINAL_MOTION_SEQUENCE_RULE = "When a bounded source mentions first, second, third, next, or other ordinal motions, preserve each ordinal as a separate procedural reference. A listed or on-screen first option is not a moved first motion unless this bounded source explicitly says that first motion was moved or otherwise acted on. When the source explicitly identifies the first motion on screen and later records a matching 'I'll move' or equivalent motion for that subject, treat it as a moved first motion; a later explicit 'that motion is defeated' applies to that moved first motion. If literal motion evidence has no explicit first-motion record, never write that a first motion was moved, placed on the table, carried, defeated, or otherwise acted on. A question about one motion does not transfer its subject to another motion. Keep a motion's subject, geographic or policy scope, amendment, outcome, and vote count attached only when the same source wording pairs them; do not transfer a later motion's scope or roll-call count to an earlier motion, merge numbered motions, or infer an outcome for a motion that is only being clarified. Never turn an unnumbered or ambiguous 'on the table' phrase into a numbered first motion or attach it to a subject the source does not explicitly pair with it; omit that ambiguity, and omit the unnumbered motion from the generated prose entirely when naming it would invite an inferred first-motion label. When a roll call is explicitly on one motion, do not describe it as a vote split between alternative proposals merely because later alternatives are discussed; state the voted motion's own subject and describe later alternatives separately. If an earlier motion is carried without a spoken count, do not borrow a later count for it. When several motions occur in one bounded excerpt and the count-to-motion pairing is not unmistakable, omit vote counts entirely and report only the source-supported motion outcomes. If a source explicitly moves a second motion, later calls its question, and says that it is carried, attach that carried disposition to the second motion; keep a later third motion and its own amendment or vote separate. If the source says a separate motion to amend was carried and then says the amended motion was carried, write two distinct procedural clauses or sentences: first, the amendment motion was carried; second, after that amendment, the amended motion was carried. Never compress this into 'the third motion was amended and carried' without separately reporting the carried amendment motion. An explicit disposition such as 'that motion is defeated' controls the motion immediately under discussion even when a preceding vote count or conversational aside is noisy. A spoken roll-call sequence immediately before that disposition, such as counts of those in favour and opposed, is vote-count evidence and may be rendered numerically only when its target motion is unambiguous; preserve the count's order and labels, so 'three in favour' and 'two opposed' must not become 'three opposed to two'. Conversely, do not call a later motion pending, approved, carried, defeated, or under consideration merely because it is described as a next step, another motion, or a step two/three, or because the excerpt ends while participants ask whether another motion is needed; use neutral wording that later motions were described or omit them until their own disposition is explicitly recorded.";
 const ORDINAL_MOTION_AUDIT_PRIORITY_RULE = "For an ordinal-motion audit, align each disposition with the nearest explicitly moved motion in source order, scanning forward through intervening discussion until the next explicitly moved ordinal. A question call and carried result before the next ordinal belongs to the current motion even when the full motion wording is not repeated at the vote. When the source explicitly identifies the first motion on screen, later records a matching motion to move that subject, and then says that motion is defeated, accept concise wording that the first or initial moved motion was defeated; this is not an inference from a listed option. Do not infer a missing first motion merely because later motions are explicitly called second and third; an explicitly moved unnumbered motion remains unnumbered, and an unnumbered on-the-table status is grounded when the source states it. A current minutes receipt or approval motion followed by a carried vote is a supported action even if the same excerpt later narrates that an earlier committee item was postponed. Do not let that earlier carried minutes result overwrite a later separate motion. When the source uses a transition such as 'that is carried' for the current minutes and later says 'that motion is defeated' before introducing the next motions, these are separate dispositions: the later explicit phrase, especially after an unambiguous spoken in-favour/opposed count, is a supported defeat of the motion immediately under discussion; if the candidate reports that later motion as defeated, accept the literal phrase rather than reassigning the earlier carried result. If the source separately carries an amendment and then carries the amended motion, a grounded candidate must preserve both actions as separate procedural steps. When the source literally records a motion to amend by removing a scope, says that amendment is carried, then returns to the amended motion and says that motion is carried, wording such as 'the amendment was carried; subsequently, the amended motion was also carried' explicitly preserves those two distinct actions and must be accepted. If the source explicitly restates that the changes now relate only to the remaining scope, or says that the amendment leaves only that scope, accept that narrowed scope as grounded; do not demand that the final carried sentence repeat the entire amended subject. If an earlier 'on the table' or separate second/third motion is ambiguous, conservative omission of it is acceptable; do not demand that the summary invent an 'initial' sequence or conflate it with the later carried amendment steps. Do not substitute the earlier narrative postponement or carried result for that later defeat, and do not reject a concise summary that reports both separate actions.";
-const CURRENT_MEETING_MINUTES_ACTION_RULE = "When the current agenda item is minutes of another committee, board, or earlier meeting, treat that body as the subject of the minutes, not automatically as the body taking the current action. Narrative before the current meeting's minutes motion is content of the referenced minutes: describe it as what the minutes report, discuss, or recommend, and do not turn it into a current-meeting presentation, receipt, approval, or carried outcome. If the source explicitly records a motion to receive the current minutes, approve recommendations contained within them, and then says that motion carried, accept that exact current action; do not let a later narrative about a different earlier committee's postponed minutes negate it. A narrative statement such as 'Council postponed the earlier committee minutes in order to provide time for comment' is historical or referenced-minute content; do not apply that postponement to a later motion in the current bounded excerpt unless the same motion subject and chronology explicitly do so. When the same excerpt later says that the first motion was defeated, that explicit current motion disposition controls; do not replace it with the earlier narrative postponement. Conversely, do not treat an earlier carried receipt-and-approval motion for the current minutes as approval of a later unrelated motion. Match every disposition to the motion or item it directly follows. A handoff such as 'back to you for the minutes', 'pass it back to you', or an invitation to present them is only a transition, not a completed presentation, report-back, receipt, approval, or carried action. A qualified summary such as 'the excerpt records a handoff to the minutes without recording their presentation or approval' is grounded when no later minutes content, motion, or vote appears in the bounded span; do not reject that negative qualification merely because the handoff verb itself is explicit. Do not say the minutes were reported, reported back, presented, received, approved, or carried unless the bounded source explicitly records that action or content. For a handoff-only span with no minutes content, motion, or vote, use neutral transition wording such as 'the discussion returned to the minutes' and omit the recipient's name. Keep a carried vote attached only to the motion it directly follows. If the source says 'move the minutes', preserve that literal move action and do not upgrade it to 'approve' unless approval is explicitly stated. If the source lists minutes of one or more earlier meetings and then records a collective call for all in favour of passing those minutes followed by a carried result, treat the earlier meeting names only as the subjects being passed. Use an impersonal current-meeting construction such as 'A motion to pass the listed minutes was carried unanimously'; do not say that a referenced meeting's body passed its own minutes, and do not invent the current body's name when it is not explicitly supplied. If the source records a current-meeting motion to move, adopt, receive, or approve those minutes followed by a carried vote, attribute that disposition to the authoritative current meeting body or use neutral wording that the minutes were moved. Do not transfer the current-meeting motion to the referenced committee unless the source explicitly places the motion in that earlier meeting.";
+const CURRENT_MEETING_MINUTES_ACTION_RULE = "When the current agenda item is minutes of another committee, board, or earlier meeting, treat that body as the subject of the minutes, not automatically as the body taking the current action. Narrative before the current meeting's minutes motion is content of the referenced minutes: describe it as what the minutes report, discuss, or recommend, and do not turn it into a current-meeting presentation, receipt, approval, or carried outcome. If the source explicitly records a motion to receive the current minutes, approve recommendations contained within them, and then says that motion carried, accept that exact current action; do not let a later narrative about a different earlier committee's postponed minutes negate it. A narrative statement such as 'Council postponed the earlier committee minutes in order to provide time for comment' is historical or referenced-minute content; do not apply that postponement to a later motion in the current bounded excerpt unless the same motion subject and chronology explicitly do so. When the same excerpt later says that the first motion was defeated, that explicit current motion disposition controls; do not replace it with the earlier narrative postponement. Conversely, do not treat an earlier carried receipt-and-approval motion for the current minutes as approval of a later unrelated motion. Match every disposition to the motion or item it directly follows. A handoff such as 'back to you for the minutes', 'pass it back to you', or an invitation to present them is only a transition, not a completed presentation, report-back, receipt, approval, or carried action. A qualified summary such as 'the excerpt records a handoff to the minutes without recording their presentation or approval' is grounded when no later minutes content, motion, or vote appears in the bounded span; do not reject that negative qualification merely because the handoff verb itself is explicit. Do not say the minutes were reported, reported back, presented, received, approved, or carried unless the bounded source explicitly records that action or content. For a handoff-only span with no minutes content, motion, or vote, use neutral transition wording such as 'the discussion returned to the minutes' and omit the recipient's name. Keep a carried vote attached only to the motion it directly follows. If the source says 'move the minutes', preserve that literal move action and do not upgrade it to 'approve' unless approval is explicitly stated. If the source lists minutes of one or more earlier meetings and then records a collective call for all in favour of passing those minutes followed by a carried result, treat the earlier meeting names only as the subjects being passed. Use an impersonal current-meeting construction such as 'A motion to pass the listed minutes was carried unanimously'; do not say that a referenced meeting's body passed its own minutes, and do not invent the current body's name when it is not explicitly supplied. If the source records a current-meeting motion to move, adopt, receive, or approve those minutes followed by a carried vote, keep the explicit motion as the grammatical subject, for example 'A motion to adopt the listed minutes as printed carried.' Do not recast that sequence as 'Council adopted the minutes' or 'the minutes were adopted by Council': a named mover plus a bare 'Carried' records the motion's disposition, not a direct body actor. Name a deciding body only when the source explicitly states that it carried, adopted, or approved the motion. Do not transfer the current-meeting motion to the referenced committee unless the source explicitly places the motion in that earlier meeting." + ` ${MINUTES_MOTION_DISPOSITION_ACTOR_RULE}`;
 const MINUTES_MOTION_SCOPE_REPAIR_RULE = "When a minutes item begins with a handoff to the current labeled committee's minutes, then uses a generic phrase such as 'I'll move the minutes' or 'I'm looking for someone to move those' followed by a carried vote, preserve only that literal motion and disposition when the motion is explicitly paired with the current committee. A procedural question about whether discussion would require a closed session is still discussion of the item's status; do not describe the minutes as approved without discussion merely because no substantive amendment to their contents was debated. If the same source later switches to another named committee's minutes and the generic motion never repeats the current committee, treat the generic motion as ambiguous rather than assigning it to the current item: use a handoff-only summary for the current label and omit the generic vote. Treat the later named committee as a boundary and omit its content and receipt motion from the current item. Do not infer that a generic 'move the minutes' refers to either committee, and do not claim that the current minutes were received or approved unless those words are explicitly paired with them.";
 const CONSENT_AGENDA_SCOPE_REPAIR_RULE = "When a consent-agenda motion explicitly lists a received range and a separate recommendations-approved range with exceptions, preserve both clauses and every exception exactly as source scope. Do not narrow the receive range to the approval range, expand the approval range to the receive range, replace 'save and accept' or 'save and except' with a generic approval, or attach a later pulled-item deferral or defeat to the composite consent motion. A carried composite motion may be summarized with the two explicit ranges and exceptions; later discussion of a pulled item is a separate action and may be omitted from the parent consent-agenda summary.";
 const CURRENT_MEETING_BODY_ATTRIBUTION_RULE = "When an authoritative current meeting body is supplied and the bounded source explicitly records a current-meeting motion and vote, a generic member of that body may be used for the motion even if the transcript exposes only an internal speaker label; this is contextual body identity, not an unsupported named office. When the authoritative body label identifies a Council meeting, including labels such as 'Council Meeting - Regular', accept wording such as 'a council member moved for approval' when the source records the motion and carried vote; do not demand the literal word council in the transcript and do not reject that generic attribution as unsupported. Do not use that generic role for an incomplete fragment, a call-to-order announcement, or a question-and-answer without an explicit motion and disposition.";
@@ -353,9 +379,9 @@ const CONDITIONAL_STATEMENT_FIDELITY_RULE = "Conditional-statement fidelity rule
 const CONDITIONAL_RELATIONSHIP_AUDIT_RULE = "HIGH-PRIORITY CONDITIONAL-RELATIONSHIP RULE: when the bounded source says 'if X, Y would/could/may happen', the candidate must retain the if-condition and modal or otherwise omit that hypothetical relationship. Do not rewrite X as a current or completed fact, and do not report Y as an unconditional present action. A source sentence such as 'we have not integrated X if Y proceeds' remains conditional about Y; do not say that X is or is not integrated because Y occurred. Accept a concise conditional paraphrase or conservative omission, and reject only a claim that changes the condition, modality, chronology, or outcome.";
 const DEFERRAL_PROPOSAL_STATUS_RULE = "Deferral-proposal status rule: when the source says that an item 'could be deferred' or that a motion would be needed to defer it, do not call that a recommendation that was made, a formal motion, or a completed decision. Use 'a possible deferral was raised' or 'a speaker said deferral could be considered' and retain the future meeting date only when the source explicitly supplies it. If the source is truncated after an unfinished first-person thought, omit the missing continuation and do not upgrade the conditional proposal.";
 const LITERAL_SOURCE_PHASE_PRIORITY_RULE = "NON-NEGOTIABLE chronology rule for grounding audits: a source excerpt may contain multiple procedural phases, including a closed session, a return to open session, later questioning, and later motions. Do not treat later phase language as proof that an earlier source-stated phase did not occur. If the candidate repeats an explicit source statement such as 'In the closed session' or 'no direction was provided' at that point in the chronology, accept that literal claim as grounded even when the same excerpt later records open-session discussion, motions, votes, or adjournment on the item. A later motion or vote is separate source evidence, not a reason to call the earlier literal statement unsupported; reject only a candidate that changes the source order, denies a later explicit action, or falsely treats the phases as one undifferentiated event.";
-const SOURCE_TOPIC_RELATIONSHIP_RULE = "When one source sentence contains multiple topics linked by different verbs or a 'respecting', 'about', or similar clause, preserve each topic's relationship without changing its action, scope, causality, or ownership. A compact neutral preposition such as 'regarding' may summarize parallel source-supported topics when it does not say that one topic is a cause, property, or narrower qualifier of the other; do not reject that faithful paraphrase solely because the source uses 'respecting' or another preposition. Preserve contrast and conditional wording such as but, if, unless, would, contingent, or so that: do not convert a conditional or contrast into an unsupported before/after sequence, unconditional support, opposition, or completed outcome. Use parallel wording when needed, such as 'the source records X and separately identifies Y', and reject only a paraphrase that actually changes the relationship.";
+const SOURCE_TOPIC_RELATIONSHIP_RULE = "When one source sentence contains multiple topics linked by different verbs or a 'respecting', 'about', or similar clause, preserve each topic's relationship without changing its action, scope, causality, or ownership. A compact neutral preposition such as 'regarding' may summarize parallel source-supported topics when it does not say that one topic is a cause, property, or narrower qualifier of the other; do not reject that faithful paraphrase solely because the source uses 'respecting' or another preposition. Preserve contrast and conditional wording such as but, if, unless, would, contingent, or so that: do not convert a conditional or contrast into an unsupported before/after sequence, unconditional support, opposition, or completed outcome. When the source explicitly links a transfer of funds or resources to a recipient with a stated service, program, or beneficiary, distinguish the payer, recipient, and stated purpose or beneficiary. A paraphrase may say that the resources support the named service or beneficiary by being transferred to the named recipient; this is an explicit source relationship, not an inferred causal link. Do not conflate the recipient and beneficiary or infer downstream use or redistribution. If one role is unclear, omit it rather than reassigning it. Use parallel wording when needed, such as 'the source records X and separately identifies Y', and reject only a paraphrase that actually changes the relationship.";
 const SEPARATE_REMARKS_SCOPE_RULE = "SEPARATE-REMARKS SCOPE RULE: a long transcript window may contain several independently labeled speaker blocks, questions, answers, and adjacent topics. Do not compress facts from separate blocks into one unified 'discussion regarding X' or one causal finding when the source presents them separately. Keep independent remarks in separate neutral clauses or sentences, or omit a detail whose relationship to the other topic is not explicit. A phrase such as 'the source recorded discussion about X' is neutral record framing when the source contains a connected exchange about X; it does not by itself assert a formal meeting action. Reject only a candidate that merges distinct topics, assigns one speaker's fact to another, or turns adjacency into a causal, institutional, or procedural relationship.";
-const CAUSAL_RELATIONSHIP_AUDIT_RULE = "HIGH-PRIORITY CAUSAL-RELATIONSHIP RULE: a proposal, business case, recommendation, request, or solution may be followed or preceded by nearby benefits, consequences, costs, risks, or background topics without those details becoming its purpose, reason, motivation, or primary case. Treat adjacency, a list, and a later phrase such as 'this is the case for [subject]' as insufficient to pair the subject with a nearby benefit. Accept causal wording only when the same bounded source explicitly pairs the proposal with that cause or purpose. When that pairing is not explicit, a conservative summary may state the proposal or case and then state the separate benefit or consequence in an independent sentence, or omit the secondary detail. Do not use 'to', 'because', 'due to', 'in order to', 'so that', 'aimed at', or an equivalent purpose construction to reconnect the disputed relationship.";
+const CAUSAL_RELATIONSHIP_AUDIT_RULE = "HIGH-PRIORITY CAUSAL-RELATIONSHIP RULE: this rule concerns unstated causal links, not an explicit transfer-purpose relationship; when the source directly links transferred funds or resources, a recipient, and a stated service or beneficiary, preserve those roles under SOURCE_TOPIC_RELATIONSHIP_RULE. A proposal, business case, recommendation, request, or solution may be followed or preceded by nearby benefits, consequences, costs, risks, or background topics without those details becoming its purpose, reason, motivation, or primary case. Treat adjacency, a list, and a later phrase such as 'this is the case for [subject]' as insufficient to pair the subject with a nearby benefit. Accept causal wording only when the same bounded source explicitly pairs the proposal with that cause or purpose. When that pairing is not explicit, a conservative summary may state the proposal or case and then state the separate benefit or consequence in an independent sentence, or omit the secondary detail. Do not use 'to', 'because', 'due to', 'in order to', 'so that', 'aimed at', or an equivalent purpose construction to reconnect the disputed relationship.";
 const ORTHOGONALITY_SOURCE_WINDOW_CHARS = 3000;
 const ORTHOGONALITY_SUMMARY_WINDOW_CHARS = 1800;
 const MONTH_DATE_PATTERN = /\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2})(?:st|nd|rd|th)?(?:,|\s)\s*(\d{4})\b/giu;
@@ -369,6 +395,20 @@ function hasCollectiveMinutesMotion(label = "", source = "") {
   return /\bminutes\b/iu.test(`${String(label || "")}\n${String(source || "")}`)
     && /\ball\s+in\s+favo(?:u)?r\b[^.\n]{0,100}\b(?:those|these)\s+pass(?:ing|ed)?\b/iu.test(String(source || ""))
     && /\b(?:carried|passed)\b/iu.test(String(source || ""));
+}
+
+function hasExplicitCollectiveMinutesBylawMotion(label = "", source = "") {
+  return /\bminutes?\b/iu.test(`${String(label || "")}\n${String(source || "")}`)
+    && /\bby-law numbers?\b[\s\S]{0,1000}\bbe\s+passed\s+and\s+enacted\b/iu.test(String(source || ""))
+    && /\bcarried\b/iu.test(String(source || ""));
+}
+
+function collectiveMinutesBylawDispositionConflict(label = "", source = "", summary = "", auditFeedback = "") {
+  if (!hasExplicitCollectiveMinutesBylawMotion(label, source)
+    || !/\bby-laws?\b/iu.test(summary)) return false;
+  return /\b(?:collective|single|one)\b[\s\S]{0,180}\bmotion\b/iu.test(auditFeedback)
+    || /\bindividual\b[\s\S]{0,180}\b(?:disposition|outcome|vote|motion)\b/iu.test(auditFeedback)
+    || /\bseparate\b[\s\S]{0,180}\bby-laws?\b/iu.test(auditFeedback);
 }
 
 function isInformationOnlyCorrespondence(label = "") {
@@ -457,7 +497,11 @@ function staffRecommendationActorGroundingDefect({ sourceText = "", candidateTex
   return sourceHasStaffRecommendation && !sourceHasExplicitBodyDirection && candidateAssignsBodyDirection;
 }
 
-function unsupportedProceduralActorGroundingDefect({ sourceText = "", candidateText = "" } = {}) {
+export function shouldUseMinutesTimelineActorRepair({ sourceLabel = "", actorDefect = false } = {}) {
+  return Boolean(actorDefect) && /\bminutes?\b/iu.test(String(sourceLabel || ""));
+}
+
+function unsupportedProceduralActorGroundingPairs({ sourceText = "", candidateText = "" } = {}) {
   const source = String(sourceText || "");
   const candidate = String(candidateText || "");
   const explicitActorAction = /\b(?:the\s+)?(?<actor>chair|committee|council|board|county)(?:\s+of\s+(?:the\s+)?(?:directors?|management|trustees?|whole))?\b\s*(?:,\s*)?(?:(?:then|also|first|next|finally|formally|subsequently)\s+)?(?<namedActor>(?:\s+\p{L}[\p{L}'’.-]*){1,3})?\s*,?\s*(?<action>direct(?:ed|s|ing)?|call(?:ed|s|ing)?|order(?:ed|s|ing)?|open(?:ed|s|ing)?|close(?:d|s|ing)?|ask(?:ed|s|ing)?|tell(?:ing)?|announc(?:ed|es|ing)?|proceed(?:ed|s|ing)?)\b/giu;
@@ -474,13 +518,68 @@ function unsupportedProceduralActorGroundingDefect({ sourceText = "", candidateT
       return { actor: String(match.groups.actor || "").toLowerCase(), action };
     });
   const candidateActorActions = explicitActorActions(candidate);
-  if (!candidateActorActions.length) return false;
   // Keep actor and procedural verb in the same direct subject phrase. A broad
   // scan can cross a clause boundary and mistake “item before the council was
   // a call” for the council calling or opening the item.
   const sourceActorActions = explicitActorActions(source);
-  return candidateActorActions.some((candidateAction) => !sourceActorActions.some((sourceAction) =>
-    sourceAction.actor === candidateAction.actor && sourceAction.action === candidateAction.action));
+  const unsupportedProceduralActions = candidateActorActions
+    .filter((candidateAction) => !sourceActorActions.some((sourceAction) =>
+      sourceAction.actor === candidateAction.actor && sourceAction.action === candidateAction.action))
+    .map((pair) => ({ ...pair, kind: "procedural action" }));
+
+  const dispositionActions = "carried|carry|carries|passed|pass|passes|approved|approve|approves|adopted|adopt|adopts|defeated|defeat|defeats|rejected|reject|rejects";
+  const dispositionActors = "(?:chair|committee|council|board|county|municipality|township|town)";
+  // Do not treat phrasal movement uses such as “passed into closed session”
+  // as a governing body's disposition of a motion or resolution.
+  const explicitDispositionActor = new RegExp(
+    `\\b(?:the\\s+)?(?<actor>${dispositionActors})\\b\\s+(?:(?:then|also|unanimously|formally)\\s+){0,2}(?<action>${dispositionActions})\\b(?!\\s+(?:into|onto|through|over|out\\s+of|back\\s+into)\\b)|\\b(?<passiveAction>${dispositionActions})\\b\\s+by\\s+(?:the\\s+)?(?<passiveActor>${dispositionActors})\\b`,
+    "giu",
+  );
+  const dispositionRoot = (action) => {
+    const normalized = String(action || "").toLowerCase();
+    if (/^(?:carried|carry|carries)$/u.test(normalized)) return "carry";
+    if (/^(?:passed|pass|passes)$/u.test(normalized)) return "pass";
+    if (/^(?:approved|approve|approves)$/u.test(normalized)) return "approve";
+    if (/^(?:adopted|adopt|adopts)$/u.test(normalized)) return "adopt";
+    if (/^(?:defeated|defeat|defeats)$/u.test(normalized)) return "defeat";
+    return "reject";
+  };
+  const dispositionActorClaims = (text) => [...String(text || "").matchAll(explicitDispositionActor)]
+    .map((match) => ({
+      actor: String(match.groups?.actor || match.groups?.passiveActor || "").toLowerCase(),
+      action: dispositionRoot(match.groups?.action || match.groups?.passiveAction),
+    }));
+  const candidateDispositionClaims = dispositionActorClaims(candidate);
+  const sourceDispositionClaims = dispositionActorClaims(source);
+  const coordinatedSourceDispositionActor = new RegExp(
+    `\\b(?:the\\s+)?(?<actor>${dispositionActors})\\b[^.!?\\n]{0,120}?\\band\\s+(?:then\\s+)?(?<action>${dispositionActions})\\b`,
+    "giu",
+  );
+  sourceDispositionClaims.push(...[...source.matchAll(coordinatedSourceDispositionActor)].map((match) => ({
+    actor: String(match.groups?.actor || "").toLowerCase(),
+    action: dispositionRoot(match.groups?.action),
+  })));
+  const unsupportedDispositionActor = candidateDispositionClaims.some((candidateClaim) =>
+    !sourceDispositionClaims.some((sourceClaim) =>
+      sourceClaim.actor === candidateClaim.actor && sourceClaim.action === candidateClaim.action));
+
+  const unsupportedDispositions = unsupportedDispositionActor
+    ? candidateDispositionClaims
+      .filter((candidateClaim) => !sourceDispositionClaims.some((sourceClaim) =>
+        sourceClaim.actor === candidateClaim.actor && sourceClaim.action === candidateClaim.action))
+      .map((pair) => ({ ...pair, kind: "motion disposition" }))
+    : [];
+  const seen = new Set();
+  return [...unsupportedProceduralActions, ...unsupportedDispositions].filter((pair) => {
+    const key = `${pair.kind}:${pair.actor}:${pair.action}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function unsupportedProceduralActorGroundingDefect(options = {}) {
+  return unsupportedProceduralActorGroundingPairs(options).length > 0;
 }
 
 function negationPolarityGroundingDefect(text = "") {
@@ -812,6 +911,23 @@ function stripLeadingAgendaNumber(text = "") {
 function structuredIdentityPhrases(label = "") {
   const text = stripLeadingAgendaNumber(label);
   if (!text) return [];
+  if (/\bminutes\b/iu.test(text)) {
+    const meetingHeld = /\bmeeting\s+held\s+on\s+(.+)$/iu.exec(text);
+    if (meetingHeld) {
+      const beforeMeeting = text.slice(0, meetingHeld.index).trim().split(/\s+/u);
+      let bodyEnd = beforeMeeting.length - 1;
+      if (/^(?:committee|board|council|authority|department|administrator|manager)$/iu.test(beforeMeeting[bodyEnd] || "")) {
+        let bodyStart = bodyEnd;
+        while (
+          bodyStart > 0
+          && bodyEnd - bodyStart < 7
+          && /^\p{Lu}/u.test(beforeMeeting[bodyStart - 1])
+        ) bodyStart -= 1;
+        const body = beforeMeeting.slice(bodyStart).join(" ");
+        if (body) return [`${body} meeting held on ${normalizeText(meetingHeld[1])}`];
+      }
+    }
+  }
   const phrases = [];
   const add = (value = "") => {
     const phrase = normalizeText(value);
@@ -1076,7 +1192,19 @@ const SPELLED_NUMBER_PHRASE = new RegExp(`\\b${NUMERIC_WORD_TOKEN}(?:[ -]+(?:and
 const MIXED_MAGNITUDE_NUMBER = new RegExp(`\\b\\d+\\s+(?:hundred|thousand)(?:\\s+and\\s+(?:\\d+|${NUMERIC_WORD_TOKEN}))?\\b`, "giu");
 const NUMERIC_PLACEHOLDER_PATTERN = /\\b(?:a|an|the)\\s+(?:certain|particular|specific)\\s+(?:value|amount|number|figure|ratio|quantity|count)\\b|\\b(?:about|approximately|over|under)\\s+(?:a|an|the)\\s+(?:certain|particular|specific)\\b/iu;
 
-const NUMERIC_CONFLICT_AUDIT_PATTERN = /\b(?:numeric|number|date|year|amount|budget|expenditure|financial|ordinal|figure|value|quantity|percentage|cost)\b[\s\S]{0,120}\b(?:incorrect|wrong|mismatch|discrepanc(?:y|ies)|contradict(?:ed|s|ing|ory|ion)?|conflict(?:ed|s|ing)?|ambig(?:uous|uity)|uncertain|ASR)\b|\b(?:incorrect|wrong|mismatch|discrepanc(?:y|ies)|contradict(?:ed|s|ing|ory|ion)?|conflict(?:ed|s|ing)?|ambig(?:uous|uity)|uncertain|ASR)\b[\s\S]{0,120}\b(?:numeric|number|date|year|amount|budget|expenditure|financial|ordinal|figure|value|quantity|percentage|cost)\b/iu;
+const NUMERIC_CONFLICT_AUDIT_PATTERN = /\b(?:numeric|number|date|year|amount|budget|expenditure|financial|ordinal|figure|value|quantity|percentage|cost)\b[\s\S]{0,120}\b(?:incorrect|wrong|mismatch|discrepanc(?:y|ies)|contradict(?:ed|s|ing|ory|ion)?|conflict(?:ed|s|ing)?|conflat(?:e|es|ed|ing|ion)|ambig(?:uous|uity)|uncertain|ASR)\b|\b(?:incorrect|wrong|mismatch|discrepanc(?:y|ies)|contradict(?:ed|s|ing|ory|ion)?|conflict(?:ed|s|ing)?|conflat(?:e|es|ed|ing|ion)|ambig(?:uous|uity)|uncertain|ASR)\b[\s\S]{0,120}\b(?:numeric|number|date|year|amount|budget|expenditure|financial|ordinal|figure|value|quantity|percentage|cost)\b/iu;
+
+function numericConflictAuditFeedback(auditFeedback = "") {
+  const feedback = String(auditFeedback || "");
+  if (NUMERIC_CONFLICT_AUDIT_PATTERN.test(feedback)) return true;
+
+  const numericValues = [...feedback.matchAll(/(?:[$€£]\s*)?\d[\d,]*(?:\.\d+)?%?/gu)]
+    .map((match) => String(match[0] || "").replace(/[$€£\s,]/gu, ""))
+    .filter((value, index, values) => value && values.indexOf(value) === index);
+  const conflictCue = /\b(?:incorrect(?:ly)?|wrong(?:ly)?|mismatch(?:ed)?|discrepanc\w*|contradict\w*|conflict\w*|ambigu\w*|inconsistent)\b|\bnot\s+(?:(?:a|an|the)\s+)?(?:shared|combined|same|consistent|matching|correct|supported)\b/iu.test(feedback);
+  const comparesSourceAndCandidate = /\b(?:source|grounded|candidate|summary|claim|amount|total|figure|value|budget|cost)\b/iu.test(feedback);
+  return numericValues.length > 1 && conflictCue && comparesSourceAndCandidate;
+}
 
 function unsupportedNumericComparisonGroundingDefect(auditFeedback = "", candidateText = "") {
   const feedback = String(auditFeedback || "");
@@ -1316,11 +1444,21 @@ export async function rewriteWithoutNumericClaimsLlm({
   sourceExcerpt = "",
   llmModel = "",
   ollamaUrl = OLLAMA_URL,
+  maxAttempts = 6,
+  freshSourceOnly = false,
+  sourceExcerptCharLimit = null,
 } = {}) {
   let currentSummary = normalizeText(summary);
   let currentChapterText = normalizeText(chapterText);
-  for (let attempt = 1; attempt <= 6; attempt += 1) {
-    const freshFromSource = attempt >= 3;
+  const attemptLimit = Math.max(1, Math.min(6, Number(maxAttempts) || 6));
+  const boundedSource = String(sourceExcerpt || "");
+  const sourceLimit = Number(sourceExcerptCharLimit);
+  const hasSourceLimit = sourceExcerptCharLimit !== null && sourceExcerptCharLimit !== undefined;
+  const sourceForPrompt = hasSourceLimit && Number.isFinite(sourceLimit) && sourceLimit >= 0
+    ? boundedSource.slice(0, sourceLimit)
+    : boundedSource.slice(0, Number(process.env.AGENDA_STAGE3_SOURCE_CHARS || 16000));
+  for (let attempt = 1; attempt <= attemptLimit; attempt += 1) {
+    const freshFromSource = freshSourceOnly || attempt >= 3;
     const rejectedNumericPhrases = [...new Set([
       ...numericFidelityDefects(currentSummary),
       ...numericFidelityDefects(currentChapterText),
@@ -1332,8 +1470,10 @@ export async function rewriteWithoutNumericClaimsLlm({
       format: STAGE3_TWO_FIELD_RESPONSE_FORMAT,
       system: "You write grounded civic summaries without numeric claims. Return strict JSON only.",
       prompt: [
-        `Correction attempt ${attempt} of 6.`,
-        "Rewrite the prior generated summary and chapter text qualitatively.",
+        `Correction attempt ${attempt} of ${attemptLimit}.`,
+        freshSourceOnly
+          ? "Write fresh qualitative civic prose in both fields from the grounded source; do not revise or reuse a previous draft."
+          : "Rewrite the prior generated summary and chapter text qualitatively.",
         "Return exactly: {\"summary\":\"...\",\"chapter text\":\"...\"}.",
         "Preserve the supported civic action, discussion, decision, and outcome as complete grammatical prose.",
         "Do not write any digits, clock times, dates, quantities, percentages, currency amounts, numbered addresses, or spelled-out number phrases.",
@@ -1344,13 +1484,16 @@ export async function rewriteWithoutNumericClaimsLlm({
         attempt >= 3
           ? "Previous corrections still contained numeric language. Start both fields over as fresh qualitative civic prose; do not preserve comparisons, totals, dates, or amounts."
           : "",
+        freshSourceOnly && attempt >= 2
+          ? "The previous source-only correction still failed the no-numeric check. Regenerate both fields independently from the complete grounded source, retaining its full qualitative scope and chronology while omitting all quantitative detail."
+          : "",
         attempt >= 5
           ? "Focus only on the supported civic action and outcome. Omit every financial comparison and quantitative detail."
           : "",
         "Do not add facts. Do not mention processing, source text, or these instructions.",
         freshFromSource ? "Write fresh prose from the grounded source below. The rejected numeric draft is intentionally omitted so its malformed number phrases cannot be recopied." : `PRIOR_SUMMARY: ${currentSummary}`,
         freshFromSource ? "Omit contact information, roll-call details, addresses, dates, times, totals, amounts, and every other quantitative detail." : `PRIOR_CHAPTER_TEXT: ${currentChapterText}`,
-        freshFromSource ? `GROUNDED_SOURCE: ${String(sourceExcerpt || "").slice(0, Number(process.env.AGENDA_STAGE3_SOURCE_CHARS || 16000))}` : "The grounded source is intentionally omitted during revision. Preserve only non-numeric facts already present in the prior generated fields.",
+        freshFromSource ? `GROUNDED_SOURCE: ${sourceForPrompt}` : "The grounded source is intentionally omitted during revision. Preserve only non-numeric facts already present in the prior generated fields.",
       ].join("\n\n"),
     });
     currentSummary = normalizeText(normalizeUnambiguousSpokenNumbers(parsed?.summary || ""));
@@ -1521,6 +1664,86 @@ export async function repairFinalDownstreamNumericFidelity({
     throw new Error("stage3 retryable: final qualitative numeric repair retained quantitative claims");
   }
   return { summary: currentSummary, chapterText: currentChapterText };
+}
+
+export function buildFinalFinancialQualificationRepairPrompt({
+  attempt = 1,
+  feedback = "",
+  rejectedOutput = "",
+  label = "",
+  agendaItem = "",
+  sourceExcerpt = "",
+} = {}) {
+  const retry = Math.max(1, Math.trunc(Number(attempt) || 1));
+  return [
+    `Final financial-claim retry ${retry}: ${String(feedback || "")}`,
+    "Adjudicate the rejection against the literal grounded source before writing anything.",
+    "Start both fields over from the grounded source; do not revise or repeat the rejected draft.",
+    "For each financial table claim, bind the project identifier, item name, amount, and fiscal-period column to the same explicit source row. Never transfer an amount across adjacent rows or columns. If a row or period pairing is unclear, omit that amount rather than attaching it to another item.",
+    "Describe forecasted, projected, requested, estimated, or reported amounts with that exact status. Do not present them as approved, spent, or completed costs unless the source states that status.",
+    "Preserve exact supported amounts and the item's decision status. Do not add facts or infer a net financial direction.",
+    retry === 1
+      ? "Prefer a precise source-supported item and projected amount pairing over a broad financial label."
+      : retry === 2
+        ? "Use a conservative source attribution and omit any disputed item, amount, or period pairing."
+        : "This is the final bounded repair: omit financial claims, amounts, and financial terminology, and retain only the grounded non-financial topic, action, and decision status.",
+    `REJECTION_REASON: ${String(feedback || "")}`,
+    retry < 3 && String(rejectedOutput || "").trim()
+      ? `PRIOR_REJECTED_OUTPUT: ${String(rejectedOutput).trim()}`
+      : "Do not include or imitate any prior rejected output; write from the grounded source excerpt only.",
+    "Return exactly: {\"summary\":\"...\",\"chapter text\":\"...\",\"confidence\":0.9,\"notes\":\"\"}.",
+    `Label: ${String(label || "")}`,
+    `Agenda item: ${String(agendaItem || "")}`,
+    "Grounded source excerpt:",
+    String(sourceExcerpt || "").slice(0, Number(process.env.AGENDA_STAGE3_SOURCE_CHARS || 16000)),
+  ].join("\n\n");
+}
+
+export async function retryFinalFinancialQualification({
+  initialAudit = {},
+  candidate = {},
+  generateRepair,
+  auditCandidate,
+  unitId = "unknown",
+  maxAttempts = 3,
+} = {}) {
+  if (typeof generateRepair !== "function" || typeof auditCandidate !== "function") {
+    throw new Error("stage3 defective: final financial repair requires generation and audit functions");
+  }
+  let currentAudit = initialAudit;
+  let currentCandidate = {
+    ...candidate,
+    summary: normalizeText(candidate?.summary || ""),
+    chapterText: normalizeText(candidate?.chapterText || ""),
+  };
+  if (!currentCandidate.summary) {
+    throw new Error(`stage3 retryable: final downstream financial repair requires a non-empty generated summary for unit ${unitId}`);
+  }
+
+  const attempts = Math.max(1, Math.min(5, Math.trunc(Number(maxAttempts) || 3)));
+  for (let attempt = 1; currentAudit?.verdict !== "PASS" && attempt <= attempts; attempt += 1) {
+    const repaired = await generateRepair({
+      attempt,
+      feedback: normalizeText(currentAudit?.feedback || ""),
+      rejectedCandidate: currentCandidate,
+    });
+    const summary = normalizeText(repaired?.summary || "");
+    if (!summary) {
+      throw new Error(`stage3 retryable: final downstream financial repair produced an empty summary for unit ${unitId}`);
+    }
+    currentCandidate = {
+      ...currentCandidate,
+      ...repaired,
+      summary,
+      chapterText: normalizeText(repaired?.chapterText || ""),
+    };
+    currentAudit = await auditCandidate(currentCandidate);
+  }
+
+  if (currentAudit?.verdict !== "PASS") {
+    throw new Error(`stage3 retryable: final downstream grounding repair requires financial qualification for unit ${unitId}: ${normalizeText(currentAudit?.feedback || "financial audit did not pass")}`);
+  }
+  return { candidate: currentCandidate, audit: currentAudit };
 }
 
 function looksProceduralLabel(label = "") {
@@ -1951,12 +2174,100 @@ function assertExactGroundingSchema(grounding = {}) {
   }
 }
 
+export function resolveJsonRetryOutputTokens({ maxOutputTokens = 0, attempt = 1, error = "" } = {}) {
+  const requested = Number(maxOutputTokens);
+  if (!Number.isFinite(requested) || requested <= 0) return 0;
+  if (Number(attempt) <= 1) return Math.trunc(requested);
+
+  const ordinaryRetry = Math.max(requested + 160, requested * 2);
+  const message = String(error?.message || error);
+  const truncatedStructuredOutput = /structured_output_failed|finish_reason\s*=\s*length|increase the output budget/iu.test(message);
+  if (!truncatedStructuredOutput) return Math.min(1600, Math.trunc(ordinaryRetry));
+
+  const escalated = Math.max(ordinaryRetry, requested * (2 ** Math.max(2, Number(attempt) || 2)));
+  return Math.min(4096, Math.trunc(escalated));
+}
+
+// Providers occasionally wrap an otherwise valid structured answer in a
+// markdown fence, a short preamble, or a <think> block.  A greedy expression
+// such as /\{[\s\S]*\}/ can then select unrelated braces and reject the valid
+// object.  Recover only a syntactically valid JSON object; never invent fields
+// or repair malformed JSON with a deterministic prose fallback.
+export function parseStage3JsonObject(content = "", { allowTruncatedNotes = false, allowTruncatedDiagnostics = false } = {}) {
+  let text = String(content ?? "").replace(/<think>[\s\S]*?<\/think>/giu, "").trim();
+  if (!text) return null;
+  const candidates = [text];
+  const unfenced = text.replace(/```(?:json)?/giu, "").replace(/```/gu, "").trim();
+  if (unfenced && unfenced !== text) candidates.push(unfenced);
+  const starts = [];
+  for (let index = 0; index < unfenced.length; index += 1) {
+    if (unfenced[index] === "{") starts.push(index);
+  }
+  for (const start of starts) {
+    let depth = 0;
+    let quoted = false;
+    let escaped = false;
+    for (let index = start; index < unfenced.length; index += 1) {
+      const char = unfenced[index];
+      if (quoted) {
+        if (escaped) escaped = false;
+        else if (char === "\\") escaped = true;
+        else if (char === '"') quoted = false;
+        continue;
+      }
+      if (char === '"') {
+        quoted = true;
+        continue;
+      }
+      if (char === "{") depth += 1;
+      else if (char === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          candidates.push(unfenced.slice(start, index + 1));
+          break;
+        }
+      }
+    }
+  }
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate.trim());
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+    } catch {
+      // The next bounded candidate or the normal model retry may recover it.
+    }
+  }
+  if (allowTruncatedNotes || allowTruncatedDiagnostics) {
+    // Qwen4 sometimes emits all required audit fields and then stops in the
+    // optional diagnostic notes string.  Drop only that incomplete diagnostic
+    // field; never synthesize or truncate a substantive summary field.
+    const diagnosticFields = [
+      ...(allowTruncatedNotes ? ["notes"] : []),
+      ...(allowTruncatedDiagnostics ? ["feedback"] : []),
+    ];
+    for (const field of diagnosticFields) {
+      const diagnosticMatch = unfenced.match(new RegExp(`^(\\s*\\{[\\s\\S]*?),\\s*"${field}"\\s*:\\s*"[\\s\\S]*$`, "u"));
+      if (!diagnosticMatch) continue;
+      try {
+        const parsed = JSON.parse(`${diagnosticMatch[1]} }`);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          return { ...parsed, [field]: "" };
+        }
+      } catch {
+        // Keep the ordinary bounded retry path when the substantive prefix is
+        // not independently valid JSON.
+      }
+    }
+  }
+  return null;
+}
+
 async function callOllamaJson({ ollamaUrl, llmModel, system, systemSuffix = "", appendUniversalContract = true, prompt, maxOutputTokens = 0, temperature = 0, seed = 0, format = "json" }) {
   // A scheduled report may briefly lose the LAN model while another request
   // unloads or reloads. Keep the substantive item retryable through a bounded
   // outage instead of abandoning all previously completed section work after
   // the former ~15-second retry window.
-  const maxAttempts = Math.max(1, Number.parseInt(String(process.env.AGENDA_STAGE3_OLLAMA_ATTEMPTS || "9"), 10) || 9);
+  const maxAttempts = Math.max(1, Number.parseInt(String(process.env.AGENDA_STAGE3_OLLAMA_ATTEMPTS || "12"), 10) || 12);
   // Grounded whole-item audits can include several thousand transcript words.
   // Give the local model enough time to finish them instead of repeatedly
   // aborting healthy in-flight generations at the short-request threshold.
@@ -1981,17 +2292,31 @@ async function callOllamaJson({ ollamaUrl, llmModel, system, systemSuffix = "", 
             : lastMalformedContent
               ? "The previous response was oversized or truncated. Discard it completely and regenerate a concise object from the grounded prompt; do not copy any source text into a field."
               : "",
+          /"summary"\s*:\s*"[^"]*$/u.test(lastMalformedContent)
+            ? "The previous response stopped inside the summary string. Return a short complete summary of no more than 60 words, a chapter text of 4-8 words, and an empty notes string before closing the JSON object."
+            : "",
         ].filter(Boolean).join("\n")
         : "";
+      const injectedTransport = globalThis.fetch !== MANAGED_DEFAULT_FETCH;
+      // Qwen4 can occasionally stop early while decoding a nested provider
+      // JSON schema, leaving a quoted field unterminated even though the
+      // transport reports finish_reason=stop.  Keep the first attempt fully
+      // schema-constrained, then use the provider's simpler JSON-object mode
+      // for bounded retries; the caller still validates the returned fields
+      // and grounding, so this changes transport robustness rather than
+      // allowing unvalidated prose through.
+      const retryFormat = attempt > 1 && format && typeof format === "object" ? "json" : format;
       const payload = await requestManagedOllamaChat({
         model: llmModel,
         ollamaUrl,
         managerUrl: process.env.PYA_GPU_HOUSEKEEPER_URL || "",
+        fetchImpl: globalThis.fetch,
+        ...(injectedTransport ? { env: { ...process.env, PYA_TEXT_BACKEND: "ollama" } } : {}),
         messages: [
           { role: "system", content: [system, appendUniversalContract ? UNIVERSAL_BOUNDED_SOURCE_PROSE_RULE : "", appendUniversalContract ? BOUNDED_SPEECH_ACT_COMPLETION_RULE : "", appendUniversalContract ? VOTE_STRENGTH_FIDELITY_RULE : "", appendUniversalContract ? UNANSWERED_PROCEDURAL_QUESTION_RULE : "", appendUniversalContract ? PRESENTATION_RECOGNITION_ATTRIBUTION_RULE : "", appendUniversalContract ? SEPARATE_MEETING_HANDOFF_RULE : "", appendUniversalContract ? GROUPED_EVENT_CATEGORY_RULE : "", appendUniversalContract ? FAILED_AMENDMENT_REVERSION_RULE : "", appendUniversalContract ? SOURCE_ACTION_EVENT_BINDING_RULE : "", appendUniversalContract ? MOTION_AMENDMENT_LAYER_OWNERSHIP_RULE : "", systemSuffix].filter(Boolean).join("\n") },
           { role: "user", content: `${prompt}${retryJsonLine}` },
         ],
-        format,
+        format: retryFormat,
         think: false,
         keepAlive: 300,
         options: {
@@ -2003,25 +2328,25 @@ async function callOllamaJson({ ollamaUrl, llmModel, system, systemSuffix = "", 
             : {}),
           ...(Number(maxOutputTokens) > 0
             ? { num_predict: attempt > 1
-              ? Math.min(1600, Math.max(Number(maxOutputTokens) + 160, Number(maxOutputTokens) * 2))
+              ? resolveJsonRetryOutputTokens({ maxOutputTokens, attempt, error: lastErr })
               : Number(maxOutputTokens) }
             : {}),
         },
         timeoutMs,
       });
-      const content = String(payload?.message?.content || payload?.response || "").trim();
-      try { return JSON.parse(content); } catch {}
-      const m = content.match(/\{[\s\S]*\}/u);
-      if (!m) {
+      const rawContent = payload?.message?.content ?? payload?.response ?? "";
+      const content = Array.isArray(rawContent)
+        ? rawContent.map((part) => typeof part === "string" ? part : part?.text || part?.content || "").join("").trim()
+        : String(rawContent).trim();
+      const parsed = parseStage3JsonObject(content, {
+        allowTruncatedNotes: Boolean(format && typeof format === "object" && format.properties?.notes),
+        allowTruncatedDiagnostics: format === "json",
+      });
+      if (!parsed) {
         lastMalformedContent = content;
         throw new Error("unparseable-json");
       }
-      lastMalformedContent = m[0];
-      try {
-        return JSON.parse(m[0]);
-      } catch (error) {
-        throw new Error(`malformed-json: ${String(error?.message || error)}`);
-      }
+      return parsed;
     } catch (err) {
       lastErr = err;
       const msg = String(err?.message || err).toLowerCase();
@@ -2030,6 +2355,10 @@ async function callOllamaJson({ ollamaUrl, llmModel, system, systemSuffix = "", 
       const waitMs = baseDelayMs * attempt;
       await new Promise((r) => setTimeout(r, waitMs));
     }
+  }
+  if (lastErr && lastMalformedContent) {
+    const diagnostic = lastMalformedContent.replace(/\s+/gu, " ").slice(0, 320);
+    throw new Error(`${String(lastErr?.message || lastErr)}; last malformed response: ${diagnostic}`);
   }
   throw lastErr || new Error("ollama fetch failed");
 }
@@ -2052,6 +2381,7 @@ export async function auditCausalRelationshipLlm({
       "Inspect each proposal, business case, recommendation, request, or solution purpose/reason/motivation relationship in CANDIDATE_SUMMARY.",
       "Return grounded=true when every retained causal relationship is explicitly paired in the same bounded source sentence or an unmistakably paired source clause. Return grounded=true when the candidate contains no causal relationship to audit.",
       "Return grounded=false when a candidate joins a proposal to a nearby benefit, consequence, cost, risk, or background topic merely because the source lists or places them nearby. A phrase such as 'this is the case for [subject]' does not make an adjacent benefit the case's purpose. Do not infer a relationship from chronology, adjacency, a list, or a shared speaker label.",
+      SOURCE_TOPIC_RELATIONSHIP_RULE,
       CAUSAL_RELATIONSHIP_AUDIT_RULE,
       "List only unsupported causal relationships. Do not reject a candidate for omitting a separate benefit or for using two independent source-supported sentences.",
       `AGENDA_LABEL: ${String(label || "").trim() || "(none)"}`,
@@ -2086,6 +2416,7 @@ export async function auditGroundedSummaryLlm({
   amendmentEvidence = null,
   speakerHandoffEvidence = null,
   documentSourceOnly = false,
+  agendaPackageSourceOnly = false,
   numericConflictRepairActive = false,
   deferralObjectRepairActive = false,
 } = {}) {
@@ -2095,14 +2426,18 @@ export async function auditGroundedSummaryLlm({
   const parsed = await callOllamaJson({
     ollamaUrl,
     llmModel,
-    maxOutputTokens: 420,
+    maxOutputTokens: 1200,
     temperature: 0,
     format: STAGE3_GROUNDING_AUDIT_RESPONSE_FORMAT,
-    system: "Audit one generated civic summary against its bounded transcript source. Return strict JSON only.",
+    system: "Audit one generated civic summary against its bounded literal source. Return strict JSON only.",
     prompt: [
       "Check every concrete claim in CANDIDATE_SUMMARY against the literal GROUNDED_SOURCE.",
+      agendaPackageSourceOnly ? AGENDA_PACKAGE_AUDIT_RULE : "",
       "Return grounded=true when every retained claim in the candidate's topics, actions, outcomes, institutional subject, timing, amounts, locations, and relationships is stated or clearly entailed by the grounded source. This is an included-claim audit, not a completeness test: omission of secondary context, a supporting qualifier, or one related source detail is acceptable when the retained claim remains true and does not imply a different fact.",
+      documentSourceOnly ? DOCUMENT_SUBSECTION_CONTEXT_AUDIT_RULE : "",
       LITERAL_SOURCE_CLAIM_CHECK_RULE,
+      /\bminutes?\b/iu.test(label + " " + auditSourceExcerpt) ? MINUTES_ATTENDANCE_AND_VOTE_AUDIT_RULE : "",
+      /\bminutes?\b/iu.test(label + " " + auditSourceExcerpt) ? MINUTES_REPORT_OUT_AND_COLLECTIVE_DISPOSITION_RULE : "",
       MOTION_SUMMARY_DETAIL_OMISSION_AUDIT_RULE,
       RECOMMENDATION_ACTOR_BINDING_RULE,
       CONVERSATIONAL_RESTART_EVIDENCE_RULE,
@@ -2310,6 +2645,7 @@ export async function adjudicateGroundedSummaryLlm({
   amendmentEvidence = null,
   speakerHandoffEvidence = null,
   documentSourceOnly = false,
+  agendaPackageSourceOnly = false,
   numericConflictRepairActive = false,
   deferralObjectRepairActive = false,
 } = {}) {
@@ -2325,8 +2661,11 @@ export async function adjudicateGroundedSummaryLlm({
     system: "Adjudicate a disputed civic-summary grounding audit against literal source evidence. Return strict JSON only.",
     prompt: [
       "The prior audit is only an allegation and may be wrong. Recheck every alleged defect against the literal GROUNDED_SOURCE before discarding the candidate.",
+      agendaPackageSourceOnly ? AGENDA_PACKAGE_AUDIT_RULE : "",
       "Return grounded=true when the candidate is fully supported by the source, including faithful paraphrase, ordinary compression, or an authoritative agenda identity/category term that is also present in the label or source.",
       LITERAL_SOURCE_CLAIM_CHECK_RULE,
+      /\bminutes?\b/iu.test(label + " " + auditSourceExcerpt) ? MINUTES_ATTENDANCE_AND_VOTE_AUDIT_RULE : "",
+      /\bminutes?\b/iu.test(label + " " + auditSourceExcerpt) ? MINUTES_REPORT_OUT_AND_COLLECTIVE_DISPOSITION_RULE : "",
       RECOMMENDATION_ACTOR_BINDING_RULE,
       CONVERSATIONAL_RESTART_EVIDENCE_RULE,
       AGENDA_LABEL_PROVENANCE_RULE,
@@ -2445,6 +2784,7 @@ export async function confirmLiteralGroundingLlm({
   amendmentEvidence = null,
   speakerHandoffEvidence = null,
   documentSourceOnly = false,
+  agendaPackageSourceOnly = false,
   numericConflictRepairActive = false,
   deferralObjectRepairActive = false,
 } = {}) {
@@ -2458,7 +2798,10 @@ export async function confirmLiteralGroundingLlm({
     system: "Perform one final literal-source claim check for a civic summary. Return strict JSON only.",
     prompt: [
       "Do not trust prior audit allegations or acceptance notes. Independently compare every concrete claim in CANDIDATE_SUMMARY directly with GROUNDED_SOURCE; use prior results only to identify disputed claims for rechecking.",
+      agendaPackageSourceOnly ? AGENDA_PACKAGE_AUDIT_RULE : "",
       "Return grounded=true when every concrete claim in the candidate is explicitly stated or is an ordinary faithful paraphrase of the source. Exact names, list members, approvals, and source-stated alternatives are grounded when they appear in the source, even if they are near other actions.",
+      /\bminutes?\b/iu.test(label + " " + String(sourceExcerpt || "")) ? MINUTES_ATTENDANCE_AND_VOTE_AUDIT_RULE : "",
+      /\bminutes?\b/iu.test(label + " " + String(sourceExcerpt || "")) ? MINUTES_REPORT_OUT_AND_COLLECTIVE_DISPOSITION_RULE : "",
       "Return grounded=false only for a claim that is absent, contradicted, or changes the source's actor, action, outcome, timing, amount, location, or relationship. Do not reject a claim for style, generic framing, conservative omission, or because the source uses a different but equivalent grammatical subject.",
       "If prior audit notes say a candidate claim is supported or cite facts that support it, check those facts against the candidate and the complete source. Never list that same verified claim as unsupported; return false only for any separate claim that remains absent or contradicted.",
       "When the transcript explicitly says items are listed for approval on tonight's agenda, that statement itself supports describing them as listed for approval; keep the listing separate from any later motion or vote disposition.",
@@ -2561,6 +2904,7 @@ export async function verifyCandidateClaimsWithLiteralEvidenceLlm({
   sourceExcerpt = "",
   sourceExcerptCharLimit = null,
   documentSourceOnly = false,
+  agendaPackageSourceOnly = false,
   llmModel,
   ollamaUrl,
 } = {}) {
@@ -2575,14 +2919,18 @@ export async function verifyCandidateClaimsWithLiteralEvidenceLlm({
       "Return one entry for each claim, up to 16. Do not merge claims so a supported detail hides an unsupported one, and do not omit a claim because it is conservative or familiar.",
       "Treat the grammatical subject and actor of each sentence as a factual claim: evidence naming the Warden does not support wording that says Council members acted, and evidence for an action by one person does not support assigning it to another. Treat temporal words such as before, after, then, first, and later as claims too; cite source evidence that supports the event order, not just the events individually.",
       "For each entry, set grounded=true only when the claim is explicitly stated or is a faithful paraphrase of GROUNDED_SOURCE. Include one or more exact contiguous evidence quotes from GROUNDED_SOURCE that directly support the claim, with separate quotes for separate source passages and in source order. Quote source words verbatim apart from speaker identifiers and surrounding punctuation.",
+      /\bminutes?\b/iu.test(label + " " + auditSourceExcerpt) ? MINUTES_ATTENDANCE_AND_VOTE_AUDIT_RULE : "",
+      /\bminutes?\b/iu.test(label + " " + auditSourceExcerpt) ? MINUTES_REPORT_OUT_AND_COLLECTIVE_DISPOSITION_RULE : "",
       "For a motion outcome, include the source lines that introduce the motion and record its immediate vote/disposition when those facts appear in separate utterances. For a sentence combining distinct meeting events, cite one exact quote per event and keep those quotes in chronological order. Do not require one quote to span unrelated intervening transcript material.",
       "This verifier runs independently of prior audit prose. Check every candidate claim against GROUNDED_SOURCE directly, without inheriting allegations, explanations, or conclusions from another audit.",
+      agendaPackageSourceOnly ? AGENDA_PACKAGE_AUDIT_RULE : "",
       parentAuditedChildEvidence ? PARENT_AUDITED_CHILD_EVIDENCE_RULE : "",
       parentAuditedChildEvidence
         ? "For a parent summary claim, an exact quote from compact audited child coverage may serve as source-derived evidence. Quote the child coverage verbatim when it directly supports the claim; do not require the same paraphrase to appear in an abbreviated literal source anchor. Mark a claim unsupported only when neither audited child coverage nor the supplied source evidence supports it."
         : "",
       "Return evidence as an array of exact source quote strings. If no exact source quote directly supports a claim, set grounded=false and put the closest contradicting or insufficient source phrase in that array. Agenda identity alone cannot prove an action, actor, or outcome. A transcript's explicit statement that items are listed for approval on tonight's agenda directly supports that listing, but not a separate motion or vote.",
       LITERAL_SOURCE_CLAIM_CHECK_RULE,
+      SOURCE_TOPIC_RELATIONSHIP_RULE,
       documentMinutesSource ? DOCUMENT_MINUTES_EXCHANGE_AND_MOTION_SCOPE_RULE : "",
       AGENDA_LABEL_PROVENANCE_RULE,
       STRUCTURED_TRANSCRIPT_ENTITY_IDENTITY_RULE,
@@ -2926,6 +3274,53 @@ async function auditOrdinalMotionSequenceLlm({
   };
 }
 
+async function confirmMeetingMinutesTimelineGroundingLlm({
+  label = "",
+  summary = "",
+  sourceExcerpt = "",
+  sourceExcerptCharLimit = null,
+  llmModel,
+  ollamaUrl,
+} = {}) {
+  const parsed = await callOllamaJson({
+    ollamaUrl,
+    llmModel,
+    maxOutputTokens: 420,
+    temperature: 0,
+    format: STAGE3_GROUNDING_AUDIT_RESPONSE_FORMAT,
+    system: "Resolve a disputed grounding check for meeting minutes by reading attendance and motion events in chronology. Return strict JSON only.",
+    prompt: [
+      "Independently verify every factual claim in CANDIDATE_SUMMARY against the complete literal GROUNDED_SOURCE. Prior audit allegations are not evidence; accept a claim only when the source supports its actor, event, phase, action, outcome, and relationship.",
+      MINUTES_ATTENDANCE_AND_VOTE_AUDIT_RULE,
+      MINUTES_REPORT_OUT_AND_COLLECTIVE_DISPOSITION_RULE,
+      MINUTES_DOCUMENT_MOTION_SUBJECT_RULE,
+      "An attendance roster and a later narrative exception are not contradictory: an explicit sentence immediately following the call-to-order record defines who was present at that time, even when that person appears under MEMBERS PRESENT. A later report-out exception defines attendance upon return to open session. A sentence saying that a member joined during closed session corroborates that person's earlier absence and later attendance; it does not rewrite the roster into whole-meeting presence.",
+      "Apply the literal call-to-order exception exactly: when the minutes say all listed members or staff were present except a named person, that person was absent at that phase even if also listed under MEMBERS PRESENT. A later statement that the person joined during closed session confirms, rather than contradicts, that timeline.",
+      "Do not reject a phase-qualified absence or presence claim by citing only the roster when a later source sentence explicitly qualifies that phase. Check the exact person and exact phase in the candidate against the nearest corresponding narrative statement.",
+      "Keep the motion sequence distinct: if the source lists a mover and seconder, then says 'Prior to a vote on the motion' a recorded vote was requested, the request followed motion introduction and preceded the vote. That phrase does not place the request before the motion was introduced. When a motion would move Council into closed session, a request before its vote also precedes the transition into closed session. If the candidate claims the request preceded motion introduction, reject that claim; do not make that inference from 'prior to a vote'.",
+      "Treat ordinary paraphrases of a motion to move into closed session, such as a motion to enter closed session, as the same source-stated transition when the candidate preserves the motion's subject and outcome. Do not claim that this wording changes the motion type.",
+      "When the minutes explicitly record a moved motion and the immediately following bare disposition 'Carried', bind that disposition to the motion or resolution as its grammatical subject. A roster, a body named in the motion text, or a separate body transition does not establish the body as the carried action's actor; name a deciding body only when the source directly pairs it with that outcome.",
+      "A body named as the requested actor inside a motion's 'THAT' clause is not the actor of the bare 'Carried' result. Keep the requested action inside the motion and do not say that the body carried the motion or completed the requested action.",
+      "When the motion itself says 'THAT [a by-law, document, or proposal] be passed, approved, or adopted' and a bare 'Carried' follows, retain the motion or its named object as the grammatical subject. Do not rewrite it as '[the body] passed, approved, or adopted [the object]' merely because the deciding body's identity is known elsewhere.",
+      "Keep a body's procedural transition separate from a neighboring motion disposition. If the source says Council moved into closed session and separately says that the resolution was carried, those are separate events. A phrasal use such as 'passed into closed session' describes entry and can paraphrase 'moved into closed session'; do not interpret it as the disposition of the resolution. A lexical actor-action screen is a prompt to recheck the complete source, but accept a paraphrase that preserves the source's actor, action, and subject relationship.",
+      "For a recorded vote, verify an aggregate tally against the explicit narrative tally tied to that motion. Do not recalculate flattened table marks. Accept a named voter assignment only when the source layout unambiguously pairs the name and vote column; otherwise that assignment is unsupported.",
+      "Return grounded=true only if every factual claim in the candidate is supported after this chronological check. Return grounded=false for any separate unsupported claim that remains; do not fail the whole candidate for a paraphrase or phase attribution that the literal source directly supports.",
+      "Return at most three short unsupported claims and notes of at most 25 words. Do not include analysis or quoted passages.",
+      "Return exactly one JSON object with grounded, unsupported claims, and notes.",
+      `AGENDA_LABEL: ${String(label || "").trim() || "(none)"}`,
+      `CANDIDATE_SUMMARY: ${String(summary || "").trim()}`,
+      `GROUNDED_SOURCE: ${stripTranscriptSpeakerIdentifiers(sourceExcerpt).slice(0, groundedSourcePromptLimit(sourceExcerptCharLimit))}`,
+    ].filter(Boolean).join("\n\n"),
+  });
+  return {
+    grounded: parsed?.grounded === true,
+    unsupportedClaims: Array.isArray(parsed?.["unsupported claims"])
+      ? parsed["unsupported claims"].map((value) => normalizeText(value)).filter(Boolean).slice(0, 8)
+      : [],
+    notes: normalizeText(parsed?.notes || ""),
+  };
+}
+
 async function auditAndAdjudicateGroundedSummaryCore({
   label,
   summary,
@@ -2939,17 +3334,46 @@ async function auditAndAdjudicateGroundedSummaryCore({
   amendmentEvidence = null,
   speakerHandoffEvidence = null,
   documentSourceOnly = false,
+  agendaPackageSourceOnly = false,
   numericConflictRepairActive = false,
   deferralObjectRepairActive = false,
 }) {
-  if (unsupportedProceduralActorGroundingDefect({
+  const unsupportedProceduralActorPairs = unsupportedProceduralActorGroundingPairs({
     sourceText: actorSourceExcerpt,
     candidateText: summary,
-  })) {
+  });
+  // Attachment prose can name an institution inside a longer relationship
+  // (for example, a council acting for a town). Let the full document audit
+  // resolve those links; keep the stricter local screen for live procedural
+  // summaries and the chronology-specific minutes tie-breaker.
+  const enforceProceduralActorScreen = !documentSourceOnly
+    || agendaPackageSourceOnly
+    || /\bminutes?\b/iu.test(label);
+  if (unsupportedProceduralActorPairs.length && enforceProceduralActorScreen) {
+    if (/\bminutes?\b/iu.test(label)) {
+      const minutesTimelineTieBreaker = await confirmMeetingMinutesTimelineGroundingLlm({
+        label,
+        summary,
+        sourceExcerpt,
+        sourceExcerptCharLimit,
+        llmModel,
+        ollamaUrl,
+      });
+      if (minutesTimelineTieBreaker.grounded) {
+        return {
+          grounded: true,
+          unsupportedClaims: [],
+          notes: `minutes chronology literal tie-breaker accepted the procedural actor/action pairing${minutesTimelineTieBreaker.notes ? `: ${minutesTimelineTieBreaker.notes}` : ""}`,
+        };
+      }
+    }
     return {
       grounded: false,
       unsupportedClaims: ["the candidate assigns a procedural announcement or transition to an unsupported chair or body actor"],
-      notes: "Use impersonal transition wording unless the source explicitly pairs the actor with that procedural action.",
+      notes: [
+        "Use impersonal transition wording unless the source explicitly pairs the actor with that procedural action.",
+        `Structured actor/action screen: ${unsupportedProceduralActorPairs.map(({ kind, actor, action }) => `${kind}: candidate ${actor}/${action} pair is not explicit in the bounded source`).join("; ")}`,
+      ].join(" "),
     };
   }
   if (staffRecommendationActorGroundingDefect({
@@ -2985,6 +3409,7 @@ async function auditAndAdjudicateGroundedSummaryCore({
       amendmentEvidence,
       speakerHandoffEvidence,
       documentSourceOnly,
+      agendaPackageSourceOnly,
       numericConflictRepairActive,
       deferralObjectRepairActive,
     });
@@ -3020,6 +3445,7 @@ async function auditAndAdjudicateGroundedSummaryCore({
       amendmentEvidence,
       speakerHandoffEvidence,
       documentSourceOnly,
+      agendaPackageSourceOnly,
       numericConflictRepairActive,
       deferralObjectRepairActive,
     });
@@ -3045,6 +3471,7 @@ async function auditAndAdjudicateGroundedSummaryCore({
     amendmentEvidence,
     speakerHandoffEvidence,
     documentSourceOnly,
+    agendaPackageSourceOnly,
     numericConflictRepairActive,
     deferralObjectRepairActive,
   });
@@ -3063,6 +3490,7 @@ async function auditAndAdjudicateGroundedSummaryCore({
       sourceExcerpt,
       sourceExcerptCharLimit,
       documentSourceOnly,
+      agendaPackageSourceOnly,
       llmModel,
       ollamaUrl,
     });
@@ -3103,6 +3531,23 @@ async function auditAndAdjudicateGroundedSummaryCore({
         grounded: true,
         unsupportedClaims: [],
         notes: `motion-sequence literal tie-breaker accepted the candidate${ordinalTieBreaker.notes ? `: ${ordinalTieBreaker.notes}` : ""}`,
+      };
+    }
+  }
+  if (/\bminutes?\b/iu.test(label)) {
+    const minutesTimelineTieBreaker = await confirmMeetingMinutesTimelineGroundingLlm({
+      label,
+      summary,
+      sourceExcerpt,
+      sourceExcerptCharLimit,
+      llmModel,
+      ollamaUrl,
+    });
+    if (minutesTimelineTieBreaker.grounded) {
+      return {
+        grounded: true,
+        unsupportedClaims: [],
+        notes: `minutes chronology literal tie-breaker accepted the candidate${minutesTimelineTieBreaker.notes ? `: ${minutesTimelineTieBreaker.notes}` : ""}`,
       };
     }
   }
@@ -3200,6 +3645,7 @@ export async function summarizeGroundedUnit({
   const literalTranscriptSourceExcerpt = String(
     unit?.["semantic grounding source excerpt"] || unit?.["source excerpt"] || "",
   );
+  const agendaPackageSourceOnly = String(unit?.["source kind"] || "").trim() === "agenda-package";
   const authoritativeStructuredAgendaSourceExcerpt = String(
     unit?.["authoritative structured agenda source excerpt"] || "",
   ).trim();
@@ -3216,6 +3662,15 @@ export async function summarizeGroundedUnit({
       literalTranscriptSourceExcerpt,
     ].join("\n\n")
     : literalTranscriptSourceExcerpt;
+  // The chapter splitter may use the available model context (rather than the
+  // legacy 16k audit default) for long attachment tables. Ground every child
+  // against its complete bounded window; otherwise a valid amount near the
+  // end of a table can look unsupported simply because the audit saw only the
+  // first 16k characters.
+  const unitGroundingSourceExcerptLimit = Math.max(
+    sourceExcerptLimit,
+    semanticGroundingSourceExcerpt.length,
+  );
   let completeBoundedSourceForSpeakerRepair = false;
   const literalActorSourceExcerpt = String(
     !isChild
@@ -3225,19 +3680,23 @@ export async function summarizeGroundedUnit({
   const auditAndAdjudicateGroundedSummary = (options = {}) => auditAndAdjudicateGroundedSummaryCore({
     ...options,
     label: documentSourceOnly ? documentLabel : options.label,
+    agendaPackageSourceOnly,
     // Parent overview evidence has already been reduced to a balanced,
     // bounded set of audited child summaries and literal anchors. Preserve
     // that entire evidence package, including its structured identity prefix,
     // instead of applying the ordinary transcript head limit a second time.
     sourceExcerptCharLimit: completeBoundedSourceForSpeakerRepair || parentOverviewGenerationContract
       ? semanticGroundingSourceExcerpt.length
-      : null,
+      : unitGroundingSourceExcerptLimit,
     actorSourceExcerpt: literalActorSourceExcerpt,
   });
   const promptLabel = isChild
     ? String(unit?.["agenda item"] || "").trim() || "(current agenda item)"
     : String(unit?.label || unit?.["agenda item"] || "").trim() || "(none)";
   const documentLabel = String(unit?.label || promptLabel).trim() || promptLabel;
+  // Child generation may use a compact item code, but repair routing still
+  // needs the full structured label to identify source-specific document types.
+  const sourceRoutingLabel = documentLabel;
   const sourceNamedSpeakerLabels = [...String(unit?.["source excerpt"] || "").matchAll(/^\s*(?!SPEAKER_[0-9A-Z]+:)([A-Z][^:\n]{1,80}):/gmu)]
     .map((match) => normalizeText(match[1] || ""))
     .filter(Boolean)
@@ -3246,6 +3705,9 @@ export async function summarizeGroundedUnit({
   const parentOverviewGenerationContract = unit?.["parent overview"] === true
     ? PARENT_OVERVIEW_GROUNDING_RULE
     : "";
+  const generationSourceExcerptLimit = unit?.["parent overview"] === true
+    ? Math.max(sourceExcerptLimit, literalTranscriptSourceExcerpt.length)
+    : sourceExcerptLimit;
   const parentLiteralSourceExcerpt = String(
     unit?.["parent literal source excerpt"] || semanticGroundingSourceExcerpt,
   );
@@ -3273,6 +3735,7 @@ export async function summarizeGroundedUnit({
   const explicitMotionAction = /\b(?:moved\s+by|seconded\s+by|motion\s+to|the\s+motion\b|approv(?:e|ed|es)\s+(?:the|this)|adopt(?:ed|s)?\s+(?:the|this)|receiv(?:e|ed|es)\s+(?:the|this)|recommend(?:ed|s|ation)\b)\b/iu.test(sourceExcerptText);
   const shortCategoryFragment = sourceExcerptText.length <= 1000
     && !hasChildChapters
+    && !agendaPackageSourceOnly
     && (
       unit?.substantive === false
       || (
@@ -3282,22 +3745,23 @@ export async function summarizeGroundedUnit({
       )
     );
   const minutesHandoffOnly = budget.procedural
-    && /\bminutes\b/iu.test(promptLabel)
+    && /\bminutes\b/iu.test(sourceRoutingLabel)
     && /\b(?:pass|hand)\w*\s+(?:it\s+|them\s+)?back\s+to\b|\bback\s+to\s+you\b/iu.test(String(unit?.["source excerpt"] || ""))
     && !/\b(?:motion|moved|move|vote|carried|approved|adopt(?:ed)?|receiv(?:e|ed)|recommend(?:ed|s)?)\b/iu.test(String(unit?.["source excerpt"] || ""));
   const minutesMotionSource = String(unit?.["source excerpt"] || "");
+  const meetingMinutesSource = /\bminutes\b/iu.test(sourceRoutingLabel);
   const collectiveMinutesUnanimityExplicit = /\bcarried\s+unanimously\b/iu.test(minutesMotionSource);
-  const closedMinutesProcedureOnly = /\bminutes\b/iu.test(promptLabel)
+  const closedMinutesProcedureOnly = /\bminutes\b/iu.test(sourceRoutingLabel)
     && /\bclosed\s+session\b[\s\S]{0,260}\bopen\s+agenda\b/iu.test(minutesMotionSource)
     && /\b(?:seeing\s+none|looking\s+for\s+someone\s+to\s+move)\b/iu.test(minutesMotionSource);
-  const minutesMotionScopeOnly = /\bminutes\b/iu.test(promptLabel)
+  const minutesMotionScopeOnly = /\bminutes\b/iu.test(sourceRoutingLabel)
     && (
       ( /\b(?:back|pass|hand)\w*\s+(?:it\s+|them\s+)?(?:back\s+)?to\b[^.\n]{0,160}\bminutes\b/iu.test(minutesMotionSource)
         && /\b(?:I['’]ll|I\s+will)\s+move\s+the\s+minutes\b/iu.test(minutesMotionSource) )
       || /\b(?:looking\s+for|ask(?:ing)?\s+for)\s+(?:someone|a\s+member)\s+to\s+move\s+(?:those|the\s+minutes)\b/iu.test(minutesMotionSource)
     )
     && /\b(?:all\s+in\s+favour|that['’]?s\s+carried|carried)\b/iu.test(minutesMotionSource);
-  const collectiveMinutesMotionOnly = hasCollectiveMinutesMotion(promptLabel, minutesMotionSource);
+  const collectiveMinutesMotionOnly = hasCollectiveMinutesMotion(sourceRoutingLabel, minutesMotionSource);
   const consentAgendaScopeOnly = /\bconsent\s+agenda\b/iu.test(`${promptLabel}\n${String(unit?.["source excerpt"] || "")}`)
     && /\b(?:receives?|approves?)\s+items?\s+[0-9]+[A-Z]?\s+to\s+[0-9]+[A-Z]?\b/iu.test(String(unit?.["source excerpt"] || ""))
     && /\bsave\s+and\s+(?:accept|except)\b/iu.test(String(unit?.["source excerpt"] || ""))
@@ -3404,19 +3868,33 @@ export async function summarizeGroundedUnit({
     String(unit?.["attribution source excerpt"] || ""),
   ].filter(Boolean).join("\n\n");
   const structuredAttachmentTitle = String(unit?.["structured attachment title"] || "").trim();
-  const documentSourceOnly = !/^\s*SPEAKER_[0-9A-Z]+\s*:/imu.test(rawGroundedSource)
-    && (Boolean(structuredAttachmentTitle)
+  const documentSourceOnly = agendaPackageSourceOnly
+    || (!/^\s*SPEAKER_[0-9A-Z]+\s*:/imu.test(rawGroundedSource)
+    && (String(unit?.["source kind"] || "") === "attachment-backed"
+      || Boolean(structuredAttachmentTitle)
       || /(?:^|\n)\s*(?:Attachment|Document|Source)\s*:/imu.test(rawGroundedSource)
       || /(?:^|\n)\s*(?:Email\s+from|Received\s+email|Sent\s+email)\b/imu.test(rawGroundedSource)
       || /(?:^|\n)\s*(?:From|To|Subject)\s*:/imu.test(rawGroundedSource)
       || /\b(?:received|sent)\s+email\b/iu.test(rawGroundedSource)
       || /\b(?:external sender|customer service team)\b/iu.test(rawGroundedSource)
-      || /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/iu.test(rawGroundedSource));
+      || /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/iu.test(rawGroundedSource)));
+  const parsedPartTotal = Number.parseInt(String(unit?.["part total"] ?? "1"), 10);
+  const partTotal = Number.isInteger(parsedPartTotal) && parsedPartTotal > 1 ? parsedPartTotal : 1;
+  const parsedPartIndex = Number.parseInt(String(unit?.["part index"] ?? "1"), 10);
+  const partIndex = Math.min(partTotal, Math.max(1, Number.isInteger(parsedPartIndex) ? parsedPartIndex : 1));
+  const boundedSourcePartContract = partTotal > 1
+    ? BOUNDED_SOURCE_PART_RULE({ partIndex, partTotal })
+    : "";
   const documentOnlyGenerationContract = documentSourceOnly
     ? [
-      "DOCUMENT-ONLY GENERATION CONTRACT: this grounded unit is static attachment, document, or correspondence content. Write only neutral document prose about what the record states, reports, requires, schedules, permits, or warns. Identify an explicit sender as a party, organization, email, or correspondence source; never call that sender 'the speaker'. Never describe a live question, answer, discussion, hearing action, or meeting decision unless the document explicitly records that event. If a first-person email statement has an unclear actor, preserve it as 'the email reported' or use neutral passive wording rather than assigning it to a meeting speaker. When reduced summaries and canonical document evidence differ, trust the canonical evidence and omit the disputed detail rather than copying it. Keep each date attached to the exact event or document date stated with it; never transfer a date from one notice, upload, deadline, or email to another. For a long attachment, prefer fewer clearly grounded document facts over a broad synthesis of uncertain details.",
+      "DOCUMENT-ONLY GENERATION CONTRACT: this grounded unit is static agenda, attachment, document, or correspondence content. Write only neutral prose about what the agenda or record lists, states, reports, requires, schedules, permits, or warns. Identify an explicit sender as a party, organization, email, or correspondence source; never call that sender 'the speaker'. Never describe a live question, answer, discussion, hearing action, or meeting decision unless the source explicitly records that event. If a first-person email statement has an unclear actor, preserve it as 'the email reported' or use neutral passive wording rather than assigning it to a meeting speaker. When reduced summaries and canonical document evidence differ, trust the canonical evidence and omit the disputed detail rather than copying it. Keep each date attached to the exact event or document date stated with it; never transfer a date from one notice, upload, deadline, or email to another. For a long attachment, prefer fewer clearly grounded document facts over a broad synthesis of uncertain details.",
+      DOCUMENT_CONTENT_ACTOR_RULE,
+      DOCUMENT_FACT_RELATIONSHIP_SCOPE_RULE,
+      DOCUMENT_QUALIFIER_AND_RESOLUTION_STATUS_RULE,
+      boundedSourcePartContract,
       ATTACHMENT_OWNERSHIP_AND_BOUNDARIES_RULE,
       SOURCE_STATUS_AND_DOCUMENT_TITLE_FIDELITY_RULE,
+      STRUCTURED_TRANSCRIPT_ENTITY_IDENTITY_RULE,
       DELEGATED_APPROVAL_REPORT_RULE,
       DOCUMENT_MINUTES_EXCHANGE_AND_MOTION_SCOPE_RULE,
       MINUTES_EVENT_TIME_BINDING_RULE,
@@ -3424,7 +3902,9 @@ export async function summarizeGroundedUnit({
       DOCUMENT_PACKAGE_INTERNAL_ITEM_SCOPE_RULE,
       MATRIX_TABLE_CELL_ASSIGNMENT_RULE,
       DOCUMENT_TABLE_ROW_ALIGNMENT_RULE,
+      DOCUMENT_PARTIAL_LIST_SCOPE_RULE,
       STRUCTURED_DOCUMENT_TABLE_AUDIT_RULE,
+      TABLE_ONLY_DOCUMENT_FRAMING_RULE,
       PDF_TABLE_LAYOUT_COORDINATE_RULE,
       MINUTES_DOCUMENT_CHRONOLOGY_RULE,
       STATIC_LEGAL_DOCUMENT_CONTENT_RULE,
@@ -3449,6 +3929,7 @@ export async function summarizeGroundedUnit({
     "Grounding is authoritative. Do not invent boundaries or facts.",
     SOURCE_QUALIFIER_FIDELITY_RULE,
     documentOnlyGenerationContract,
+    boundedSourcePartContract,
     categoryFragmentLine,
     "The authoritative agenda label and item code identify the source span and may supply the identity of the item-owning committee, board, document, category, report code, project name, or named location; they are not evidence that the governing body received, acknowledged, approved, adopted, or otherwise acted on the item.",
     "You may repeat exact report-label details as document identity or title framing, including a report code, named coordinator role, report subject, or title wording such as budget amendment; do not turn that framing into a claim that the described action or outcome occurred.",
@@ -3501,11 +3982,13 @@ export async function summarizeGroundedUnit({
         ? "If the extraction contains no explicit first-motion record, do not mention a first motion or turn an unnumbered on-table phrase into one. Omit that ambiguity and continue with the explicitly numbered motion in this source span."
         : "",
     CURRENT_MEETING_MINUTES_ACTION_RULE,
+    meetingMinutesSource ? MINUTES_DOCUMENT_MOTION_SUBJECT_RULE : "",
+    meetingMinutesSource ? MINUTES_REPORT_OUT_AND_COLLECTIVE_DISPOSITION_RULE : "",
     CURRENT_MEETING_BODY_ATTRIBUTION_RULE,
     informationOnlyCorrespondenceScope ? INFORMATION_ONLY_CORRESPONDENCE_RULE : "",
     collectiveMinutesMotionOnly ? COLLECTIVE_MINUTES_MOTION_RULE : "",
     CATEGORY_ACTION_BINDING_RULE,
-    AGENDA_CATEGORY_FRAGMENT_RULE,
+    agendaPackageSourceOnly ? AGENDA_PACKAGE_PREVIEW_RULE : AGENDA_CATEGORY_FRAGMENT_RULE,
     "When the source explicitly records 'moved by myself' or a motion being moved and the bounded item is a council or committee action, use a generic attribution such as 'a council member moved' without outputting an internal speaker ID or a named office; do not infer a specific person, title, or stronger actor.",
     "Treat ambiguous procedural remarks such as 'don't need to do that' as ambiguous. Do not infer that a motion was opposed, withdrawn, rejected, carried, or abandoned, and do not infer the speaker's reason; preserve only an explicit motion status or omit the ambiguity.",
     "When an ambiguous response is the only substantive evidence in a short procedural item and no explicit disposition is recorded, summarize the listed item neutrally and say that no explicit disposition is recorded; do not restate or paraphrase the ambiguous response as a reason or decision.",
@@ -3536,7 +4019,9 @@ export async function summarizeGroundedUnit({
     "For a short procedural span, use only literal headings, questions, answers, announcements, and explicit motion status. Do not turn a heading plus a brief response into stronger procedural action or attribution than the words support.",
     "You may use structural framing such as 'the item discussed', 'the committee minutes describe', or 'the report concerns' when the authoritative label identifies that item; this framing is metadata and is not an added action or outcome.",
     "When the source explicitly says a speaker is giving remarks at a special event, saying goodbye, or saying farewell to named members, you may use farewell presentation as event framing and retain those source-listed names. Do not infer that every named person spoke, delivered a farewell speech, or received a presentation unless the source explicitly pairs that role or event with the person.",
-    "Use the grounded transcript excerpt as the sole evidence for every action, outcome, category, cause, and attribution in the generated prose.",
+    agendaPackageSourceOnly
+      ? AGENDA_PACKAGE_PREVIEW_RULE
+      : "Use the grounded transcript excerpt as the sole evidence for every action, outcome, category, cause, and attribution in the generated prose.",
     "Do not promote a staff recommendation addressed to one body into that body's completed action. If the source records a different committee or board carrying the motion, preserve that actual actor and outcome.",
     governingBody ? `Authoritative meeting body identity: ${governingBody}. Use that exact body label when naming the acting body; do not substitute another committee, council, board, or paraphrased body name.` : "",
     "If a motion is only introduced or proposed and the source excerpt does not record that it passed, do not say the body received, approved, adopted, or carried it; state that the motion was proposed or omit the outcome.",
@@ -3556,7 +4041,9 @@ export async function summarizeGroundedUnit({
     "chapter text: exactly one 4-12 word chapter-ready headline on one line. If not split, still provide a useful headline.",
     "chapter text must accurately name the distinct main point stated in summary. Never copy the source excerpt, URLs, document headings, dates, or line breaks into chapter text.",
     "chapter text must be a complete, self-contained headline; do not end with a dangling conjunction, comma, preposition, or participle such as 'while', 'and', 'including', 'utilizing', or 'arguing'. Rewrite a long headline to 4-12 complete words; a shorter complete subject-action headline may remain concise. Never truncate it mid-phrase.",
-    "Use transcript-specific nouns, actions, concerns, and outcomes from the source excerpt. Do not use agenda-label prose as a substitute for what was said.",
+    agendaPackageSourceOnly
+      ? "Use the agenda label and any supplied agenda documents to describe the listed subject. Do not invent discussion, speakers, presentation details, votes, or outcomes."
+      : "Use transcript-specific nouns, actions, concerns, and outcomes from the source excerpt. Do not use agenda-label prose as a substitute for what was said.",
     "Do not turn discussion of an alternative design or a future meeting into a deferral when the same source span later records that the active motion was carried; preserve the recorded motion outcome.",
     "When the source records a carried motion or other clear outcome within this bounded span, include that outcome when the summary budget allows; do not replace a decision with a claim that no decision occurred.",
     "If the bounded excerpt ends by handing off to another agenda item, summarize only the current item before that handoff; do not import the next item's report or facts merely because they appear in trailing boundary context.",
@@ -3609,7 +4096,7 @@ export async function summarizeGroundedUnit({
     "Do not mention internal row numbers, source-chunk timing, or processing metadata.",
     documentOnlyGenerationContract,
     "Grounded source evidence:",
-    String(literalTranscriptSourceExcerpt || unit["source excerpt"] || "").slice(0, sourceExcerptLimit),
+    String(literalTranscriptSourceExcerpt || unit["source excerpt"] || "").slice(0, generationSourceExcerptLimit),
     "END OF GROUNDED SOURCE.",
     canonicalDocumentEvidence,
     "Now return exactly one concise JSON object with only these keys: summary, chapter text, confidence, notes. Do not extract or enumerate the source document, and do not add keys such as document_type, title, date, status, or legislation.",
@@ -3659,13 +4146,21 @@ export async function summarizeGroundedUnit({
       ollamaUrl,
       llmModel,
       system: finalFreshRepair
-        ? "Write fresh source-grounded civic prose from the literal source only. Return strict JSON only."
-        : "Write source-grounded civic prose after a rejected grounding audit. Return strict JSON only.",
+        ? agendaPackageSourceOnly
+          ? "Write fresh source-grounded agenda-package prose from the supplied agenda and documents only. Return strict JSON only."
+          : "Write fresh source-grounded civic prose from the literal source only. Return strict JSON only."
+        : agendaPackageSourceOnly
+          ? "Write source-grounded agenda-package prose after a rejected grounding audit. Return strict JSON only."
+          : "Write source-grounded civic prose after a rejected grounding audit. Return strict JSON only.",
       prompt: [
       `Source-grounding repair attempt ${attempt} of 3.`,
       repairStrategy,
+      agendaPackageSourceOnly ? AGENDA_PACKAGE_PREVIEW_RULE : "",
       PROCEDURAL_FLOOR_SEQUENCE_RULE,
       SOURCE_QUALIFIER_FIDELITY_RULE,
+      documentSourceOnly
+        ? [DOCUMENT_CONTENT_ACTOR_RULE, DOCUMENT_FACT_RELATIONSHIP_SCOPE_RULE, DOCUMENT_QUALIFIER_AND_RESOLUTION_STATUS_RULE, DOCUMENT_TABLE_ROW_ALIGNMENT_RULE, PDF_TABLE_LAYOUT_COORDINATE_RULE].join(" ")
+        : "",
       PROCEDURAL_CLAIM_FIDELITY_RULE,
       authoritativeDateRepairLine,
       chairFloorRepairLine,
@@ -3764,6 +4259,11 @@ export async function summarizeGroundedUnit({
     prompt: [
       `Document-only grounding repair attempt ${attempt} of 3.`,
       "Start over from the literal bounded document excerpt below. Do not use parent context, sibling summaries, other attachments, or general knowledge as factual evidence.",
+      "A source-grounding audit checks claims the candidate makes; an omitted source detail is a coverage issue, not a false claim. If the rejection identifies compatible but less precise wording, rewrite it with the exact source qualifier. You may add a directly supported omitted detail when it makes the repair clearer, while keeping every fact within this bounded source.",
+      DOCUMENT_CONTENT_ACTOR_RULE,
+      DOCUMENT_FACT_RELATIONSHIP_SCOPE_RULE,
+      DOCUMENT_QUALIFIER_AND_RESOLUTION_STATUS_RULE,
+      boundedSourcePartContract,
       SOURCE_QUALIFIER_FIDELITY_RULE,
       DOCUMENT_SOURCE_SPEECH_ACT_RULE,
       DOCUMENT_MINUTES_EXCHANGE_AND_MOTION_SCOPE_RULE,
@@ -3773,9 +4273,11 @@ export async function summarizeGroundedUnit({
       MATRIX_TABLE_CELL_ASSIGNMENT_RULE,
       DOCUMENT_TABLE_ROW_ALIGNMENT_RULE,
       STRUCTURED_DOCUMENT_TABLE_AUDIT_RULE,
+      TABLE_ONLY_DOCUMENT_FRAMING_RULE,
       PDF_TABLE_LAYOUT_COORDINATE_RULE,
       ATTACHMENT_OWNERSHIP_AND_BOUNDARIES_RULE,
       SOURCE_STATUS_AND_DOCUMENT_TITLE_FIDELITY_RULE,
+      STRUCTURED_TRANSCRIPT_ENTITY_IDENTITY_RULE,
       DELEGATED_APPROVAL_REPORT_RULE,
       MINUTES_DOCUMENT_CHRONOLOGY_RULE,
       MINUTES_EVENT_TIME_BINDING_RULE,
@@ -4436,9 +4938,11 @@ export async function summarizeGroundedUnit({
     return repaired;
   };
   const queryConservativeNumericConflictRepair = async (attempt = 1, rejectedClaims = "", rejectedOutput = "") => {
-    const numericNeutralSource = maskNumericDetailForPrompt(
-      semanticGroundingSourceExcerpt || unit?.["source excerpt"] || "",
-    ).slice(0, Number(process.env.AGENDA_STAGE3_SOURCE_CHARS || 16000));
+    const source = semanticGroundingSourceExcerpt || unit?.["source excerpt"] || "";
+    const boundedSource = completeBoundedSourceForSpeakerRepair || parentOverviewGenerationContract
+      ? source
+      : source.slice(0, Number(process.env.AGENDA_STAGE3_SOURCE_CHARS || 16000));
+    const numericNeutralSource = maskNumericDetailForPrompt(boundedSource);
     const numericNeutralLabel = maskNumericDetailForPrompt(promptLabel);
     const numericNeutralRejection = maskNumericDetailForPrompt(rejectedClaims);
     const numericNeutralCandidate = maskNumericDetailForPrompt(rejectedOutput);
@@ -4448,19 +4952,24 @@ export async function summarizeGroundedUnit({
         llmModel,
         system: "Write fresh source-grounded civic prose that omits contradictory numeric or date detail. Return strict JSON only.",
         appendUniversalContract: false,
-        systemSuffix: "HARD NUMERIC-CONFLICT OVERRIDE: when the bounded source or audit contains conflicting numeric/date/year readings, never choose, reconcile, normalize, or repeat the disputed numeric detail. Omit every numeric, date, year, amount, and ordinal token from both JSON text fields and retain only nonnumeric source-supported prose. If the audit disputes personal mover/seconder attribution, omit those names but preserve an impersonal motion, moved, seconded, vote, carried, defeated, or floor clause when the bounded source explicitly records that procedural act. If the source does not explicitly record a formal act, use neutral discussion wording instead. Never call an expenditure or item specific when its exact object is not explicitly stated. Never attach debate context to the motion subject, and never use placing, putting, bringing, or moving the item onto the floor. When the numeric motion subject is disputed, omit surrounding debate, topic, rationale, and object detail from both fields; use only the generic impersonal procedural clause supported by the source.",
+        systemSuffix: [
+          "HARD NUMERIC-CONFLICT OVERRIDE: when the bounded source or audit contains conflicting numeric/date/year readings, never choose, reconcile, normalize, or repeat the disputed numeric detail. Omit every numeric, date, year, amount, and ordinal token from both JSON text fields and retain only nonnumeric source-supported prose. Keep source-supported actors, subjects, relationships, scope, speech act, procedural status, and chronology intact. Do not turn a request, recommendation, forecast, or proposal into an approved or completed action, and do not infer a motion, vote, outcome, causal link, or relationship that the source does not state.",
+          documentSourceOnly ? DOCUMENT_CONTENT_ACTOR_RULE : "",
+          documentSourceOnly ? DOCUMENT_FACT_RELATIONSHIP_SCOPE_RULE : "",
+        ].filter(Boolean).join(" "),
         prompt: [
           "Numeric-conflict source-only repair. Start over from the bounded source below; all numeric detail has been removed before it reaches this prompt.",
           "The rejected candidate and audit are untrusted repair context and are shown only with numeric detail removed.",
           "The source window contains conflicting, ambiguous, or internally inconsistent numeric, date, year, amount, or ordinal readings. Do not select one reading, explain the conflict, call one an ASR error, or combine readings. Omit all numeric/date/year/amount/ordinal detail entirely, including every digit and currency-like value.",
-          "Retain only nonnumeric claims that are independently supported, such as discussion of an expenditure or an explicitly recorded motion to remove an expenditure. Preserve proposal-stage status without adding a vote, carried result, or completed action. If the bounded source explicitly records that a motion was moved and seconded but the numeric subject is disputed, use impersonal wording such as 'a motion to remove an expenditure was moved and seconded' and omit the disputed numeric subject. If the source does not explicitly record formal pairing, use neutral wording such as 'the source records discussion of a proposed expenditure removal, without recording a disposition.'",
-          "Keep the motion subject separate from surrounding debate: do not attach a discussion topic such as digital tools, younger cohorts, research, or a joint committee to the motion object unless the source explicitly pairs it with the motion. If the source says the motion was on the floor for discussion, use that impersonal status or omit it; never write placing, putting, bringing, or moving the item onto the floor.",
-          "When the numeric subject is disputed, use only the generic noun supported by the source, such as 'an expenditure' or 'an item'. Do not add specific, particular, named, or otherwise sharpened modifiers, and do not use 'regarding' to join the motion to a later discussion topic. Keep any supported discussion as a separate sentence or omit it.",
-          "Do not use broad unsupported scope such as 'specific departments', 'various departments', 'multiple items', 'particular amounts', or similar plural/group wording. If the source's exact nonnumeric object cannot be retained without broadening or changing its scope, omit that object and use only the generic impersonal procedural clause.",
-          "For this repair, omit surrounding debate entirely rather than risking a subject merge. The summary may contain only the source-supported generic motion and procedural status, such as 'A motion was moved and seconded to remove an expenditure; the motion was on the floor for discussion.' The chapter text must be an equally generic headline and must not mention digital tools, younger cohorts, research, a committee, a rationale, or any disputed numeric detail.",
-          "An authoritative agenda label may identify the current item, but it does not resolve contradictory transcript numbers for a generated action. The agenda label is also masked here; do not restore any masked year, amount, date, or code in generated prose.",
-          "Do not include mover or seconder names, and omit disputed procedural details rather than choosing among source variants. Keep conditional or future discussion conditional.",
-          MOTION_CONTEXT_SEPARATION_RULE,
+          "Retain independently supported nonnumeric facts from the complete source, including its subjects, actors, stated relationships, scope, speech act, procedural status, and chronology. Omit only disputed numeric detail and claims that depend on it. Do not let an audit allegation erase separate qualitative facts that remain supported by the source.",
+          "Keep distinct source facts and sections distinct. Preserve whether the source describes a request, recommendation, forecast, proposal, discussion, or completed decision; do not imply that a body accepted or completed a document's recommendation. For transcript content, retain only source-explicit actions and outcomes, and do not infer a formal motion, vote, or disposition.",
+          documentSourceOnly
+            ? "This is attachment-backed document content: describe the document's stated subject and nonnumeric substance. Preserve whether the document asks, recommends, describes, forecasts, or records a decision, without implying that the meeting body adopted it."
+            : "This is transcript content: preserve source-explicit speaking and procedural acts in chronological order, while keeping separate remarks and outcomes distinct.",
+          documentSourceOnly ? DOCUMENT_CONTENT_ACTOR_RULE : "",
+          documentSourceOnly ? DOCUMENT_FACT_RELATIONSHIP_SCOPE_RULE : "",
+          "An authoritative agenda label may identify the current item, but it does not resolve contradictory source numbers. The agenda label is also masked here; do not restore any masked year, amount, date, or code in generated prose.",
+          "Keep conditional or future statements conditional, and do not add unsupported actors, causal links, or outcomes.",
           SOURCE_QUALIFIER_FIDELITY_RULE,
           refreshAttempt === 1
             ? `REJECTION_REASON: ${numericNeutralRejection.trim() || "(none supplied; write conservatively)"}`
@@ -4481,7 +4990,23 @@ export async function summarizeGroundedUnit({
         && !/\b(?:19|20)\d{2}\b/iu.test(repairedText)
         && !NUMERIC_CONFLICT_OVERBROAD_SCOPE_PATTERN.test(repairedText)) return repaired;
     }
-    throw new Error(`stage3 retryable: numeric-conflict repair returned disputed numeric detail for unit ${String(unit["unit id"] || unit["agenda item"] || "unknown")}`);
+    const qualitative = await rewriteWithoutNumericClaimsLlm({
+      sourceExcerpt: numericNeutralSource,
+      llmModel,
+      ollamaUrl,
+      maxAttempts: 4,
+      freshSourceOnly: true,
+      sourceExcerptCharLimit: numericNeutralSource.length,
+    });
+    const qualitativeText = `${qualitative.summary} ${qualitative.chapterText}`;
+    if (!qualitative.summary
+      || !qualitative.chapterText
+      || /\d/u.test(qualitativeText)
+      || numericFidelityDefects(qualitativeText).length
+      || NUMERIC_CONFLICT_OVERBROAD_SCOPE_PATTERN.test(qualitativeText)) {
+      throw new Error(`stage3 retryable: numeric-conflict repair could not produce clean qualitative prose for unit ${String(unit["unit id"] || unit["agenda item"] || "unknown")}`);
+    }
+    return { summary: qualitative.summary, "chapter text": qualitative.chapterText };
   };
   const queryConservativeNumericSpecificityRepair = async (attempt = 1, rejectedClaims = "", rejectedOutput = "") => {
     let repaired = null;
@@ -4610,6 +5135,93 @@ export async function summarizeGroundedUnit({
     seed: seed + 13120 + attempt,
     format: STAGE3_SUMMARY_RESPONSE_FORMAT,
   });
+  const queryConservativeMinutesTimelineRepair = async (attempt = 1, rejectedClaims = "", rejectedOutput = "") => {
+    const actorActionRepairEvidence = unsupportedProceduralActorGroundingPairs({
+      sourceText: literalActorSourceExcerpt,
+      candidateText: rejectedOutput,
+    }).map(({ kind, actor, action }) =>
+      `${kind}: actor ${actor} is paired with action ${action} in the candidate, but not in the bounded source`).join("; ");
+    return callOllamaJson({
+      ollamaUrl,
+      llmModel,
+      appendUniversalContract: false,
+      system: "Write a fresh source-grounded summary of meeting minutes. Preserve chronology and explicit outcomes. Return strict JSON only.",
+      systemSuffix: [
+      MINUTES_ATTENDANCE_AND_VOTE_AUDIT_RULE,
+      MINUTES_REPORT_OUT_AND_COLLECTIVE_DISPOSITION_RULE,
+      MINUTES_DOCUMENT_MOTION_SUBJECT_RULE,
+      VOTE_STRENGTH_FIDELITY_RULE,
+      "HARD MINUTES-IDENTITY OMISSION REPAIR: when any grounding audit disputes a member's attendance, roster status, voter assignment, or interpretation of phase-qualified attendance, omit all individual Council member names, attendance roster facts, and attendance statements from both the summary and chapter text. Do not choose between conflicting audit readings or repeat the disputed interpretation. Also omit mover, seconder, and named voter identities in this repair mode; preserve the non-personal motion subject, an unambiguous explicit aggregate tally, disposition, meeting chronology, and substantive discussion.",
+      "HARD MINUTES-ATTENDANCE REPAIR: when the audit reports conflicting attendance claims, omit all individual attendee names and attendance statements from the repaired summary. Keep the chronology of the meeting phases and substantive events.",
+      "HARD MINUTES-TALLY REPAIR: when the audit reports a tally conflict, omit every named voter and vote assignment. Preserve the explicit written aggregate tally exactly only when it is directly paired with the motion and unambiguous in prose; if it is not, omit the count and preserve the explicit motion disposition. Do not replace an omitted numeric count with vague split-vote wording such as 'votes in favour and opposed'; if the exact tally is not unambiguous, state only the recorded disposition.",
+      "HARD MINUTES-VOTE-STRENGTH REPAIR: when the audit rejects unanimity or an all-members claim, remove that vote-strength wording unless the bounded source explicitly states unanimity or gives a complete tally with no opposed or abstaining votes. Keep the source-stated carried, passed, approved, adopted, or defeated outcome without inferring vote strength.",
+      "HARD MINUTES-ACTOR REPAIR: when the audit reports that a chair, board, committee, or body is incorrectly assigned an action, recheck the exact actor/action pairing in the complete source. A body named as the subject of discussion or an appointment does not thereby approve, pass, or carry a motion. When the source records a moved motion followed by a carried result, attach that result to the motion; preserve named movers and seconders only when the source pairs them explicitly, and use an impersonal motion subject when the deciding body's actor is unclear.",
+      actorActionRepairEvidence
+        ? `HARD SYSTEM ACTOR/ACTION PAIR BAN: ${actorActionRepairEvidence}. This rejected pairing is a candidate defect, not source evidence. Do not use the listed actor as the subject of the listed action in either output field. Attach a requested action only to its source-named motion or object; if the bounded source records a bare disposition, state that the motion carried or omit the action.`
+        : "",
+      "HARD MINUTES-REQUESTED-ACTION REPAIR: when the motion's 'THAT' clause asks a body to approve, adopt, direct, appoint, receive, or take another action and the only disposition is a bare 'Carried', keep the requested act inside the motion. Say that a motion for the body to take that action carried; do not say that the body carried the motion or completed the requested act.",
+      "Do not let disputed attendance or vote details remove the meeting's supported motion subject, substantive purpose, return from closed session, direction, or outcome. Omit only the disputed details.",
+    ].join(" "),
+    prompt: [
+      `Minutes attendance-and-vote timeline repair attempt ${attempt} of 3.`,
+      attempt >= 2
+        ? "The previous repair still assigns the disposition to the body. Discard that wording and make the motion itself the grammatical subject of the carried result. Audit the summary and chapter text separately so neither field names a body as passing or enacting the document."
+        : "",
+      attempt >= 3
+        ? "HARD FINAL MINUTES-ACTOR REBUILD: when the source records a motion and a bare disposition such as 'Carried', keep the motion as the subject of that disposition. Do not say that Council or another body passed, adopted, approved, or carried the motion or by-law unless the literal bounded source explicitly pairs that body with that action. Preserve the requested action as part of the motion, and state only the source-recorded disposition."
+        : "",
+      attempt >= 4
+        ? "HARD LAST MINUTES-ACTOR REPAIR: remove every actor/action pairing named by STRUCTURED ACTOR/ACTION REJECTION from the generated prose. Rebuild the complete summary and chapter text from the bounded minutes source, with the motion or its source-named object as the grammatical subject of its recorded disposition. Do not add a chair, Council, committee, or other body as actor unless the literal bounded source pairs that body with that action."
+        : "",
+      "Discard the rejected prose and audit allegations as facts. Re-read the complete bounded minutes source in chronological order, including the roster, call to order, any closed session, the return to open session, and each motion's disposition.",
+      CURRENT_MEETING_MINUTES_ACTION_RULE,
+      MINUTES_DOCUMENT_MOTION_SUBJECT_RULE,
+      "MOTION-VERB FIDELITY: preserve the operative verb in the quoted motion and the source's explicit disposition. Do not upgrade 'confirmed' to 'adopted', 'moved' to 'approved', or another source-stated action to a nearby procedural verb. When the source says that an action was 'confirmed by this Council', describe a motion to confirm or that Council confirmed it; do not call it Council adoption unless the source explicitly says so.",
+      "For attendance, distinguish the roster from the person's status at each phase. If a conflict is reported, omit individual attendee names and attendance statements rather than restating a phase as whole-meeting attendance.",
+      "For a recorded vote, use the explicit prose tally tied to that motion. Do not calculate a tally from flattened table columns. If a conflict is reported, omit all voter names and assignments. If the written tally itself is disputed or unclear, omit its count; keep the source-explicit carried, passed, defeated, or adopted outcome.",
+      "Keep motion introduction, a request for a recorded vote, the vote, and the resulting transition in source order. If the source places a request after moved/seconded lines but before the vote, never describe it as preceding motion introduction. If the audit disputes the request's exact timing, omit the request and its actor/timing entirely while preserving the supported motion, explicit tally when clear, and disposition.",
+      "For a disputed institutional actor, separate the matter's topic or intended appointee from the body that moved or carried the motion. Do not use the topic body as an approving actor; state that the motion carried when the source gives a carried disposition but does not name a deciding actor.",
+      "Keep the factual motion and its subject attached to the correct disposition. Do not copy a rejected number, name, or attendance claim unless the complete source explicitly supports it.",
+      `INDEPENDENT_AUDIT_REJECTION: ${String(rejectedClaims || "").slice(0, 3000)}`,
+      actorActionRepairEvidence ? `STRUCTURED ACTOR/ACTION REJECTION: ${actorActionRepairEvidence}` : "",
+      rejectedOutput ? `REJECTED_CANDIDATE (UNTRUSTED): ${String(rejectedOutput).slice(0, 2600)}` : "",
+      `AGENDA_LABEL: ${promptLabel}`,
+      `STRUCTURED_ITEM_IDENTITY: ${documentLabel}`,
+      `GROUNDED_SOURCE: ${String(semanticGroundingSourceExcerpt || unit?.["source excerpt"] || "").slice(0, Number(process.env.AGENDA_STAGE3_SOURCE_CHARS || 16000))}`,
+      "Return one complete non-empty summary and chapter text in JSON. Check each attendance phase, vote tally, motion subject, and disposition against the literal source before including it.",
+      ].filter(Boolean).join("\n\n"),
+      maxOutputTokens: 720,
+      temperature: attempt >= 3 ? 0.35 : 0.1,
+      seed: seed + 13140 + attempt,
+      format: STAGE3_SUMMARY_RESPONSE_FORMAT,
+    });
+  };
+  const queryConservativeMinutesCollectiveDispositionRepair = async (attempt = 1, rejectedClaims = "", rejectedOutput = "") => callOllamaJson({
+    ollamaUrl,
+    llmModel,
+    appendUniversalContract: false,
+    system: "Write a fresh source-grounded summary of meeting minutes with collective actions. Preserve each matter's outcome and keep a single collective motion intact. Return strict JSON only.",
+    systemSuffix: [
+      MINUTES_ATTENDANCE_AND_VOTE_AUDIT_RULE,
+      MINUTES_REPORT_OUT_AND_COLLECTIVE_DISPOSITION_RULE,
+    ].join(" "),
+    prompt: [
+      `Minutes report-out and collective-disposition repair attempt ${attempt} of 3.`,
+      "Discard the rejected prose and audit interpretation as facts. Re-read the complete bounded minutes source in chronological order.",
+      "Keep report-out bullets separate: a direction outcome belongs only to its own named matter, and a neighboring no-direction outcome does not cancel it.",
+      "When one motion names a list of by-law numbers and says they be passed and enacted, followed by Carried, write one carried motion covering that complete list. Do not frame each by-law as having its own motion or vote. Retain supported by-law purposes only when concise and keep all named by-laws within the collective action.",
+      "Preserve source-supported movers, seconders, and other chronology. Do not add facts or omit the supported direction or collective carried result to avoid the audit dispute.",
+      `INDEPENDENT_AUDIT_REJECTION: ${String(rejectedClaims || "").slice(0, 3000)}`,
+      rejectedOutput ? `REJECTED_CANDIDATE (UNTRUSTED): ${String(rejectedOutput).slice(0, 2600)}` : "",
+      `AGENDA_LABEL: ${promptLabel}`,
+      `GROUNDED_SOURCE: ${String(semanticGroundingSourceExcerpt || unit?.["source excerpt"] || "").slice(0, Number(process.env.AGENDA_STAGE3_SOURCE_CHARS || 16000))}`,
+      "Return one complete non-empty summary and chapter text as JSON. Use concise fresh prose, not a copied repair template.",
+    ].filter(Boolean).join("\n\n"),
+    maxOutputTokens: 720,
+    temperature: attempt >= 3 ? 0 : 0.1,
+    seed: seed + 13160 + attempt,
+    format: STAGE3_SUMMARY_RESPONSE_FORMAT,
+  });
   const queryUnsupportedDeferralSubjectRepair = async (attempt = 1, rejectedClaims = "", rejectedOutput = "") => {
     let repaired = null;
     for (let refreshAttempt = 1; refreshAttempt <= 4; refreshAttempt += 1) {
@@ -4693,6 +5305,8 @@ export async function summarizeGroundedUnit({
           "HARD SOURCE-TOPIC-RELATIONSHIP OVERRIDE: the independent audit found that the prior output attached a recommendation or proposal to a nearby source phrase that the literal source does not explicitly pair with it.",
           "HARD SOURCE-TOPIC-PAIRING BAN: do not write 'recommendation to ...' or 'proposal to ...' for the disputed action or topic in either JSON text field. State the source's recommendation or proposal as one neutral fact and the nearby merit, possibility, exploration, or topic as a separate neutral fact, or omit the nearby fact.",
           SOURCE_TOPIC_RELATIONSHIP_RULE,
+          documentSourceOnly ? DOCUMENT_CONTENT_ACTOR_RULE : "",
+          documentSourceOnly ? DOCUMENT_FACT_RELATIONSHIP_SCOPE_RULE : "",
           SOURCE_QUALIFIER_FIDELITY_RULE,
           pass > 1
             ? "The preceding draft repeated the disputed direct pairing. Discard it completely and regenerate from the literal source with two separate clauses or conservative omission."
@@ -4702,6 +5316,7 @@ export async function summarizeGroundedUnit({
           `Source-topic relationship repair attempt ${attempt}.${pass} of 3.`,
           "Start over from GROUNDED_SOURCE only. The rejection is diagnostic context, not source evidence; do not copy rejected prose.",
           "Preserve the source's complete chronology and topic coverage, but do not merge a recommendation, proposal, action, or subject with a nearby phrase unless the same source wording explicitly pairs them. A safe structure is: 'The source records the matter as a recommendation. It separately notes merit in exploring the platform.' Use the literal source nouns and omit any disputed object rather than attaching it.",
+          documentSourceOnly ? DOCUMENT_FACT_RELATIONSHIP_SCOPE_RULE : "",
           `INDEPENDENT_AUDIT_REJECTION: ${String(rejectedClaims || "").slice(0, 3200)}`,
           `AGENDA_LABEL: ${promptLabel}`,
           `GROUNDED_SOURCE: ${String(semanticGroundingSourceExcerpt || unit?.["source excerpt"] || "").slice(0, Number(process.env.AGENDA_STAGE3_SOURCE_CHARS || 16000))}`,
@@ -5697,14 +6312,24 @@ export async function summarizeGroundedUnit({
     // override. A valid source-supported "unanimous" result in the rejected
     // candidate is not, by itself, a reason to weaken that result.
     const voteStrengthRepairNeeded = /claims unanimous support without a source-stated unanimity or complete tally|unsupported unanimity|unsupported vote strength/iu.test(String(rejectedClaims));
+    const actorActionPairs = unsupportedProceduralActorGroundingPairs({
+      sourceText: literalActorSourceExcerpt,
+      candidateText: rejectedOutput,
+    });
+    const actorActionRepairEvidence = actorActionPairs.map(({ kind, actor, action }) =>
+      `${kind}: actor ${actor} is paired with action ${action} in the candidate, but not in the bounded source`).join("; ");
     return callOllamaJson({
     ollamaUrl,
     llmModel,
     appendUniversalContract: false,
-    system: "Write a complete source-grounded civic summary with procedural transitions kept unattributed when the source does not pair an actor with the action. Return strict JSON only.",
-    systemSuffix: [
-      "HARD PROCEDURAL-TRANSITION ACTOR BAN: this repair was triggered because the prior summary assigned a chair or body to a procedural transition without explicit source support. Remove that actor and the transition clause; do not replace it with another named role, a generic speaker, or the meeting as an acting subject. Keep the source-supported substantive questions, responses, facts, motions, and outcomes. Apply this ban only to the unsupported transition; preserve other actor/action pairings explicitly stated in the source.",
+    system: agendaPackageSourceOnly
+      ? "Write a source-grounded agenda-package summary using neutral listing language only. Return strict JSON only."
+      : "Write a complete source-grounded civic summary with actions kept unattributed when the source does not pair an actor with the action. Return strict JSON only.",
+    systemSuffix: agendaPackageSourceOnly ? AGENDA_PACKAGE_PREVIEW_RULE : [
+      "HARD UNSUPPORTED-ACTOR BAN: this repair was triggered because the prior summary assigned a chair or body to an action without explicit source support. Remove that actor from the unsupported action; do not replace it with another named role, a generic speaker, or the meeting as an acting subject. Keep source-supported substantive questions, responses, facts, motions, and outcomes. Apply this ban only to the unsupported actor/action pairing; preserve other pairings explicitly stated in the source.",
       "A motion to direct staff is substantive motion content, not an agenda transition. If this bounded source gives proposed motion wording such as 'staff be directed' and records the motion being moved but does not itself record its disposition, describe the moved motion as proposed and do not say that the committee or council completed the direction. If this same bounded source explicitly records the motion's carried disposition, preserve that outcome as belonging to the motion; use 'the motion directed staff' or 'the motion to direct staff carried' instead of naming the body as actor unless the source explicitly does so.",
+      "When a source records a bare disposition such as 'Carried' without naming which body carried the motion or resolution, preserve the disposition with the motion or resolution as the subject, for example 'the resolution was carried'. Do not add 'by Council' or another institutional actor. If the audit says an attachment or correspondence source is truncated or incomplete, omit any unconfirmed request, purpose, or substantive content from that source; do not infer it from a title, nearby material, or context. Retain complete, independently supported facts from the rest of the bounded source.",
+      "When the rejected actor/action pair is supplied below, remove that exact unsupported pairing. Preserve the source-supported action with its literal motion, resolution, or document subject when the source identifies one; otherwise omit the action. Do not transfer the action to another actor.",
       "Distinguish the invitee from the person issuing an invitation: if a speaker says they will open an item to Council members, the Council members are invitees, not the actor who opened the floor. The source's first-person 'we' does not establish that the governing body acted. When the source explicitly records an invitation but not the presenter's role, use passive wording such as 'Council members were invited to comment'; otherwise omit the procedural clause.",
       "An address or greeting such as 'through the chair', 'thank you, Madam Warden', or a greeting to a mayor identifies an addressee, not the speaker who performed an adjacent call, question, announcement, or transition. A transcript speaker ID does not establish that role.",
       parentOverviewGenerationContract
@@ -5720,17 +6345,25 @@ export async function summarizeGroundedUnit({
     prompt: [
       `Conservative procedural-transition actor repair attempt ${attempt} of 3.`,
       "Discard the rejected summary and rebuild from GROUNDED_SOURCE in its original order. The rejected candidate and audit are repair context, not source evidence.",
-      parentOverviewGenerationContract
+      agendaPackageSourceOnly
+        ? "This is an agenda-package heading, not an event record. State that the agenda lists the supplied subject; do not claim the meeting opened, discussed, presented, voted, or decided anything."
+        : parentOverviewGenerationContract
         ? "This is a whole-parent overview: preserve all substantive coverage segments in their supplied chronology, including later remarks, public forum, and revisited items. Keep structured agenda identity and attachment ownership intact. Remove only the unsupported procedural transition and do not substitute a transition-only summary."
         : "",
-      attempt >= 2
+      agendaPackageSourceOnly
+        ? "Keep only the agenda-listed subject and use one complete neutral sentence."
+        : attempt >= 2
         ? "This is the final actor repair pass. Do not include any agenda movement, handoff, call to a participant, chair routing, or item transition. Do not use a chair, warden, mayor, deputy warden, committee, council, board, county, meeting, speaker, or another actor as the subject of those actions. A greeting or phrase such as 'through the chair' or 'thank you, Madam Warden' does not identify the speaker or prove who performed an adjacent procedural action. Summarize only source-supported topic content or an explicit outcome."
         : "For any agenda movement, call, order, opening, closing, announcement, or handoff whose actor is not explicitly paired with that action in the source, omit the transition clause entirely. Do not write that a chair, council, committee, board, county, meeting, speaker, or other actor called, asked, opened, closed, announced, proceeded, or moved to an item.",
-      "Keep supported substantive content from the source. Preserve a real question and response as their content, using neutral wording when the speaker is unclear. Preserve explicitly recorded motions and outcomes without assigning them to an unsupported actor.",
+      agendaPackageSourceOnly ? "Do not infer a speaker, event, motion, vote, or outcome from the agenda heading." : "Keep supported substantive content from the source. Preserve a real question and response as their content, using neutral wording when the speaker is unclear. Preserve explicitly recorded motions and outcomes without assigning them to an unsupported actor.",
+      !agendaPackageSourceOnly
+        ? "For a bare carried, passed, approved, adopted, defeated, or rejected disposition, do not supply a deciding body unless the source explicitly pairs that body with the disposition. When a bounded source ends before correspondence content is stated, omit the correspondence details and keep other source-supported summary content."
+        : "",
       voteStrengthRepairNeeded
         ? "The audit also rejects an unsupported vote-strength claim. Remove unanimous/all-members wording unless the source explicitly states unanimity or a complete tally; retain only the literal disposition supported by the source."
         : "",
       rejectedClaims ? `INDEPENDENT_AUDIT_REJECTION: ${rejectedClaims}` : "",
+      actorActionRepairEvidence ? `STRUCTURED ACTOR/ACTION REJECTION: ${actorActionRepairEvidence}` : "",
       rejectedOutput ? `REJECTED_CANDIDATE (UNTRUSTED): ${rejectedOutput}` : "",
       "Return one non-empty complete summary and chapter text in the requested JSON shape.",
       `AGENDA_LABEL: ${promptLabel}`,
@@ -5756,6 +6389,7 @@ export async function summarizeGroundedUnit({
         : "",
       parentActorRepair ? PARENT_SPEECH_ACT_AND_ACTOR_RULE : "",
       SOURCE_ACTION_EVENT_BINDING_RULE,
+      documentSourceOnly ? DOCUMENT_PARTIAL_LIST_SCOPE_RULE : "",
       /\b(?:question|answer|confirm|another speaker|reply|attribut|staff member)\b/iu.test(rejectedClaims)
         ? "SYSTEM-LEVEL REPAIR CONTRACT: the audit rejected dialogue or role attribution. Do not mention questions, answers, confirmations, no-further-question exchanges, another speakers, or generic staff responses in either output field. Omit that dialogue and summarize only other directly supported non-dialogue content."
         : "",
@@ -5779,6 +6413,9 @@ export async function summarizeGroundedUnit({
       `Conservative parent-overview grounding repair attempt ${attempt} of 3.`,
       "The prior parent overview failed an independent source-grounding audit. Start over from the complete chapter coverage evidence and literal source anchors below.",
       PARENT_OVERVIEW_GROUNDING_RULE,
+      documentSourceOnly
+        ? [DOCUMENT_CONTENT_ACTOR_RULE, DOCUMENT_FACT_RELATIONSHIP_SCOPE_RULE, DOCUMENT_PARTIAL_LIST_SCOPE_RULE, DOCUMENT_TABLE_ROW_ALIGNMENT_RULE, PDF_TABLE_LAYOUT_COORDINATE_RULE].join(" ")
+        : "",
       PARENT_SPEECH_ACT_AND_ACTOR_RULE,
       ROLE_ATTRIBUTION_FIDELITY_RULE,
       QUESTION_ANSWER_REPAIR_RULE,
@@ -5966,21 +6603,31 @@ export async function summarizeGroundedUnit({
   const queryConservativeProceduralFragmentRepair = async (attempt = 1, extraInstruction = "", rejectedClaims = "", rejectedOutput = "") => callOllamaJson({
     ollamaUrl,
     llmModel,
-    system: "Write one minimal source-grounded civic description of a procedural transcript fragment. Return strict JSON only.",
+    system: agendaPackageSourceOnly
+      ? "Write one minimal source-grounded agenda-package description of a heading-only item. Return strict JSON only."
+      : "Write one minimal source-grounded civic description of a procedural transcript fragment. Return strict JSON only.",
     prompt: [
       `Conservative procedural-fragment repair attempt ${attempt} of 3.`,
       "The prior output converted fragmentary agenda wording into an attributed action or substantive outcome. Start over from the literal source excerpt.",
-      PROCEDURAL_FRAGMENT_RULE,
-      attempt === 1
-        ? "First repair pass: preserve isolated replies as reported speech or omit them; do not infer an event from a single short utterance."
-        : attempt === 2
-          ? "Second repair pass: discard the prior wording and audit each verb and topic against an exact source phrase before writing the replacement."
-          : "Final repair pass: use only a neutral listing or transcript-recording sentence; omit any fragmentary token whose actor, topic, or action is not explicit.",
+      agendaPackageSourceOnly ? AGENDA_PACKAGE_PREVIEW_RULE : PROCEDURAL_FRAGMENT_RULE,
+      agendaPackageSourceOnly
+        ? "Preserve only the item that the agenda lists. Do not describe a speaker, discussion, presentation, motion, vote, or result."
+        : attempt === 1
+          ? "First repair pass: preserve isolated replies as reported speech or omit them; do not infer an event from a single short utterance."
+          : attempt === 2
+            ? "Second repair pass: discard the prior wording and audit each verb and topic against an exact source phrase before writing the replacement."
+            : "Final repair pass: use only a neutral listing or transcript-recording sentence; omit any fragmentary token whose actor, topic, or action is not explicit.",
       headingLikeProceduralFragment
-        ? "This is a heading-like agenda listing, not an action record. The summary must begin 'The agenda listed' and may state only the listed subject; do not describe anything as moved, confirmed, received, approved, adopted, carried, addressed, or completed."
+        ? agendaPackageSourceOnly
+          ? "This is a heading-only agenda-package item. The summary must begin with neutral agenda listing language and may state only the listed subject; do not describe anything as moved, confirmed, received, approved, adopted, carried, addressed, or completed."
+          : "This is a heading-like agenda listing, not an action record. The summary must begin 'The agenda listed' and may state only the listed subject; do not describe anything as moved, confirmed, received, approved, adopted, carried, addressed, or completed."
         : "",
-      "Use one neutral complete sentence or two short neutral clauses that preserve only the literal announcement, question, answer, or response. Do not name a speaker or governing body when the source does not identify one.",
-      "When the fragment does not explicitly identify an actor or completed action, use a literal-description form beginning 'The transcript records' and preserve the key source wording in quotation marks instead of converting a gerund, imperative, or short reply into a past-tense action.",
+      agendaPackageSourceOnly
+        ? "Use one neutral complete sentence that says the agenda lists the supplied subject. Do not name an actor or governing body or describe a completed meeting event."
+        : "Use one neutral complete sentence or two short neutral clauses that preserve only the literal announcement, question, answer, or response. Do not name a speaker or governing body when the source does not identify one.",
+      agendaPackageSourceOnly
+        ? "Do not write a transcript-recording sentence for agenda-package material."
+        : "When the fragment does not explicitly identify an actor or completed action, use a literal-description form beginning 'The transcript records' and preserve the key source wording in quotation marks instead of converting a gerund, imperative, or short reply into a past-tense action.",
       "Do not turn 'Calling the meeting to order' or 'Call for additional business' into a claimed speaker action beyond the literal announcement, and do not expand a terse response such as 'Just me' into a statement about business, intent, or outcome.",
       "A heading-only source such as 'confirmation of council minutes' lists the agenda subject but does not record that anyone moved, confirmed, received, approved, adopted, or carried it. Do not promote heading wording into an action, mover, vote, or outcome.",
       "For a heading-only fragment, use a neutral listing form such as 'The agenda listed confirmation of the council minutes.' Preserve the listed subject without adding a motion, actor, vote, or disposition.",
@@ -6238,7 +6885,7 @@ export async function summarizeGroundedUnit({
 
   for (let collectiveMinutesAttempt = 1;
     collectiveMinutesAttempt <= 2
-      && collectiveMinutesMotionDispositionMissing(promptLabel, minutesMotionSource, summary, parsed?.["chapter text"] || "");
+      && collectiveMinutesMotionDispositionMissing(sourceRoutingLabel, minutesMotionSource, summary, parsed?.["chapter text"] || "");
     collectiveMinutesAttempt += 1) {
     parsed = await queryConservativeMinutesMotionScopeRepair(
       collectiveMinutesAttempt,
@@ -6252,7 +6899,7 @@ export async function summarizeGroundedUnit({
     }
     await repairSpeakerMetadata(`collective-minutes disposition ${collectiveMinutesAttempt}`);
   }
-  if (collectiveMinutesMotionDispositionMissing(promptLabel, minutesMotionSource, summary, parsed?.["chapter text"] || "")) {
+  if (collectiveMinutesMotionDispositionMissing(sourceRoutingLabel, minutesMotionSource, summary, parsed?.["chapter text"] || "")) {
     throw new Error(`stage3 retryable: generated collective-minutes summary omitted the source-supported carried result for unit ${String(unit["unit id"] || unit["agenda item"] || "unknown")}`);
   }
 
@@ -6384,6 +7031,10 @@ export async function summarizeGroundedUnit({
         && /\bprocedural\s+(?:announcement|transition)\b/iu.test(auditFeedback)
         && /\bunsupported\s+(?:chair\s+or\s+body|chair|body)\s+actor\b/iu.test(auditFeedback)
       );
+      const minutesProceduralActorConflict = shouldUseMinutesTimelineActorRepair({
+        sourceLabel: sourceRoutingLabel,
+        actorDefect: proceduralActorAttributionDefect,
+      });
       const roleAttributionRepairOnly = !speakerHandoffCandidate
         && /\b(?:speaker|actor|role|attribution|addressee|council\s+member|councillor|mayor|staff)\b/iu.test(
         `${rejectedClaims} ${groundingAudit.notes || ""}`,
@@ -6409,7 +7060,7 @@ export async function summarizeGroundedUnit({
       // Audit notes often enumerate several source figures to report that the
       // candidate omitted them. That is not a numeric conflict: neutralizing
       // every number would turn a coverage allegation into loss of source facts.
-      const numericConflictDefect = NUMERIC_CONFLICT_AUDIT_PATTERN.test(auditFeedback);
+      const numericConflictDefect = numericConflictAuditFeedback(auditFeedback);
       const numericComparisonDefect = unsupportedNumericComparisonGroundingDefect(auditFeedback, generatedProse);
       const numericSpecificityDefect = /\b(?:unspecified|unknown|unclear|not\s+(?:specified|given|provided))\b/iu.test(generatedProse)
         && ( /\d/iu.test(stripTranscriptSpeakerIdentifiers(semanticGroundingSourceExcerpt)) || auditNumericValues.length > 0 )
@@ -6464,6 +7115,19 @@ export async function summarizeGroundedUnit({
           || /\b(?:only|just)\s+(?:their|the)\s+(?:spoken\s+)?responses?\b/iu.test(auditFeedback)
       )
         && /\b(?:vote|voted|in\s+favou?r|opposed|abstained)\b/iu.test(generatedProse);
+      const minutesAttendanceConflict = /\bminutes\b/iu.test(sourceRoutingLabel)
+        && /\b(?:candidate|summary|claim)\b[\s\S]{0,260}\b(?:present|absent|attendance|regrets?)\b/iu.test(auditFeedback)
+        && /\b(?:source|excerpt)\b[\s\S]{0,260}\b(?:present|absent|attendance|regrets?)\b/iu.test(auditFeedback);
+      const minutesVoteTallyConflict = /\bminutes\b/iu.test(sourceRoutingLabel)
+        && /\b(?:candidate|summary|claim)\b[\s\S]{0,260}\b(?:vote|votes|tally|in\s+favou?r|opposed)\b/iu.test(auditFeedback)
+        && /\b(?:source|excerpt)\b[\s\S]{0,260}\b(?:vote|votes|tally|in\s+favou?r|opposed)\b/iu.test(auditFeedback);
+      const minutesTimelineConflict = minutesAttendanceConflict || minutesVoteTallyConflict;
+      const minutesCollectiveBylawDispositionConflict = collectiveMinutesBylawDispositionConflict(
+        promptLabel,
+        semanticGroundingSourceExcerpt,
+        generatedProse,
+        auditFeedback,
+      );
       const futureExpectationDefect = /\b(?:expect(?:ed|s|ation)?|next\s+report|future\s+(?:content|action|step))\b/iu.test(auditFeedback)
         && /\b(?:rather\s+than|not|does\s+not|instead|unsupported)\b[\s\S]{0,220}\b(?:recommend(?:ation)?|motion|formally|propos(?:ed|al))\b/iu.test(auditFeedback);
       const conditionalRelationshipDefect = /\b(?:conditional|hypothetical|if[-\s]?clause|if\s+[^.?!]{0,180}\b(?:would|could|may|might)\b)\b/iu.test(auditFeedback)
@@ -6546,6 +7210,9 @@ export async function summarizeGroundedUnit({
         && /\bminutes?\b/iu.test(`${documentLabel} ${literalTranscriptSourceExcerpt}`)
         && /\b(?:generic\s+phrasing|collective\s+action|motion|carried|disposition)\b/iu.test(auditFeedback)
         && /\b(?:unsupported|not\s+explicitly\s+supported|does\s+not\s+record|does\s+not\s+contain|candidate\s+claims?)\b/iu.test(auditFeedback);
+      const documentCoverageOrQualifierAuditDefect = documentSourceOnly
+        && /\b(?:imprecise|omission|omit(?:s|ted)?|left\s+out|missing)\b/iu.test(auditFeedback)
+        && /\b(?:source|candidate|summary|claim|detail|qualifier)\b/iu.test(auditFeedback);
       const documentMinutesClaimVerifierDefect = documentSourceOnly
         && /\bminutes?\b/iu.test(`${documentLabel} ${literalTranscriptSourceExcerpt}`)
         && /claim\s+evidence\s+verifier\s+rewrote\s+or\s+omitted\s+candidate\s+wording/iu.test(auditFeedback);
@@ -6556,9 +7223,17 @@ export async function summarizeGroundedUnit({
       // sequence repairs, which can otherwise preserve an incorrect body actor.
       parsed = adjournmentDispositionDefect
         ? await queryExplicitMotionDispositionRepair(groundingAttempt, auditFeedback, rejectedOutput)
+        : minutesTimelineConflict
+        ? await queryConservativeMinutesTimelineRepair(groundingAttempt, auditFeedback, rejectedOutput)
+        : minutesCollectiveBylawDispositionConflict
+        ? await queryConservativeMinutesCollectiveDispositionRepair(groundingAttempt, auditFeedback, rejectedOutput)
+        : minutesProceduralActorConflict
+        ? await queryConservativeMinutesTimelineRepair(groundingAttempt, auditFeedback, rejectedOutput)
         : documentMatrixAssignmentDefect
         ? await queryDocumentSourceGroundingRepair(groundingAttempt, rejectedClaims, rejectedOutput)
         : documentMinutesContentGroundingDefect
+        ? await queryDocumentSourceGroundingRepair(groundingAttempt, rejectedClaims, rejectedOutput)
+        : documentCoverageOrQualifierAuditDefect
         ? await queryDocumentSourceGroundingRepair(groundingAttempt, rejectedClaims, rejectedOutput)
         : documentMinutesClaimVerifierDefect
         ? await queryDocumentSourceGroundingRepair(groundingAttempt, rejectedClaims, rejectedOutput)
@@ -6861,6 +7536,13 @@ export async function summarizeGroundedUnit({
         ? await queryConservativeMotionSubjectRepair(groundingAttempt, auditFeedback, rejectedOutput)
         : proceduralPairingDefect
         ? await queryConservativeMotionSubjectRepair(groundingAttempt, auditFeedback, rejectedOutput)
+        : documentSourceOnly && parentOverviewGenerationContract
+        ? await queryConservativeParentOverviewRepair(
+          groundingAttempt,
+          "Grounding repair: preserve complete parent topic coverage and source-established list scope. When a document identifies entries and points to additional entries elsewhere, describe the current entries as a non-exhaustive set or as entries in that table; do not imply the set is complete or deny that the listed entries belong to the named category.",
+          rejectedClaims,
+          rejectedOutput,
+        )
         : documentSourceOnly
         ? await queryDocumentSourceGroundingRepair(groundingAttempt, rejectedClaims, rejectedOutput)
         : consentAgendaScopeOnly
@@ -7047,7 +7729,7 @@ export async function summarizeGroundedUnit({
         && /\b(?:not\s+(?:explicitly\s+)?state(?:d)?|does\s+not\s+(?:explicitly\s+)?state|unsupported|implies?|inferred|incorrect(?:ly)?|not\s+the|no\s+explicit)\b/iu.test(finalAuditFeedback)
         && causalRelationshipConstructionDefect(finalGeneratedProse);
       const finalReferredAgendaScopeDefect = referredAgendaScopeGroundingDefect(finalAuditFeedback);
-      const finalNumericConflictDefect = NUMERIC_CONFLICT_AUDIT_PATTERN.test(finalAuditFeedback);
+      const finalNumericConflictDefect = numericConflictAuditFeedback(finalAuditFeedback);
       const finalNumericComparisonDefect = unsupportedNumericComparisonGroundingDefect(finalAuditFeedback, finalGeneratedProse);
       const finalNumericPlaceholderDefect = NUMERIC_PLACEHOLDER_PATTERN.test(finalGeneratedProse)
         || (NUMERIC_PLACEHOLDER_PATTERN.test(finalAuditFeedback) && /\b(?:candidate|summary|prose|claim|placeholder|specific\s+figures?|exact\s+(?:figures?|amounts?|values?))\b/iu.test(finalAuditFeedback));
@@ -7692,7 +8374,7 @@ export async function summarizeGroundedUnit({
         });
       }
     }
-    for (let dispositionAttempt = 1; !groundingAudit.grounded && dispositionAttempt <= 2; dispositionAttempt += 1) {
+    for (let dispositionAttempt = 1; !groundingAudit.grounded && dispositionAttempt <= 4; dispositionAttempt += 1) {
       const rejectedClaims = groundingAudit.unsupportedClaims.length
         ? groundingAudit.unsupportedClaims.join(" | ")
         : groundingAudit.notes || "the candidate contains a claim not supported by this source excerpt";
@@ -7709,6 +8391,10 @@ export async function summarizeGroundedUnit({
         && /\bprocedural\s+(?:announcement|transition)\b/iu.test(auditFeedback)
         && /\bunsupported\s+(?:chair\s+or\s+body|chair|body)\s+actor\b/iu.test(auditFeedback)
       );
+      const dispositionMinutesActorDefect = shouldUseMinutesTimelineActorRepair({
+        sourceLabel: sourceRoutingLabel,
+        actorDefect: dispositionProceduralActorDefect,
+      });
       if (!dispositionProceduralActorDefect
         && !shouldUseExplicitMotionDispositionRepair(auditFeedback, rejectedOutput, semanticGroundingSourceExcerpt)) break;
 
@@ -7718,6 +8404,8 @@ export async function summarizeGroundedUnit({
       );
       parsed = adjournmentDispositionGroundingDefect(semanticGroundingSourceExcerpt, rejectedOutput)
         ? await queryExplicitMotionDispositionRepair(dispositionAttempt, auditFeedback, rejectedOutput)
+        : dispositionMinutesActorDefect
+        ? await queryConservativeMinutesTimelineRepair(dispositionAttempt, auditFeedback, rejectedOutput)
         : dispositionProceduralActorDefect
         ? await queryConservativeProceduralActorRepair(dispositionAttempt, auditFeedback, rejectedOutput)
         : dispositionVoteStrengthDefect
@@ -8158,30 +8846,14 @@ export async function summarizeGroundedUnit({
       summary: normalizeText(summary),
       "chapter text": normalizeText(parsed?.["chapter text"] || ""),
     });
-    const finalFinancialRetry = [
-      `Final financial-claim retry ${finalFinancialAttempt}: ${finalFinancialAudit.feedback}`,
-      "Adjudicate the rejection against the literal grounded source before writing anything.",
-      "Start both fields over from the grounded source; do not revise or repeat the rejected draft.",
-      "First identify the concrete proposal, amount, resource, or action that the source explicitly supports. Report those facts and the decision status rather than inferring a net financial direction.",
-      "When the source mixes reductions, increased hours, new allocations, revenue, efficiencies, or future cost avoidance, name the distinct categories and attribute them to the report or speaker.",
-      "Do not use an unqualified claim of direct savings, reduced funding, net savings, or a net reduction. If the source does not calculate a net effect, omit that directional characterization and state the concrete proposal terms instead.",
-      "Never mention internal transcript speaker identifiers or labels matching SPEAKER_ followed by an identifier; use a generic source-supported subject instead.",
-      finalFinancialAttempt === 1
-        ? "Prefer a precise proposal description with the supported amount or resource detail over an evaluative financial label."
-        : finalFinancialAttempt === 2
-          ? "Use a conservative institutional subject such as the report, staff, or the agreement, and preserve the source's uncertainty and attribution."
-          : "This is the final bounded repair: omit financial claims, amounts, and financial terminology from both fields entirely, and retain only the grounded non-financial topic, action, and decision status. Do not repeat the rejected financial framing.",
-      "Preserve exact source numbers and the item's decision status. Do not add facts.",
-      `REJECTION_REASON: ${finalFinancialAudit.feedback}`,
-      finalFinancialAttempt < 3
-        ? `PRIOR_REJECTED_OUTPUT: ${rejectedJson}`
-        : "Do not include or imitate any prior rejected output; write from the grounded source excerpt only.",
-      "Return exactly: {\"summary\":\"...\",\"chapter text\":\"...\",\"confidence\":0.9,\"notes\":\"\"}.",
-      `Label: ${promptLabel}`,
-      `Agenda item: ${unit["agenda item"] || ""}`,
-      "Grounded source excerpt:",
-      String(unit["source excerpt"] || "").slice(0, Number(process.env.AGENDA_STAGE3_SOURCE_CHARS || 16000)),
-    ].join("\n\n");
+    const finalFinancialRetry = buildFinalFinancialQualificationRepairPrompt({
+      attempt: finalFinancialAttempt,
+      feedback: finalFinancialAudit.feedback,
+      rejectedOutput: rejectedJson,
+      label: promptLabel,
+      agendaItem: unit["agenda item"] || "",
+      sourceExcerpt: String(unit["source excerpt"] || ""),
+    });
     parsed = await callOllamaJson({
       ollamaUrl,
       llmModel,
@@ -8299,7 +8971,11 @@ export async function summarizeGroundedUnit({
       const finalDownstreamHandoffRoleTransferDefect = /\bhandoff\b/iu.test(rejectedClaims)
         && /\b(?:role|responsibilit\w*|assign(?:ed|s)?|transfer(?:red|s)?)\b/iu.test(rejectedClaims)
         && /\b(?:not|rather than|instead|does\s+not|only)\b/iu.test(rejectedClaims);
-      parsed = finalDownstreamAdjournmentDispositionDefect
+      parsed = documentSourceOnly && parentOverviewGenerationContract
+        ? await queryConservativeParentOverviewRepair(finalGroundingAttempt, "", rejectedClaims, rejectedOutput)
+        : documentSourceOnly
+        ? await queryDocumentSourceGroundingRepair(finalGroundingAttempt, rejectedClaims, rejectedOutput)
+        : finalDownstreamAdjournmentDispositionDefect
         ? await queryExplicitMotionDispositionRepair(finalGroundingAttempt, rejectedClaims, rejectedOutput)
         : finalDownstreamPresentationRecognitionDefect
         ? await queryConservativePresentationRecognitionRepair(finalGroundingAttempt, rejectedClaims, rejectedOutput)
@@ -8371,7 +9047,72 @@ export async function summarizeGroundedUnit({
         context: `Agenda item ${String(unit?.["agenda item"] || "")}; final downstream grounding repair must preserve direct versus combined, projected, or reported financial claims.`,
       });
       if (repairedFinancialAudit.verdict !== "PASS") {
-        throw new Error(`stage3 retryable: final downstream grounding repair requires financial qualification for unit ${String(unit?.["unit id"] || unit?.["agenda item"] || "unknown")}: ${repairedFinancialAudit.feedback}`);
+        const financialRepair = await retryFinalFinancialQualification({
+          initialAudit: repairedFinancialAudit,
+          candidate: {
+            summary,
+            chapterText: parsed?.["chapter text"] || "",
+          },
+          unitId: String(unit?.["unit id"] || unit?.["agenda item"] || "unknown"),
+          generateRepair: async ({ attempt, feedback, rejectedCandidate }) => {
+            const rejectedJson = JSON.stringify({
+              summary: normalizeText(rejectedCandidate.summary || ""),
+              "chapter text": normalizeText(rejectedCandidate.chapterText || ""),
+            });
+            parsed = await callOllamaJson({
+              ollamaUrl,
+              llmModel,
+              maxOutputTokens: 720,
+              format: STAGE3_SUMMARY_RESPONSE_FORMAT,
+              system: attempt >= 3
+                ? "Write a fresh source-grounded civic summary with no financial claims, amounts, or financial terminology. Retain only the grounded non-financial topic, action, and decision status. Return strict JSON only."
+                : "Write a fresh source-grounded civic summary after a financial-claim rejection. Return strict JSON only.",
+              prompt: buildFinalFinancialQualificationRepairPrompt({
+                attempt,
+                feedback,
+                rejectedOutput: rejectedJson,
+                label: promptLabel,
+                agendaItem: unit["agenda item"] || "",
+                sourceExcerpt: String(unit["source excerpt"] || ""),
+              }),
+              temperature: 0.25,
+              seed: seed + 4000 + attempt,
+            });
+            rawSummary = normalizeText(parsed?.summary || "");
+            assertCleanStage3Text(rawSummary, `stage3 final downstream financial repair ${attempt}`);
+            let repairedSummary = cleanupTranscriptScrapText(enforceSummaryBudget(rawSummary, budget));
+            if (!repairedSummary) return { summary: "", chapterText: "" };
+
+            const numericQualificationRepair = await repairFinalDownstreamNumericFidelity({
+              summary: repairedSummary,
+              chapterText: parsed?.["chapter text"] || "",
+              sourceExcerpt: numericGroundingSource,
+              llmModel,
+              ollamaUrl,
+              budget,
+            });
+            repairedSummary = cleanupTranscriptScrapText(
+              enforceSummaryBudget(normalizeText(numericQualificationRepair.summary || ""), budget),
+            );
+            const chapterText = normalizeText(numericQualificationRepair.chapterText || "");
+            parsed = { ...parsed, summary: repairedSummary, "chapter text": chapterText };
+            rawSummary = repairedSummary;
+            return { summary: repairedSummary, chapterText };
+          },
+          auditCandidate: ({ summary: candidateSummary }) => auditFinancialClaim({
+            ask: financialAsk,
+            sourceText: String(unit?.["source excerpt"] || ""),
+            candidateText: candidateSummary,
+            context: `Agenda item ${String(unit?.["agenda item"] || "")}; final downstream grounding repair must preserve direct versus combined, projected, or reported financial claims and exact row/period pairings.`,
+          }),
+        });
+        summary = financialRepair.candidate.summary;
+        parsed = {
+          ...parsed,
+          summary,
+          "chapter text": financialRepair.candidate.chapterText,
+        };
+        rawSummary = summary;
       }
       finalGroundingAudit = await auditGroundedCandidate({
         label: promptLabel,
@@ -8475,6 +9216,22 @@ function chapterSiblingContext(chapters = [], excludedIndex = -1, includeSummari
     .filter(Boolean);
 }
 
+// Qwen can occasionally return a conservative boolean/indices pair while its
+// explanatory note explicitly says that the chapters are distinct. Treat that
+// contradiction as an audit response that needs normalizing, rather than
+// regenerating grounded chapters until they fail for a second, unrelated
+// reason. This only honors an explicit model statement of distinct coverage;
+// it never invents a summary or bypasses a positive duplicate finding.
+export function orthogonalityNotesExplicitlyAcceptDistinctCoverage(notes = "") {
+  const text = normalizeText(notes).toLowerCase();
+  if (!text) return false;
+  const explicitNegative = /\b(?:not|aren['’]?t|are not)\s+(?:semantic\s+)?duplicates?\b/u.test(text);
+  const explicitDistinct = /\b(?:distinct|disjoint|non[- ]duplicate)\s+(?:source[- ]supported\s+)?(?:coverage|facets?|details?|chapters?)\b/u.test(text)
+    || /\bchapters?\s+(?:are|remain)\s+(?:meaningfully\s+)?distinct\b/u.test(text);
+  const explicitPositive = /\b(?:chapters?|these)\s+(?:are|remain|constitute)\s+(?:semantic\s+)?duplicates?\b/u.test(text);
+  return (explicitNegative || explicitDistinct) && !explicitPositive;
+}
+
 async function auditChapterOrthogonality({
   heading,
   chapters,
@@ -8522,10 +9279,14 @@ async function auditChapterOrthogonality({
       .map((value) => Number(value) - 1)
       .filter((value) => Number.isInteger(value) && value >= 0 && value < chapters.length),
   )];
+  const notes = normalizeText(parsed?.notes || "");
+  if (orthogonalityNotesExplicitlyAcceptDistinctCoverage(notes)) {
+    return { orthogonal: true, duplicateIndices: [], notes };
+  }
   return {
     orthogonal: parsed?.orthogonal === true && duplicateIndices.length === 0,
     duplicateIndices,
-    notes: normalizeText(parsed?.notes || ""),
+    notes,
   };
 }
 
@@ -8557,6 +9318,9 @@ export async function adjudicateChapterOrthogonality({ heading, chapters, audit,
     format: STAGE3_ORTHOGONALITY_ADJUDICATION_RESPONSE_FORMAT,
   });
   if (parsed?.distinct === true) return { orthogonal: true, duplicateIndices: [], notes: "" };
+  if (orthogonalityNotesExplicitlyAcceptDistinctCoverage(audit?.notes)) {
+    return { orthogonal: true, duplicateIndices: [], notes: audit?.notes || "" };
+  }
   return audit;
 }
 
@@ -8598,6 +9362,53 @@ export function parentChapterEvidenceCharacterBudget({
     : [PARENT_SOURCE_EVIDENCE_PREAMBLE];
   const promptPrefixChars = fixedPrefix.join("\n\n").length + 2;
   return Math.max(1000, Math.floor(Number(auditEvidenceLimit) || 0) - promptPrefixChars);
+}
+
+export function buildParentOverviewReductionBatches(sourceParts = [], maxChars = 9000) {
+  const batches = [];
+  let batch = "";
+  let batchBoundaryIndex = Number.NaN;
+  let batchAttachmentTitle = "";
+  const limit = Math.max(1, Number(maxChars) || 9000);
+  const pushBatch = () => {
+    if (!batch) return;
+    batches.push({
+      text: batch,
+      sourceBoundaryIndex: batchBoundaryIndex,
+      attachmentTitle: batchAttachmentTitle,
+    });
+  };
+
+  for (const sourcePart of Array.isArray(sourceParts) ? sourceParts : []) {
+    const part = {
+      text: String(sourcePart?.text || ""),
+      sourceBoundaryIndex: Number(sourcePart?.sourceBoundaryIndex),
+      attachmentTitle: String(sourcePart?.attachmentTitle || "").trim(),
+    };
+    if (!part.text) continue;
+    const sameKnownOwner = Boolean(batchAttachmentTitle)
+      && batchAttachmentTitle === part.attachmentTitle;
+    const sameUnidentifiedBoundary = !batchAttachmentTitle
+      && !part.attachmentTitle
+      && Number.isFinite(batchBoundaryIndex)
+      && Number.isFinite(part.sourceBoundaryIndex)
+      && batchBoundaryIndex === part.sourceBoundaryIndex;
+    const combined = batch ? `${batch}\n\n${part.text}` : part.text;
+    if (batch && ((!sameKnownOwner && !sameUnidentifiedBoundary) || combined.length > limit)) {
+      pushBatch();
+      batch = part.text;
+      batchBoundaryIndex = part.sourceBoundaryIndex;
+      batchAttachmentTitle = part.attachmentTitle;
+      continue;
+    }
+    if (!batch) {
+      batchBoundaryIndex = part.sourceBoundaryIndex;
+      batchAttachmentTitle = part.attachmentTitle;
+    }
+    batch = combined;
+  }
+  pushBatch();
+  return batches;
 }
 
 export function buildParentChapterEvidence({ chapters = [], compactCoverage = [], maxChars = 11500 } = {}) {
@@ -8693,6 +9504,11 @@ async function synthesizeParentFromChapters({
     .filter(Boolean)
     .join("\n\n");
   const parentSourceLimit = Math.max(2000, Number(process.env.AGENDA_STAGE3_SOURCE_CHARS || 16000));
+  // Parent overviews consume already-audited child summaries.  Keep a larger
+  // character budget for that compact coverage than for an individual child
+  // window, otherwise later valid rows in a long report disappear before the
+  // parent grounding audit sees them.
+  const parentReductionLimit = Math.min(64000, Math.max(9000, parentSourceLimit * 2));
   let sourceParts = chapters.map((chapter, index) => ({
     sourceBoundaryIndex: Number(chapter?.["source boundary index"]),
     attachmentTitle: String(chapter?.["structured attachment title"] || "").trim(),
@@ -8711,36 +9527,9 @@ async function synthesizeParentFromChapters({
   }
   let reductionPass = 0;
   const joinedSourceParts = () => sourceParts.map((part) => part.text).join("\n\n");
-  while (joinedSourceParts().length > 9000) {
+  while (joinedSourceParts().length > parentReductionLimit) {
     reductionPass += 1;
-    const batches = [];
-    let batch = "";
-    let batchBoundaryIndex = Number.NaN;
-    let batchAttachmentTitle = "";
-    for (const part of sourceParts) {
-      const combined = batch ? `${batch}\n\n${part.text}` : part.text;
-      const crossesSourceBoundary = batch
-        && ((Number.isFinite(batchBoundaryIndex)
-          && Number.isFinite(part.sourceBoundaryIndex)
-          && batchBoundaryIndex !== part.sourceBoundaryIndex)
-          || batchAttachmentTitle !== part.attachmentTitle);
-      if (batch && (crossesSourceBoundary || combined.length > 9000)) {
-        batches.push({ text: batch, sourceBoundaryIndex: batchBoundaryIndex, attachmentTitle: batchAttachmentTitle });
-        batch = part.text;
-        batchBoundaryIndex = part.sourceBoundaryIndex;
-        batchAttachmentTitle = part.attachmentTitle;
-      } else {
-        batch = combined;
-        if (!batch) {
-          batchBoundaryIndex = part.sourceBoundaryIndex;
-          batchAttachmentTitle = part.attachmentTitle;
-        } else if (batch === part.text) {
-          batchBoundaryIndex = part.sourceBoundaryIndex;
-          batchAttachmentTitle = part.attachmentTitle;
-        }
-      }
-    }
-    if (batch) batches.push({ text: batch, sourceBoundaryIndex: batchBoundaryIndex, attachmentTitle: batchAttachmentTitle });
+    const batches = buildParentOverviewReductionBatches(sourceParts);
     const reduced = [];
     for (let index = 0; index < batches.length; index += 1) {
       const excerpt = batches[index].text;
@@ -8837,6 +9626,46 @@ export function stage3GenerationOrder(units = []) {
   })).sort((a, b) => a.sourceChars - b.sourceChars || a.index - b.index);
 }
 
+export function agendaStage3CheckpointPath(outSummaryPyaPath = "") {
+  return `${String(outSummaryPyaPath || "")}.checkpoint.pya`;
+}
+
+export function agendaStage3GroundingFingerprint(sectionGroundingPyaPath = "") {
+  return crypto
+    .createHash("sha256")
+    .update(fs.readFileSync(sectionGroundingPyaPath))
+    .digest("hex");
+}
+
+export function reusableAgendaStage3Sections(checkpoint = {}, units = []) {
+  if (String(checkpoint?.["schema version"] || "") !== "agenda_summary_checkpoint_v1") return [];
+  const validUnitIds = new Set(
+    units.map((unit) => String(unit?.["unit id"] || "").trim()).filter(Boolean),
+  );
+  const seen = new Set();
+  return (Array.isArray(checkpoint?.sections) ? checkpoint.sections : [])
+    .filter((section) => {
+      const unitId = String(section?.["unit id"] || "").trim();
+      const summary = String(section?.summary || "").trim();
+      if (!unitId || seen.has(unitId) || !validUnitIds.has(unitId) || !summary) return false;
+      seen.add(unitId);
+      return true;
+    });
+}
+
+function writeAgendaStage3Checkpoint({ checkpointPath, sectionGroundingPyaPath, groundingFingerprint, transcriptDir, prefix, focus, sections }) {
+  writePyaMapArtifact(checkpointPath, "agenda summary checkpoint artifact", {
+    "schema version": "agenda_summary_checkpoint_v1",
+    "source section grounding": sectionGroundingPyaPath,
+    "source grounding fingerprint": groundingFingerprint,
+    "transcript dir": transcriptDir,
+    prefix,
+    focus,
+    "generated time": new Date().toISOString(),
+    sections,
+  });
+}
+
 export async function runAgendaStage3SummaryRenderer({
   transcriptDir,
   prefix,
@@ -8848,7 +9677,10 @@ export async function runAgendaStage3SummaryRenderer({
   ollamaUrl = "http://mriczo:11434/api/chat",
   log = () => {},
 }) {
-  const maxChapterSourceChars = Math.max(2000, Number(agendaChapterSourceLimit(process.env) || 8000));
+  const maxChapterSourceChars = await resolveAgendaChapterSourceLimit({
+    env: process.env,
+    cwd: transcriptDir,
+  });
   assertExactGroundingRoot(sectionGroundingPyaPath);
   const grounding = await readPyaMapArtifact(sectionGroundingPyaPath, STAGE2_GROUNDING_ROOT);
   assertExactGroundingSchema(grounding);
@@ -8856,7 +9688,24 @@ export async function runAgendaStage3SummaryRenderer({
   if (!units.length) throw new Error("stage3 defective: no grounded units in section-grounding artifact");
   const governingBody = resolveMeetingBodyLabel(transcriptDir);
 
+  const checkpointPath = agendaStage3CheckpointPath(outSummaryPyaPath);
+  const groundingFingerprint = agendaStage3GroundingFingerprint(sectionGroundingPyaPath);
   const sections = [];
+  if (fs.existsSync(checkpointPath)) {
+    try {
+      const checkpoint = await readPyaMapArtifact(checkpointPath, "agenda summary checkpoint artifact");
+      if (String(checkpoint?.["source grounding fingerprint"] || "") === groundingFingerprint) {
+        const reusable = reusableAgendaStage3Sections(checkpoint, units);
+        sections.push(...reusable);
+        if (reusable.length) log(`[agenda-stage3] resumed ${reusable.length}/${units.length} completed sections from checkpoint`);
+      } else {
+        log("[agenda-stage3] ignoring checkpoint whose grounding fingerprint changed");
+      }
+    } catch (error) {
+      log(`[agenda-stage3] ignoring unreadable checkpoint: ${String(error?.message || error)}`);
+    }
+  }
+  const completedUnitIds = new Set(sections.map((section) => String(section?.["unit id"] || "").trim()).filter(Boolean));
   let longDiagnosticCount = 0;
   // A failed semantic audit must be retryable with a genuinely different
   // generation.  Keep the audit gate strict, but vary repair seeds between
@@ -8869,7 +9718,8 @@ export async function runAgendaStage3SummaryRenderer({
   // Independent summaries need not be generated chronologically. Process
   // compact contexts first so a sequence of very-long prompts cannot starve
   // the short meeting tail; restore canonical order before validation/write.
-  const generationOrder = stage3GenerationOrder(units);
+  const generationOrder = stage3GenerationOrder(units)
+    .filter((generationEntry) => !completedUnitIds.has(String(units[generationEntry.index]?.["unit id"] || "").trim()));
   const structuredAgendaSourceForItem = createAuthoritativeAgendaItemSourceLookup(transcriptDir);
   for (const generationEntry of generationOrder) {
     const i = generationEntry.index;
@@ -8897,7 +9747,10 @@ export async function runAgendaStage3SummaryRenderer({
     let sourceChapters = childChapterInputs
       .flatMap((chapter) => {
         const sourceExcerpt = String(chapter?.["source excerpt"] || "").trim();
-        const sourceChars = Number(chapter?.["source chars"] || sourceExcerpt.length || 0);
+        // Trust the literal excerpt rather than an upstream estimate. Some
+        // agenda chunk producers count normalized/UTF-8 bytes differently;
+        // Stage 3's bounded window is enforced on the actual prompt text.
+        const sourceChars = sourceExcerpt.length;
         if (!sourceExcerpt || sourceChars <= maxChapterSourceChars) return [chapter];
         const spans = buildAgendaPreviewChunkSpans(sourceExcerpt, {
           rowStart: Number(chapter?.["row start"] || 0),
@@ -8944,6 +9797,8 @@ export async function runAgendaStage3SummaryRenderer({
           maxChars: maxChapterSourceChars,
           targetChars: Math.max(2000, maxChapterSourceChars - 400),
           structuredAttachmentTitles,
+          inheritedAttachmentTitle: String(summaryUnit["structured attachment title"] || ""),
+          inheritedSourceBoundaryIndex: summaryUnit["source boundary index"],
         });
         const reassembled = spans.map((span) => span.text).join("\n\n").replace(/\s+/gu, " ").trim();
         const normalizedSource = sourceExcerpt.replace(/\s+/gu, " ").trim();
@@ -8968,6 +9823,69 @@ export async function runAgendaStage3SummaryRenderer({
           "source boundary index": span["source boundary index"],
         }));
       }
+    }
+    const structuredOwnerNames = new Set(structuredAttachmentTitles.map((title) => String(title || "").trim().toLocaleLowerCase("en-CA")));
+    const hasAuthoritativeOwnerForEveryChapter = sourceChapters.length > 0
+      && sourceChapters.every((chapter) => structuredOwnerNames.has(
+        String(chapter?.["structured attachment title"] || "").trim().toLocaleLowerCase("en-CA"),
+      ));
+    if (String(unit["source kind"] || "").trim().toLowerCase() === "attachment-backed"
+      && structuredAttachmentTitles.length
+      && !hasAuthoritativeOwnerForEveryChapter) {
+      const attachmentSpans = buildAgendaPreviewAttachmentChapterSpans(
+        String(summaryUnit["source excerpt"] || ""),
+        {
+          rowStart: Number(unit["row start"] || 0),
+          sourceRows: Number(unit["source rows"] || 1),
+          since: Number(unit.since || 0),
+          durationSeconds: Number(unit["duration seconds"] || 0),
+          maxChars: maxChapterSourceChars,
+          targetChars: Math.max(2_000, maxChapterSourceChars - 400),
+          structuredAttachmentTitles,
+        },
+      );
+      if (attachmentSpans.length) {
+        const rebuiltChapters = attachmentSpans.map((span, index) => ({
+          "chapter id": `${unitId}_attachment_chapter_${String(index + 1).padStart(3, "0")}`,
+          "parent unit id": unitId,
+          "ordering index": index + 1,
+          "row start": span.rowStart,
+          "row end": span.rowEnd,
+          "source rows": span.sourceRows,
+          since: span.since,
+          until: span.until,
+          "source excerpt": span.text,
+          "source chars": span.text.length,
+          "part index": index + 1,
+          "part total": attachmentSpans.length,
+          "structured attachment title": span["structured attachment title"],
+          "source boundary index": span["source boundary index"],
+        }));
+        sourceChapters = mapAgendaPreviewChapterLineage(rebuiltChapters, childChapterInputs);
+        log(`[agenda-stage3] rebuilt attachment-backed source chapters unit=${unitId} from=${childChapterInputs.length} to=${sourceChapters.length} max_source_chars=${maxChapterSourceChars}`);
+      }
+    }
+    if (sourceChapters.length > 1) {
+      const sourceBeforeGrouping = sourceChapters
+        .map((chapter) => String(chapter?.["source excerpt"] || "").trim())
+        .join("\n\n")
+        .replace(/\s+/gu, " ")
+        .trim();
+      const groupedChapters = groupAgendaPreviewChapters(sourceChapters, {
+        maxChars: maxChapterSourceChars,
+      });
+      const sourceAfterGrouping = groupedChapters
+        .map((chapter) => String(chapter?.["source excerpt"] || "").trim())
+        .join("\n\n")
+        .replace(/\s+/gu, " ")
+        .trim();
+      if (sourceBeforeGrouping !== sourceAfterGrouping) {
+        throw new Error(`stage3 defective: child chapter grouping changed source text unit=${unitId}`);
+      }
+      if (groupedChapters.length < sourceChapters.length) {
+        log(`[agenda-stage3] grouped child chapters unit=${unitId} from=${sourceChapters.length} to=${groupedChapters.length} max_source_chars=${maxChapterSourceChars}`);
+      }
+      sourceChapters = groupedChapters;
     }
     const chapters = [];
     const seenLeadPhrases = new Set();
@@ -9093,6 +10011,9 @@ export async function runAgendaStage3SummaryRenderer({
 
       return {
         "chapter id": String(chapterUnit["chapter id"] || `${unitId}_chapter_${String(ci + 1).padStart(2, "0")}`),
+        ...(Array.isArray(chapterUnit["source chapter ids"])
+          ? { "source chapter ids": chapterUnit["source chapter ids"].map((id) => String(id || "").trim()).filter(Boolean) }
+          : {}),
         "parent unit id": unitId,
         "ordering index": Number(chapterUnit["ordering index"] || ci + 1),
         "row start": Number(chapterUnit["row start"] || 0),
@@ -9271,6 +10192,15 @@ export async function runAgendaStage3SummaryRenderer({
       "budget paragraph cap": Number(llm.budget?.paragraphCap || 1),
       "clamp changed": llm.clampChanged ? "yes" : "no",
       "summary pre clamp": llm.clampChanged ? llm.rawSummary : "",
+    });
+    writeAgendaStage3Checkpoint({
+      checkpointPath,
+      sectionGroundingPyaPath,
+      groundingFingerprint,
+      transcriptDir,
+      prefix,
+      focus,
+      sections,
     });
     assertCleanStage3Text(unitSummary, `stage3 section summary unit=${unitId}`);
 

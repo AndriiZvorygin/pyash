@@ -32,19 +32,20 @@ if (reexecStatus !== null) {
   process.exit(reexecStatus);
 }
 
-if (String(process.env.REFINERY_RECOVERY_MEETING_REF || "").trim()) {
-  const pipelineMarker = `REFINERY_NIGHTLY_PIPELINE_LOCK_${key.toUpperCase()}`;
-  const pipelineLockStatus = reexecWithLock({
-    lockPath: PIPELINE_LOCK,
-    marker: pipelineMarker,
-    scriptPath,
-  });
-  if (pipelineLockStatus !== null) {
-    if (pipelineLockStatus === 75) {
-      process.stderr.write(`[refinery-watchdog] ${key} recovery skipped because the shared pipeline lock is held\n`);
-    }
-    process.exit(pipelineLockStatus);
-  }
+const pipelineMarker = `REFINERY_NIGHTLY_PIPELINE_LOCK_${key.toUpperCase()}`;
+if (process.env[pipelineMarker] === "1") {
+  process.stdout.write(`[refinery-watchdog] ${key} acquired shared pipeline lock: ${PIPELINE_LOCK}\n`);
+} else {
+  process.stdout.write(`[refinery-watchdog] ${key} waiting for shared pipeline lock: ${PIPELINE_LOCK}\n`);
+}
+const pipelineLockStatus = reexecWithLock({
+  lockPath: PIPELINE_LOCK,
+  marker: pipelineMarker,
+  scriptPath,
+  waitForLock: true,
+});
+if (pipelineLockStatus !== null) {
+  process.exit(pipelineLockStatus);
 }
 
 const started = new Date();
@@ -68,6 +69,7 @@ const invocation = nightlyReporterInvocation(
 );
 const result = await runProcess({
   ...invocation,
+  env: { ...(invocation.env || {}), REPORTER_SHARED_PIPELINE_LOCK: "0" },
   timeoutMs: 10 * 60 * 60 * 1000,
   logPath,
   stream: true,

@@ -39,6 +39,7 @@ import { startStreamTail } from "../program/verbs/mind/stream.mjs";
 import { queueDepth } from "../program/runtime/gpu/queue.mjs";
 import { createGpuHousekeeperAdapter } from "../program/runtime/gpu/housekeeper_adapter.mjs";
 import { resolveGpuHousekeeperUrl } from "../program/runtime/gpu/managed-ollama.mjs";
+import { resolveTextModel } from "../program/runtime/gpu/text-model.mjs";
 import {
   formatZaiContextWindow,
   getZaiCodexContextWindow,
@@ -356,7 +357,7 @@ function resolveConfiguredSaddleMind(mindName) {
     mindName,
     profile: selectedProfile,
     defaultBackend: normalizeSaddleBackend(configValue("mind backend", "ollama")),
-    defaultModel: configValue("mind model", "qwen3.5:9b"),
+    defaultModel: configValue("mind model", resolveTextModel()),
     hostForBackend: resolveSaddleHost
   });
 }
@@ -1207,7 +1208,7 @@ async function main() {
   const getBackendOptions = () => listSaddleBackendOptions({
     minds: allRemember(),
     defaultBackend: normalizeSaddleBackend(configValue("mind backend", "ollama")),
-    defaultModel: configValue("mind model", "qwen3.5:9b"),
+    defaultModel: configValue("mind model", resolveTextModel()),
     hostForBackend: resolveSaddleHost,
     currentBackend: backend,
     currentMindName: mindName,

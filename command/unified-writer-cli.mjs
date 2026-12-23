@@ -4,6 +4,10 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { readPyaTextValues } from "./pya_lookup.mjs";
+import {
+  REPORTER_ENTRY_TIMEOUT_MS,
+  REPORTER_FULL_PIPELINE_TIMEOUT_MS,
+} from "../program/library/reporter_shared/reporter-pipeline-timeouts.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PYASH_ROOT = path.resolve(HERE, "..");
@@ -190,7 +194,7 @@ function loadSecretFallbacks(adapterHouseRoot) {
   return out;
 }
 
-function runWithStreaming({ cmd, args, cwd, env, label, timeoutMs = 8 * 60 * 60 * 1000 }) {
+function runWithStreaming({ cmd, args, cwd, env, label, timeoutMs = REPORTER_ENTRY_TIMEOUT_MS }) {
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, {
       cwd,
@@ -462,16 +466,15 @@ function buildRuntimeEnv({ writerKey, map, adapter, args }) {
   const env = { ...process.env };
   const envPrefix = map.envPrefix;
 
-  env.PYA_COMMAND_TIMEOUT_MS = env.PYA_COMMAND_TIMEOUT_MS || "28800000";
+  env.PYA_COMMAND_TIMEOUT_MS = env.PYA_COMMAND_TIMEOUT_MS || String(REPORTER_FULL_PIPELINE_TIMEOUT_MS);
   // Stage 3 prompts can include complete source-grounded agenda chapters.
   // Keep the launcher contract aligned with the renderer so large civic items
   // remain retryable without abandoning healthy in-flight model generations.
   env.AGENDA_STAGE3_OLLAMA_ATTEMPTS = env.AGENDA_STAGE3_OLLAMA_ATTEMPTS || "9";
   env.AGENDA_STAGE3_OLLAMA_TIMEOUT_MS = env.AGENDA_STAGE3_OLLAMA_TIMEOUT_MS || "300000";
   env.AGENDA_STAGE3_OLLAMA_RETRY_DELAY_MS = env.AGENDA_STAGE3_OLLAMA_RETRY_DELAY_MS || "1500";
-  // Keep long source-grounded reports within a bounded number of sequential
-  // model calls. Stage 2 and Stage 3 both read this shared limit.
-  env.AGENDA_CHAPTER_MAX_SOURCE_CHARS = env.AGENDA_CHAPTER_MAX_SOURCE_CHARS || "12000";
+  // Stage 3 derives its source window from the configured Housekeeper context.
+  // Do not pin a smaller launcher default that defeats that bound.
 
   const skipRefresh = args.refresh ? "0" : "1";
   env.NEXT_STORY_SKIP_REFRESH = skipRefresh;

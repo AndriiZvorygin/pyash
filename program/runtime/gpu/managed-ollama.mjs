@@ -2,9 +2,10 @@ import crypto from "node:crypto";
 import {
   resolveConfiguredGpuHousekeeperUrl,
   resolveDefaultGpuHousekeeperUrl,
+  resolveConfiguredNumber,
   resolveConfiguredText,
 } from "./configured-endpoints.mjs";
-import { resolveTextModel } from "./text-model.mjs";
+import { resolveTextBackend, resolveTextModel } from "./text-model.mjs";
 import { resolveGpuSourceIdentity } from "./source_identity.mjs";
 
 export { DEFAULT_TEXT_MODEL } from "./text-model.mjs";
@@ -14,6 +15,9 @@ export { DEFAULT_TEXT_MODEL } from "./text-model.mjs";
 export const DEFAULT_GPU_HOUSEKEEPER_URL = resolveDefaultGpuHousekeeperUrl();
 
 const DEFAULT_FETCH = globalThis.fetch;
+// Exported for callers that need to distinguish an injected transport (tests
+// and embedded runners) from the production global fetch implementation.
+export { DEFAULT_FETCH };
 const MANAGER_TRANSPORT_RETRY_DELAYS_MS = [250, 500, 1000, 2000, 4000];
 
 function isTransientTransportFailure(error) {
@@ -34,6 +38,25 @@ function isTransientTransportFailure(error) {
 
 function text(value) {
   return String(value ?? "").trim();
+}
+
+// OpenAI-compatible providers normally return a string, but some Strata
+// versions represent message content as an array of text blocks. Normalize
+// that transport detail once so structured-output callers see the same text
+// shape regardless of the selected managed backend.
+export function normalizeManagedMessageContent(value) {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) {
+    return value.map((part) => {
+      if (typeof part === "string") return part;
+      if (part && typeof part === "object") return part.text ?? part.content ?? "";
+      return "";
+    }).join("");
+  }
+  if (value && typeof value === "object") {
+    return value.text ?? value.content ?? "";
+  }
+  return text(value);
 }
 
 function sourceFields({ hostId = "", username = "", workerId = "pyash-managed-gpu" } = {}) {
@@ -58,6 +81,13 @@ function envFlag(value, fallback = false) {
   if (["1", "true", "yes", "on"].includes(normalized)) return true;
   if (["0", "false", "no", "off"].includes(normalized)) return false;
   return fallback;
+}
+
+function normalizedTextBackend(value) {
+  const normalized = text(value).toLowerCase();
+  if (normalized === "strata" || normalized === "strata command mind") return "strata";
+  if (normalized === "ollama" || normalized === "ollama command mind") return "ollama";
+  return normalized;
 }
 
 export function resolveGpuHousekeeperUrl({ ollamaUrl = "", managerUrl = "", env = process.env, cwd = process.cwd(), configPaths = [] } = {}) {
@@ -528,6 +558,94 @@ export async function ensureManagedOllamaModel({
   });
 }
 
+/**
+ * Submit a Strata text request through Housekeeper while preserving the
+ * response shape used by the existing text-processing callers. The legacy
+ * callers still use requestManagedOllamaChat; backend selection comes from
+ * the nearest runtime.pya/default.pya rather than from a model-name branch.
+ */
+async function requestManagedStrataChat({
+  model,
+  messages = [],
+  tools = [],
+  options = {},
+  format = "",
+  managerUrl = "",
+  fetchImpl = globalThis.fetch,
+  timeoutMs = 1800000,
+  queueWaitTimeoutMs = 21600000,
+  pollIntervalMs = 500,
+  vramRequiredMb = 20000,
+  deviceId = process.env.PYA_GPU_DEVICE_ID || "",
+  hostId = process.env.PYA_GPU_HOST_ID || "",
+  username = process.env.PYA_GPU_USERNAME || "",
+  workerId = "pyash-managed-strata",
+  dischargeAllowed = true,
+  signal,
+} = {}) {
+  const normalizedFormat = format && typeof format === "object"
+    ? (["text", "json_object", "json_schema"].includes(text(format.type).toLowerCase())
+      ? format
+      : {
+        type: "json_schema",
+        json_schema: {
+          name: "pyash_response",
+          schema: format,
+        },
+      })
+    : (text(format).toLowerCase() === "json"
+      ? { type: "json_object" }
+      : (text(format).toLowerCase() === "text" ? { type: "text" } : null));
+  const payloadOptions = options && typeof options === "object" ? options : {};
+  const payload = {
+    model: text(model),
+    messages: Array.isArray(messages) ? messages : [],
+    stream: false,
+    ...(Array.isArray(tools) && tools.length ? { tools } : {}),
+    ...(Number.isFinite(Number(payloadOptions.temperature)) ? { temperature: Number(payloadOptions.temperature) } : {}),
+    ...(Number.isFinite(Number(payloadOptions.top_p)) ? { top_p: Number(payloadOptions.top_p) } : {}),
+    ...(Number.isFinite(Number(payloadOptions.topP)) ? { top_p: Number(payloadOptions.topP) } : {}),
+    ...(Number.isFinite(Number(payloadOptions.num_predict))
+      ? { max_tokens: Number(payloadOptions.num_predict) }
+      : Number.isFinite(Number(payloadOptions.max_tokens))
+        ? { max_tokens: Number(payloadOptions.max_tokens) }
+        : {}),
+    ...(normalizedFormat ? { response_format: normalizedFormat } : {}),
+  };
+  const result = await submitManagedGpuJob({
+    runtimeName: "strata",
+    profileName: text(model),
+    managerUrl,
+    hostId,
+    username,
+    workerId,
+    deviceId,
+    dischargeAllowed,
+    fetchImpl,
+    signal,
+    timeoutMs: Math.max(Number(timeoutMs) || 0, Number(queueWaitTimeoutMs) || 0, 1000),
+    pollIntervalMs,
+    vramRequiredMb: Number(vramRequiredMb) > 0 ? Number(vramRequiredMb) : 20000,
+    jobSpec: {
+      kind: "strata-chat",
+      payload,
+    },
+  });
+  const message = result?.choices?.[0]?.message ?? {};
+  const content = normalizeManagedMessageContent(message.content)
+    || normalizeManagedMessageContent(result?.response);
+  return {
+    response: content,
+    message: {
+      role: text(message.role) || "assistant",
+      content,
+      ...(Array.isArray(message.tool_calls) && message.tool_calls.length ? { tool_calls: message.tool_calls } : {}),
+    },
+    usage: result?.usage ?? null,
+    raw: result,
+  };
+}
+
 export async function requestManagedOllamaChat({
   model = "",
   runtimePath = "",
@@ -543,6 +661,12 @@ export async function requestManagedOllamaChat({
   managerUrl = "",
   fetchImpl = globalThis.fetch,
   timeoutMs = Number.parseInt(String(env.PYA_GPU_MANAGER_TIMEOUT_MS || process.env.PYA_GPU_MANAGER_TIMEOUT_MS || "1800000"), 10) || 1800000,
+  queueWaitTimeoutMs = Number.parseInt(String(
+    env.PYA_GPU_MANAGER_TIMEOUT_MS
+      || process.env.PYA_GPU_MANAGER_TIMEOUT_MS
+      || resolveConfiguredNumber("gpu queue wait milliseconds", { cwd })
+      || "21600000"
+  ), 10) || 21600000,
   pollIntervalMs = Number.parseInt(String(env.PYA_GPU_MANAGER_POLL_MS || process.env.PYA_GPU_MANAGER_POLL_MS || "500"), 10) || 500,
   vramRequiredMb = Number.parseInt(String(
     env.PYA_OLLAMA_VRAM_REQUIRED_MB
@@ -564,6 +688,28 @@ export async function requestManagedOllamaChat({
   if (typeof fetchImpl !== "function") throw new Error("managed Ollama requires fetch");
   const normalizedModel = resolveTextModel(model, { env, cwd, runtimePath });
   if (!normalizedModel) throw new Error("managed Ollama requires a model");
+  const backend = normalizedTextBackend(resolveTextBackend("", { env, cwd, runtimePath }));
+  if (backend === "strata") {
+    return requestManagedStrataChat({
+      model: normalizedModel,
+      messages,
+      tools,
+      options,
+      format,
+      managerUrl,
+      fetchImpl,
+      timeoutMs,
+      queueWaitTimeoutMs,
+      pollIntervalMs,
+      vramRequiredMb: Number(vramRequiredMb) > 0 ? vramRequiredMb : 20000,
+      deviceId,
+      hostId,
+      username,
+      workerId,
+      dischargeAllowed,
+      signal,
+    });
+  }
   const base = stripApiPath(
     ollamaUrl
       || env.OLLAMA_HOST
@@ -605,6 +751,12 @@ export async function requestManagedOllamaChat({
       timeoutMs,
       signal,
     });
+    if (direct?.message && typeof direct.message === "object") {
+      direct.message.content = normalizeManagedMessageContent(direct.message.content);
+    }
+    if (direct && Object.prototype.hasOwnProperty.call(direct, "response")) {
+      direct.response = normalizeManagedMessageContent(direct.response);
+    }
     return direct;
   }
 
@@ -644,7 +796,7 @@ export async function requestManagedOllamaChat({
       fetchImpl,
       managerUrl: resolvedManager,
       remoteId: id,
-      timeoutMs,
+      timeoutMs: Math.max(1000, Number(queueWaitTimeoutMs) || 21600000),
       pollIntervalMs,
       signal,
 

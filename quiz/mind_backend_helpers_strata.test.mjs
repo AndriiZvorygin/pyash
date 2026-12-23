@@ -12,12 +12,12 @@ import {
   findMindBackendChoice
 } from "../command/pyash/mind_backend_helpers.mjs";
 
-test("Strata is selectable without changing the default Ollama backend", () => {
-  assert.equal(MIND_BACKEND_CHOICES[0].key, "ollama");
+test("Strata is the configured qwen4 backend", () => {
+  assert.ok(MIND_BACKEND_CHOICES.some((choice) => choice.key === "strata"));
   assert.equal(findMindBackendChoice("strata")?.value, "strata command mind");
   assert.equal(canonicalizeMindBackend("strata"), "strata command mind");
   assert.equal(defaultMindHostForSource("strata"), "http://127.0.0.1:8081");
-  assert.equal(defaultMindModelForSource("strata"), "strata");
+  assert.equal(defaultMindModelForSource("strata"), "qwen4");
 });
 
 test("Strata configure health probe uses the loopback server health endpoint", async () => {

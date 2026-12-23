@@ -44,6 +44,7 @@ import { createGpuHousekeeperAdapter } from "../program/runtime/gpu/housekeeper_
 import { queueDepth } from "../program/runtime/gpu/queue.mjs";
 import { readGpuHandleStatus } from "../program/runtime/gpu/handle_status.mjs";
 import { DEFAULT_GPU_HOUSEKEEPER_URL } from "../program/runtime/gpu/managed-ollama.mjs";
+import { resolveTextModel } from "../program/runtime/gpu/text-model.mjs";
 import {
   buildRuntime,
   serializeResult,
@@ -660,7 +661,7 @@ export async function createWebServer({
   await fs.mkdir(defaultWorkspaceDir, { recursive: true });
   const configuredMind = remember("mind model");
   const configuredMindBackend = remember("mind backend");
-  const model = String(process.env.PYA_WEB_MODEL ?? configuredMind?.as?.name ?? "qwen3.5:9b").trim();
+  const model = String(process.env.PYA_WEB_MODEL ?? configuredMind?.as?.name ?? resolveTextModel()).trim();
   const backend = normalizeBackendId(
     process.env.PYA_WEB_BACKEND
       || configuredMindBackend?.ob?.name

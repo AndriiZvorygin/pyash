@@ -106,7 +106,12 @@ export function selectHookGenerationSource(sourceSummary = '') {
   // The whole-meeting summary is already bounded upstream. Keep its complete
   // Top Newsworthy chronology so a hook can select a later substantive item
   // instead of being forced to overrepresent the opening bullets.
-  return text.slice(0, 6000).trim();
+  // Keep the generation context compact enough that the local model reaches
+  // the required 4–6-word title instead of spending its output budget
+  // repeating the agenda and ending on a fragment. The source summary is
+  // already priority-ordered, so the leading window contains the strongest
+  // developments; the verifier still checks the hook against the full source.
+  return text.slice(0, 4000).trim();
 }
 
 function toTitleWords(value) {
@@ -725,7 +730,7 @@ export async function rewriteHookWithoutPolarityFlip({
         "Return only the replacement hook text.",
       ].join("\n\n"),
     },
-  ], { numPredict: 64 });
+  ], { numPredict: 512 });
   return sanitizeChapterStyleHook(sanitizeHook(raw), { jurisdiction, body });
 }
 
@@ -757,7 +762,7 @@ export async function rewriteHookWithoutFinancialClaim({
         "Return only the replacement hook text.",
       ].join("\n\n"),
     },
-  ], { numPredict: 64 });
+  ], { numPredict: 512 });
   return sanitizeChapterStyleHook(sanitizeHook(raw), { jurisdiction, body });
 }
 
@@ -1071,7 +1076,7 @@ async function generateYouTubeStyleHookFromSource({ sourceSummary = "" }) {
     const raw = await ask([
       { role: "system", content: systemPrompt },
       { role: "user", content: prompt },
-    ], { numPredict: 48 });
+    ], { numPredict: 256 });
     const hook = sanitizeHook(raw);
     if (hook) best = hook;
     if (best && !isGenericPreviewHook(best) && !isWeakPreviewHook(best)) return best;
@@ -1134,7 +1139,7 @@ async function generateHook({ sourceSummary, verifierSourceText, topNewsHeadings
     const draftRaw = await ask([
       { role: 'system', content: 'You are a precise civic headline hook writer.' },
       { role: 'user', content: buildHookPrompt({ sourceSummary: generationSource, focus, jurisdiction, body, feedback, hookMode }) },
-    ], { numPredict: 64 });
+    ], { numPredict: 512 });
 
     const draftBase = hookMode === 'preview'
       ? enforcePreviewVerbTense(sanitizeHook(draftRaw))
@@ -1188,14 +1193,14 @@ async function generateHook({ sourceSummary, verifierSourceText, topNewsHeadings
         review = await ask([
           { role: 'system', content: 'You are a strict semantic verifier.' },
           { role: 'user', content: buildScorePrompt({ sourceSummary, hook: draft, jurisdiction, body, hookMode }) },
-        ], { numPredict: 180 });
+        ], { numPredict: 512 });
         score = parseScore(review);
       }
     } else {
       review = await ask([
         { role: 'system', content: 'You are a strict semantic verifier.' },
         { role: 'user', content: buildScorePrompt({ sourceSummary, hook: draft, jurisdiction, body, hookMode }) },
-      ], { numPredict: 180 });
+      ], { numPredict: 512 });
       score = parseScore(review);
     }
     if (bestHook === '' || score > bestScore) {
@@ -1221,7 +1226,7 @@ async function generateHook({ sourceSummary, verifierSourceText, topNewsHeadings
       const repairedReview = await ask([
         { role: 'system', content: 'You are a strict semantic verifier.' },
         { role: 'user', content: buildScorePrompt({ sourceSummary, hook: repairedHook, jurisdiction, body, hookMode }) },
-      ], { numPredict: 180 });
+      ], { numPredict: 512 });
       const repairedScore = parseScore(repairedReview);
       if (repairedScore > bestScore) {
         bestHook = repairedHook;
@@ -1246,7 +1251,7 @@ async function generateHook({ sourceSummary, verifierSourceText, topNewsHeadings
       const repairedReview = await ask([
         { role: 'system', content: 'You are a strict semantic verifier.' },
         { role: 'user', content: buildScorePrompt({ sourceSummary: verifierSource, hook: repairedHook, jurisdiction, body, hookMode }) },
-      ], { numPredict: 180 });
+      ], { numPredict: 512 });
       const repairedScore = parseScore(repairedReview);
       if (repairedScore > bestScore) {
         bestHook = repairedHook;
@@ -1258,7 +1263,7 @@ async function generateHook({ sourceSummary, verifierSourceText, topNewsHeadings
   }
 
   if (!bestHook || bestScore < PASS_THRESHOLD) {
-    throw new Error(`meeting-hook retryable: Qwen did not produce a verified hook score=${Number(bestScore || 0).toFixed(3)} feedback=${String(bestReview || '').replace(/\s+/gu, ' ').trim()}`);
+    throw new Error(`meeting-hook retryable: Qwen did not produce a verified hook score=${Number(bestScore || 0).toFixed(3)} hook=${JSON.stringify(bestHook)} feedback=${String(bestReview || '').replace(/\s+/gu, ' ').trim()}`);
   }
   const safeHook = sanitizeChapterStyleHook(bestHook, { jurisdiction, body });
   if ((hookMode === 'preview' && (containsPreviewBannedVerb(safeHook) || isGenericPreviewHook(safeHook) || isWeakPreviewHook(safeHook)))

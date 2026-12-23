@@ -37,6 +37,7 @@ const ENV_BINDINGS = [
   { env: "PYA_NEWSPAPER_MIND_AUTO", name: "newspaper mind auto", type: "bool" },
   { env: "PYA_RUN_ID", name: "run id", type: "text" },
   { env: "PYA_GPU_HOUSEKEEPER_URL", name: "gpu housekeeper url", type: "text" },
+  { env: "PYA_GPU_MANAGER_TIMEOUT_MS", name: "gpu queue wait milliseconds", type: "num" },
   { env: "PYA_RADIO_HOST", name: "radio host", type: "text" },
   { env: "PYA_RADIO_PORT", name: "radio port", type: "num" },
   { env: "PYA_RADIO_CATALOGUE", name: "radio catalogue", type: "text" },
