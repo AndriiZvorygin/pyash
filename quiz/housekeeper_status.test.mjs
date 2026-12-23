@@ -123,6 +123,7 @@ test("snapshot output keeps only GPU metrics and runtime status fields", async (
     cacheRamMb: null,
     cacheRamKnown: null,
     snapshotCache: null,
+    snapshotSummary: null,
   }]);
 });
 

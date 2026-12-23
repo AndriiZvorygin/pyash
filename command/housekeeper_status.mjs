@@ -109,6 +109,10 @@ function normalizeSnapshot(payload) {
       cacheRamMb: numberOrNull(runtime.cacheRamMb),
       cacheRamKnown: booleanOrNull(runtime.cacheRamKnown),
       snapshotCache: booleanOrNull(runtime.snapshotCache),
+      snapshotSummary: isRecord(runtime.snapshotSummary) ? {
+        count: numberOrNull(runtime.snapshotSummary.count),
+        mostRecentTag: textOrNull(runtime.snapshotSummary.mostRecentTag) ?? "",
+      } : null,
     })),
   };
 }
@@ -133,6 +137,7 @@ function normalizeQueue(payload, hostId, runtimes) {
         executionHostId: hostId,
         sourceHostId: source ?? textOrNull(job.originHostId),
         sessionTag: textOrNull(job.sessionTag) ?? "",
+        snapshotRestore: isRecord(job.snapshotRestore) ? textOrNull(job.snapshotRestore.outcome) ?? "" : "",
       };
     }),
   };
@@ -237,9 +242,10 @@ function renderQueue(host, lines) {
         hint = previous.sessionTag === job.sessionTag ? " · same session" : " · session change";
       }
       const session = job.sessionTag ? ` · session #${job.sessionTag}` : "";
+      const restore = job.snapshotRestore && job.snapshotRestore !== "none" ? ` · restore ${job.snapshotRestore}` : "";
       const route = job.sourceHostId && job.sourceHostId !== "unknown" && job.sourceHostId !== job.executionHostId
         ? ` · from ${job.sourceHostId} → ${job.executionHostId}` : "";
-      lines.push(`  ${job.id} · ${job.status} · ${job.runtimeName}${job.model ? ` · model ${job.model}` : ""}${session}${hint}${route}`);
+      lines.push(`  ${job.id} · ${job.status} · ${job.runtimeName}${job.model ? ` · model ${job.model}` : ""}${session}${hint}${restore}${route}`);
       predecessorByRuntime.set(job.runtimeName, job);
     }
   }
@@ -278,6 +284,9 @@ function renderSnapshot(host, lines) {
       parts.push(runtime.cacheRamMb ? `cache RAM ${numberFormatter.format(runtime.cacheRamMb)} MB` : "cache RAM off");
     }
     if (runtime.snapshotCache !== null) parts.push(`snapshots ${runtime.snapshotCache ? "on" : "off"}`);
+    if (runtime.snapshotSummary?.count) {
+      parts.push(`snapshot index: ${runtime.snapshotSummary.count} saved${runtime.snapshotSummary.mostRecentTag ? ` · latest #${runtime.snapshotSummary.mostRecentTag}` : ""}`);
+    }
     lines.push(`  Runtime: ${parts.join(" · ")}`);
   }
 }
