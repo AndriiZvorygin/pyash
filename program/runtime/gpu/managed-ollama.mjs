@@ -7,6 +7,7 @@ import {
 } from "./configured-endpoints.mjs";
 import { resolveTextBackend, resolveTextModel } from "./text-model.mjs";
 import { resolveGpuSourceIdentity } from "./source_identity.mjs";
+import { buildChatCompletionsRequest } from "../../motor/openai_mind.mjs";
 
 export { DEFAULT_TEXT_MODEL } from "./text-model.mjs";
 
@@ -86,6 +87,7 @@ function envFlag(value, fallback = false) {
 function normalizedTextBackend(value) {
   const normalized = text(value).toLowerCase();
   if (normalized === "strata" || normalized === "strata command mind") return "strata";
+  if (normalized === "llm" || normalized === "llm pool" || normalized === "llm pool command mind") return "llm";
   if (normalized === "ollama" || normalized === "ollama command mind") return "ollama";
   return normalized;
 }
@@ -646,6 +648,76 @@ async function requestManagedStrataChat({
   };
 }
 
+/** Submit a text request through Housekeeper's model-routing llm pool. */
+async function requestManagedLlmChat({
+  messages = [],
+  tools = [],
+  options = {},
+  format = "",
+  managerUrl = "",
+  env = process.env,
+  cwd = process.cwd(),
+  fetchImpl = globalThis.fetch,
+  timeoutMs = 1800000,
+  queueWaitTimeoutMs = 21600000,
+  pollIntervalMs = 500,
+  vramRequiredMb = Number.parseInt(String(env.PYA_LLM_VRAM_REQUIRED_MB || "11600"), 10) || 11600,
+  deviceId = env.PYA_GPU_DEVICE_ID || "",
+  sessionAffinityKey = "",
+  hostId = env.PYA_GPU_HOST_ID || "",
+  username = env.PYA_GPU_USERNAME || "",
+  workerId = "pyash-managed-llm",
+  dischargeAllowed = true,
+  signal,
+} = {}) {
+  const payload = await buildChatCompletionsRequest({
+    model: "llm",
+    messages: Array.isArray(messages) ? messages : [],
+    tools: Array.isArray(tools) ? tools : [],
+    stream: false,
+    ...(Number.isFinite(Number(options?.temperature)) ? { temperature: Number(options.temperature) } : {}),
+    ...(Number.isFinite(Number(options?.top_p)) ? { topP: Number(options.top_p) } : {}),
+    ...(Number.isFinite(Number(options?.topP)) ? { topP: Number(options.topP) } : {}),
+  });
+  const maxTokens = Number(options?.num_predict ?? options?.max_tokens);
+  if (Number.isFinite(maxTokens) && maxTokens > 0) payload.max_tokens = Math.trunc(maxTokens);
+  if (format && typeof format === "object") payload.response_format = format;
+  else if (text(format).toLowerCase() === "json") payload.response_format = { type: "json_object" };
+
+  const result = await submitManagedGpuJob({
+    runtimeName: "llm",
+    profileName: "llm",
+    managerUrl: managerUrl || env.PYA_GPU_HOUSEKEEPER_URL || env.GPU_HOUSEKEEPER_URL
+      || resolveGpuHousekeeperUrl({ env, cwd }),
+    sessionAffinityKey,
+    hostId,
+    username,
+    workerId,
+    deviceId,
+    dischargeAllowed,
+    fetchImpl,
+    signal,
+    timeoutMs: Number(timeoutMs) || 1800000,
+    queueWaitTimeoutMs,
+    pollIntervalMs,
+    vramRequiredMb: Number(vramRequiredMb) > 0 ? Number(vramRequiredMb) : 11600,
+    jobSpec: { kind: "llm-chat", payload },
+  });
+  const message = result?.choices?.[0]?.message ?? {};
+  const content = normalizeManagedMessageContent(message.content)
+    || normalizeManagedMessageContent(result?.response);
+  return {
+    response: content,
+    message: {
+      role: text(message.role) || "assistant",
+      content,
+      ...(Array.isArray(message.tool_calls) && message.tool_calls.length ? { tool_calls: message.tool_calls } : {}),
+    },
+    usage: result?.usage ?? null,
+    raw: result,
+  };
+}
+
 export async function requestManagedOllamaChat({
   model = "",
   runtimePath = "",
@@ -686,9 +758,32 @@ export async function requestManagedOllamaChat({
   signal,
 } = {}) {
   if (typeof fetchImpl !== "function") throw new Error("managed Ollama requires fetch");
+  const backend = normalizedTextBackend(resolveTextBackend("", { env, cwd, runtimePath }));
+  if (backend === "llm") {
+    return requestManagedLlmChat({
+      messages,
+      tools,
+      options,
+      format,
+      managerUrl,
+      env,
+      cwd,
+      fetchImpl,
+      timeoutMs,
+      queueWaitTimeoutMs,
+      pollIntervalMs,
+      vramRequiredMb: Number.parseInt(String(env.PYA_LLM_VRAM_REQUIRED_MB || "11600"), 10) || 11600,
+      deviceId,
+      sessionAffinityKey,
+      hostId,
+      username,
+      workerId: "pyash-managed-llm",
+      dischargeAllowed,
+      signal,
+    });
+  }
   const normalizedModel = resolveTextModel(model, { env, cwd, runtimePath });
   if (!normalizedModel) throw new Error("managed Ollama requires a model");
-  const backend = normalizedTextBackend(resolveTextBackend("", { env, cwd, runtimePath }));
   if (backend === "strata") {
     return requestManagedStrataChat({
       model: normalizedModel,
