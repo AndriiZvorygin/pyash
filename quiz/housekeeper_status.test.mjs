@@ -35,6 +35,7 @@ function snapshotFor(hostId) {
       loaded: true,
       model: "qwen3.5:9b",
       gpuObserved: true,
+      stage: "prefill",
       unrequestedField: "must not be rendered",
     }],
   };
@@ -58,7 +59,7 @@ function createFetch({ failures = new Map() } = {}) {
     }
     if (match[2] === "queue") {
       const jobs = hostId === "mriczo" ? [
-        { remoteJobId: "local-1", executionHostId: "mriczo", status: "running", runtimeName: "ollama", profileName: "qwen-profile" },
+        { remoteJobId: "local-1", executionHostId: "mriczo", status: "running", runtimeName: "ollama", profileName: "qwen-profile", source: { hostId: "swac" } },
         { remoteJobId: "forwarded-1", executionHostId: "swac", status: "queued", runtimeName: "ollama", profileName: "remote-profile" },
       ] : [
         { remoteJobId: `${hostId}-1`, executionHostId: hostId, status: "queued", runtimeName: "ollama", profileName: "test-profile" },
@@ -116,6 +117,7 @@ test("snapshot output keeps only GPU metrics and runtime status fields", async (
     loaded: true,
     model: "qwen3.5:9b",
     gpuObserved: true,
+    stage: "prefill",
   }]);
 });
 
@@ -168,10 +170,10 @@ test("human-readable report includes counts, job status, GPU, and runtime", asyn
   assert.match(output, /mriczo \(mriczo\) · QUEUE BUSY/u);
   assert.match(output, /SWAC \(swac\) · QUEUE IDLE/u);
   assert.match(output, /Queued: 2 · running: 1/u);
-  assert.match(output, /local-1 · running · ollama · model qwen3\.5:9b/u);
+  assert.match(output, /local-1 · running · ollama · model qwen3\.5:9b · from swac → mriczo/u);
   assert.doesNotMatch(output, /forwarded-1/u);
   assert.match(output, /VRAM 8,192\/24,576 MB · 16,384 MB free · GPU 65%/u);
-  assert.match(output, /ollama · ready · loaded · model qwen3\.5:9b · GPU observed/u);
+  assert.match(output, /ollama · ready · loaded · model qwen3\.5:9b · GPU observed · stage prefill/u);
   assert.match(output, /SWAC \(swac\)/u);
   assert.match(output, /Mac Studio \(macstudio\)/u);
 });

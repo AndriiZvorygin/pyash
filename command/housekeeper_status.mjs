@@ -89,6 +89,7 @@ function normalizeSnapshot(payload) {
       loaded: booleanOrNull(runtime.loaded),
       model: textOrNull(runtime.model),
       gpuObserved: booleanOrNull(runtime.gpuObserved),
+      stage: textOrNull(runtime.stage),
     })),
   };
 }
@@ -104,12 +105,14 @@ function normalizeQueue(payload, hostId, runtimes) {
     jobs: localJobs.map((job) => {
       const runtimeName = textOrNull(job.runtimeName) ?? "unknown";
       const runtimeModel = runtimes.find((runtime) => runtime.runtimeName === runtimeName)?.model;
+      const source = isRecord(job.source) ? textOrNull(job.source.hostId) : null;
       return {
         id: textOrNull(job.remoteJobId) ?? textOrNull(job.jobId) ?? textOrNull(job.id) ?? "unknown",
         status: textOrNull(job.status) ?? "unknown",
         runtimeName,
         model: textOrNull(job.model) ?? textOrNull(job.modelName) ?? runtimeModel ?? textOrNull(job.profileName),
         executionHostId: hostId,
+        sourceHostId: source ?? textOrNull(job.originHostId),
       };
     }),
   };
@@ -199,7 +202,8 @@ function renderQueue(host, lines) {
     lines.push("  Jobs: none assigned locally");
   } else {
     for (const job of host.queue.jobs) {
-      lines.push(`  ${job.id} · ${job.status} · ${job.runtimeName}${job.model ? ` · model ${job.model}` : ""}`);
+      const route = job.sourceHostId ? ` · from ${job.sourceHostId} → ${job.executionHostId}` : "";
+      lines.push(`  ${job.id} · ${job.status} · ${job.runtimeName}${job.model ? ` · model ${job.model}` : ""}${route}`);
     }
   }
 }
@@ -227,6 +231,7 @@ function renderSnapshot(host, lines) {
     if (runtime.loaded !== null) parts.push(runtime.loaded ? "loaded" : "not loaded");
     if (runtime.model) parts.push(`model ${runtime.model}`);
     if (runtime.gpuObserved !== null) parts.push(runtime.gpuObserved ? "GPU observed" : "GPU not observed");
+    if (runtime.stage) parts.push(`stage ${runtime.stage}`);
     lines.push(`  Runtime: ${parts.join(" · ")}`);
   }
 }
