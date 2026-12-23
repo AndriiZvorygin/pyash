@@ -11,3 +11,4 @@ Start with [repository instructions](../../AGENTS.md). Paths in commands are rel
 | Check GPU work | [`./housekeeper status`](../../housekeeper) and [status skill](../../skills/housekeeper-status/SKILL.md) |
 | Diagnose failures or change a backend or production service | [Troubleshooting and runtime rules](troubleshooting.md) |
 | Synchronize, commit, push or prepare a PR | [Publishing](publishing.md) |
+| Add translated (Chinese) subtitles to an existing video via YouTube captions + HyperFrames | [Translated video subtitles runbook](../runbooks/translated-video-subtitles.md) |
