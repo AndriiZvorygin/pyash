@@ -7,6 +7,8 @@ Notes:
 - Several examples write outputs under `examples/out/` or `quiz/sandpit/`; keep those locations writable and git-ignored.
 - To run the example suite with optional skips, use `command/run_examples.sh` (see flags in the script header).
 
+- `examples/pyash/hello-world.pya` — minimal runnable program that prints `Hello, world!`.
+- `examples/pyash/add-basic.pya` — stores a number, adds to it, and reports the result.
 - `examples/core/` — minimal, happy-path interactions that show the baseline language flow (parsing, moods, verbs like plus/read) and can double as smoke checks.
 - `examples/features/` — focused samples for specific capabilities or new verbs (mind, understand, compositional roles), kept small and self-contained.
 - `examples/pyash/understand-to-file.pya` — minimal script that parses stored text and writes JSON to `quiz/sandpit/understand-output.json` via `be understand do`.
@@ -15,9 +17,9 @@ Notes:
 - `examples/pyash/compile-text-to-js-text.pya` — compiles inline Pyash text to JavaScript (with `const` for `permanent` facts) and stores the JS in a text target.
 - `examples/pyash/compile-text-to-c-text.pya` — compiles inline Pyash text to C declarations and stores the C code as text.
 - `examples/pyash/translate-text-to-english.pya` — translates inline Pyash text to simple English sentences and stores the result as text.
-- `examples/pyash/compile-plus-to-js-text.pya` — compiles an inline plus program to JavaScript, emitting the expected assignment for `collector = collector + 2;`.
-- `examples/pyash/compile-plus-to-c-text.pya` — compiles an inline plus program to C, emitting a `double` declaration and an updated assignment.
-- `examples/pyash/translate-plus-to-english.pya` — translates an inline plus program to English text (`collector is number 0`, `collector is plus do`, etc.).
+- `examples/pyash/compile-add-to-js-text.pya` — compiles an inline addition program to JavaScript, emitting the expected assignment for `collector = collector + 2;`.
+- `examples/pyash/compile-add-to-c-text.pya` — compiles an inline addition program to C, emitting a `double` declaration and an updated assignment.
+- `examples/pyash/translate-add-to-english.pya` — translates an inline addition program to English text (`collector is number 0`, `collector is plus do`, etc.).
 - `examples/pyash/compile-subtract-to-js-text.pya` — compiles an inline subtract program to JavaScript.
 - `examples/pyash/compile-subtract-to-c-text.pya` — compiles an inline subtract program to C.
 - `examples/pyash/translate-subtract-to-english.pya` — translates an inline subtract program to English.

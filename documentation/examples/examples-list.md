@@ -4,17 +4,18 @@ These are the canonical, runnable examples. When updating specs or docs, prefer 
 
 | Concept | Example(s) |
 | --- | --- |
-| Sentence basics | `examples/pyash/plus-basic.pya` |
+| Hello world | `examples/pyash/hello-world.pya` |
+| Sentence basics | `examples/pyash/add-basic.pya` |
 | Ceremonies | `examples/pyash/ceremony-plus-two.pya`, `examples/pyash/ceremony-invoke.pya` |
 | Conditionals | `examples/pyash/fizzbuzz.pya`, `examples/pyash/tiny-conditional.pya` |
-| Loops | `examples/pyash/doors-loop-10.pya`, `examples/pyash/insertion-sort.pya` |
+| Loops | `examples/pyash/until-loop.pya`, `examples/pyash/doors-loop-10.pya`, `examples/pyash/insertion-sort.pya` |
 | Vectors | `examples/pyash/vector-write-index.pya`, `examples/pyash/vector-invert-boolean.pya` |
 | Sieve | `examples/pyash/sieve-10.pya`, `examples/pyash/sieve-100.pya` |
 | Maps (Pyash) | `examples/pyash/map-def-golden.pya`, `examples/pyash/word-frequency.pya` |
 | JSON maps | `examples/pyash/json-map-canonical.pya`, `examples/pyash/pyash-to-json-canonical.pya`, `examples/pyash/json-to-pyash-golden.pya` |
 | CSV maps | `examples/pyash/csv-roundtrip.pya`, `examples/pyash/bank-transaction-roundtrip.pya`, `examples/pyash/payment-entry-roundtrip.pya` |
 | YAML maps | `examples/pyash/pyash-yaml-pyash-roundtrip.pya` |
-| Compile JS/C | `examples/pyash/compile-fizzbuzz.txt`, `examples/pyash/compile-text-to-js-text.pya` |
+| Compile JS/C | `examples/pyash/compile-fizzbuzz.txt`, `examples/pyash/compile-add-to-js-text.pya`, `examples/pyash/compile-text-to-js-text.pya` |
 | Parse/understand | `examples/pyash/understand-to-file.pya` |
 | Translation fallback | `examples/pyash/translation-fallback-mixed.pya` |
 | Translate Pyash to English | `examples/pyash/translate-pyash-sentence-to-english.pya`, `examples/pyash/translate-pyash-file-to-english.pya`, `examples/pyash/translate-pyash-map-ceremony-to-english.pya` |
