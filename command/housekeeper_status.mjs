@@ -127,6 +127,14 @@ function normalizeQueue(payload, hostId, runtimes) {
     localQueuedCount: numberOrNull(payload.localQueuedCount),
     localRunningCount: numberOrNull(payload.localRunningCount),
     dispatchPaused: booleanOrNull(payload.dispatchPaused),
+    recentOffloads: Array.isArray(payload.recentOffloads)
+      ? payload.recentOffloads.filter(isRecord).slice(0, 3).map((offload) => ({
+          jobId: textOrNull(offload.jobId) ?? "",
+          model: textOrNull(offload.model) ?? "",
+          status: textOrNull(offload.status) ?? "",
+          seconds: numberOrNull(offload.seconds),
+        }))
+      : [],
     jobs: localJobs.map((job) => {
       const runtimeName = textOrNull(job.runtimeName) ?? "unknown";
       const runtimeModel = runtimes.find((runtime) => runtime.runtimeName === runtimeName)?.model;
@@ -230,6 +238,11 @@ function renderQueue(host, lines) {
   const offloadCount = host.queue.jobs.filter((job) => job.offload).length;
   if (offloadCount > 0) {
     lines.push(`  Offload: ${offloadCount} commandcode job${offloadCount === 1 ? "" : "s"} active`);
+  }
+  for (const offload of host.queue.recentOffloads ?? []) {
+    const model = offload.model ? ` → ${offload.model}` : "";
+    const seconds = offload.seconds !== null ? ` · ${offload.seconds.toFixed(1)}s` : "";
+    lines.push(`  Recent offload: ${offload.jobId}${model} · ${offload.status}${seconds}`);
   }
   if (host.queue.jobs.length === 0) {
     lines.push("  Jobs: none assigned locally");

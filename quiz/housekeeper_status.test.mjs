@@ -246,6 +246,27 @@ test("commandcode overflow jobs are marked as offload", async () => {
   assert.doesNotMatch(output, /job-gpu.*offload/u);
 });
 
+test("recent offloads render after the queue", async () => {
+  const fetchImpl = async (url) => {
+    const match = /^http:\/\/([^/]+):18886\/(health|queue|snapshot)$/u.exec(String(url));
+    if (match[2] === "health") return new Response(JSON.stringify({ status: "ok" }), { status: 200 });
+    if (match[2] === "queue") {
+      return new Response(JSON.stringify({
+        localQueuedCount: 0, localRunningCount: 0, dispatchPaused: false, jobs: [],
+        recentOffloads: [
+          { jobId: "job-off-2", model: "reflection/beam-contributor:free", status: "success", seconds: 1.24 },
+          { jobId: "job-off-1", model: "", status: "fail", seconds: 3.1 },
+        ],
+      }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ devices: [], executionSlots: [], runtimes: [] }), { status: 200 });
+  };
+  const result = await collectHousekeeperStatus({ fetchImpl });
+  const output = renderStatus(result, new Date("2026-12-24T01:00:00.000Z"));
+  assert.match(output, /Recent offload: job-off-2 → reflection\/beam-contributor:free · success · 1\.2s/u);
+  assert.match(output, /Recent offload: job-off-1 · fail · 3\.1s/u);
+});
+
 test("snapshotCache false renders no snapshots segment", async () => {
   const fetchImpl = async (url) => {
     const match = /^http:\/\/([^/]+):18886\/(health|queue|snapshot)$/u.exec(String(url));

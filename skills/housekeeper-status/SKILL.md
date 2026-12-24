@@ -5,6 +5,8 @@ description: "Check GPU Housekeeper fleet health, queues, device slots and loade
 
 # Inspect fleet status
 
+CommandCode active and recent offloads appear on the configured entry host. Recent rows are in memory and reset on restart. For effort errors, compare `COMMANDCODE_MAX_EFFORT` with `body.data[].reasoningEfforts` in the CommandCode CLI model catalog under `~/.commandcode/cache/model-catalog/v1/`; the provider's `/models` list lacks this field. A null list means omit the effort parameter. DSH subscription calls bypass the Housekeeper queue.
+
 For Glimmer cache checks distinguish native RAM/disk prompt reuse from explicit slot saves. A missing RAM flag does not mean zero (mriczo's build defaults to 8192 MiB). The disk limit is configuration, not proof of a disk hit. SWAC's Betelgeuse direct checkpoint mode returned 501 on `/slots/0?action=save` even with a writable volume, and Betelgeuse Glimmer reprocesses the full prompt on return in both `agent` and `base` modes. SWAC's llamampere Qwen4 build has a native RAM + disk prompt-cache tier and swaps at ~0.6 s on a 16K return. Use the managed cache swap benchmark on the target host; compare queue-adjusted first token times for A/A/B/A against runtime prompt evaluation counts. Matching output hashes alone do not prove reuse.
 
 For unexpected placement, query `/job/<remoteJobId>` on the entry host and display only `handleId`, `route.selectionPolicy`, `route.reason` and timings. Compare both jobs: a `dsh-gpu-` session can carry cache affinity that an `openai-` probe lacks. Response latency alone does not identify the execution host.
