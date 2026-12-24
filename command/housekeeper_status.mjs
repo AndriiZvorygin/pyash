@@ -322,7 +322,7 @@ function renderSnapshot(host, lines) {
 export function renderStatus(result, now = new Date()) {
   const timestamp = now instanceof Date ? now.toISOString() : new Date(now).toISOString();
   const lines = [`Housekeeper fleet status · ${timestamp}`];
-  if (result.providers) lines.push(...providerLines(result.hosts, result.providers));
+  lines.push("Routing precedence · mriczo → SWAC → Mac Studio → external backups");
   for (const host of result.hosts) {
     lines.push(`\n${host.label} (${host.id}) · ${hostState(host)}`);
     lines.push(`  Health: ${formatHealth(host)}`);
@@ -332,6 +332,7 @@ export function renderStatus(result, now = new Date()) {
       if (!["health", "queue", "snapshot"].includes(endpoint)) lines.push(`  ${endpoint}: ${message}`);
     }
   }
+  if (result.providers) lines.push(...providerLines(result.hosts, result.providers));
   return lines.join("\n");
 }
 

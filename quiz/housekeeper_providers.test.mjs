@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { providerHealth, providerLines } from "../command/housekeeper_providers.mjs";
+import { renderStatus } from "../command/housekeeper_status.mjs";
 
 test("provider checks distinguish authorization, quota and connectivity without leaking bodies", async () => {
   const auth = { apiKey: "secret", tokens: { access_token: "secret" } };
@@ -23,4 +24,10 @@ test("fleet and DSH jobs stay distinct and missing telemetry isn't reported as i
   assert.match(lines, /CommandCode · connected[\s\S]*job-1.*queued.*mriczo/);
   assert.match(lines, /OpenAI · connected[\s\S]*abc.*running.*gpt-6-luna.*xhigh/);
   assert.match(providerLines([], { health, streams: null }).join("\n"), /DSH.*unavailable/);
+});
+
+test("external provider section follows every fleet host", () => {
+  const host = { id: "mriczo", label: "mriczo", errors: {}, queue: { jobs: [] }, snapshot: null };
+  const report = renderStatus({ hosts: [host], providers: { health: { CommandCode: "connected", OpenAI: "connected" }, streams: [] } });
+  assert.ok(report.indexOf("mriczo (mriczo)") < report.indexOf("External providers"));
 });
