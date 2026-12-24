@@ -92,6 +92,7 @@ function normalizeSnapshot(payload) {
       vramUsedMb: numberOrNull(device.vramUsedMb),
       vramFreeMb: numberOrNull(device.vramFreeMb),
       gpuUtilization: numberOrNull(device.gpuUtilization),
+      utilizationProxy: textOrNull(device.utilizationProxy),
     })),
     executionSlots: executionSlots.filter(isRecord).map((slot) => ({
       deviceId: textOrNull(slot.deviceId) ?? "unknown",
@@ -284,7 +285,11 @@ function renderSnapshot(host, lines) {
     return;
   }
   for (const device of host.snapshot.devices) {
-    const gpu = device.gpuUtilization === null ? "GPU n/a" : `GPU ${formatMb(device.gpuUtilization)}%`;
+    const gpu = device.gpuUtilization === null
+      ? "GPU n/a"
+      : device.utilizationProxy === "cpu"
+        ? `CPU proxy ${formatMb(device.gpuUtilization)}%`
+        : `GPU ${formatMb(device.gpuUtilization)}%`;
     lines.push(`  ${device.deviceId}: VRAM ${formatMb(device.vramUsedMb)}/${formatMb(device.vramTotalMb)} MB · ${formatMb(device.vramFreeMb)} MB free · ${gpu}`);
   }
   for (const slot of host.snapshot.executionSlots) {
