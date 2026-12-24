@@ -218,6 +218,23 @@ test("glimmer jobs show session tags, predecessor hints and prefill progress", a
   assert.match(output, /glimmer · running · loaded · model glimmer-model · GPU observed · stage prefill · prefill 34% · cached 120,000\/130,000 · 6,600 uncached left · slots 1 · cache RAM 16,384 MB · disk limit 32,768 MiB · snapshots configured/u);
 });
 
+test("snapshotCache false renders no snapshots segment", async () => {
+  const fetchImpl = async (url) => {
+    const match = /^http:\/\/([^/]+):18886\/(health|queue|snapshot)$/u.exec(String(url));
+    if (match[2] === "health") return new Response(JSON.stringify({ status: "ok" }), { status: 200 });
+    if (match[2] === "queue") return new Response(JSON.stringify({ localQueuedCount: 0, localRunningCount: 0, dispatchPaused: false, jobs: [] }), { status: 200 });
+    return new Response(JSON.stringify({ devices: [], executionSlots: [], runtimes: [{
+      runtimeName: "glimmer", status: "running", loaded: true, model: "glimmer-model",
+      gpuObserved: true, stage: "idle", slotCount: 1,
+      cacheRamMb: 16384, cacheRamKnown: true, snapshotCache: false, snapshotSummary: null,
+    }] }), { status: 200 });
+  };
+  const result = await collectHousekeeperStatus({ fetchImpl });
+  const output = renderStatus(result, new Date("2026-12-24T01:00:00.000Z"));
+  assert.match(output, /cache RAM 16,384 MB/u);
+  assert.doesNotMatch(output, /snapshots/u);
+});
+
 test("CLI returns failure after printing all hosts when one host is unavailable", async () => {
   const { fetchImpl } = createFetch({
     failures: new Map([["http://swac:18886/health", new Error("host is down")]]),

@@ -286,7 +286,7 @@ function renderSnapshot(host, lines) {
       parts.push(runtime.cacheRamMb ? `cache RAM ${numberFormatter.format(runtime.cacheRamMb)} MB` : "cache RAM off");
     }
     if (runtime.cacheDiskMb > 0) parts.push(`disk limit ${numberFormatter.format(runtime.cacheDiskMb)} MiB`);
-    if (runtime.snapshotCache !== null) parts.push(`snapshots ${runtime.snapshotCache ? runtime.snapshotSummary?.lastAction ?? "configured" : "off"}`);
+    if (runtime.snapshotCache === true) parts.push(`snapshots ${runtime.snapshotSummary?.lastAction ?? "configured"}`);
     if (runtime.snapshotSummary?.count) {
       parts.push(`snapshot index: ${runtime.snapshotSummary.count} saved${runtime.snapshotSummary.mostRecentTag ? ` · latest #${runtime.snapshotSummary.mostRecentTag}` : ""}`);
     }
