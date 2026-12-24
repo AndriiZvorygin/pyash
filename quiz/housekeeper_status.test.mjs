@@ -110,6 +110,7 @@ test("snapshot output keeps only GPU metrics and runtime status fields", async (
     vramUsedMb: 8192,
     vramFreeMb: 16384,
     gpuUtilization: 65,
+    utilizationProxy: null,
   }]);
   assert.deepEqual(snapshot.runtimes, [{
     runtimeName: "ollama",
@@ -165,6 +166,38 @@ test("endpoint timeouts report the configured bound", async () => {
   const { hosts } = await collectHousekeeperStatus({ fetchImpl, timeoutMs: 1_234 });
 
   assert.match(hosts.find(({ id }) => id === "mriczo").errors.queue, /1,?234ms/u);
+});
+
+test("fleet totals sit under the routing precedence line", async () => {
+  const { fetchImpl } = createFetch();
+  const result = await collectHousekeeperStatus({ fetchImpl });
+  const output = renderStatus(result, new Date("2026-12-13T20:00:00.000Z"));
+
+  const lines = output.split("\n");
+  const precedence = lines.findIndex((line) => line.startsWith("Routing precedence"));
+  assert.ok(precedence >= 0);
+  assert.equal(lines[precedence + 1], "Fleet totals · queued: 2 · running: 1");
+});
+
+test("fleet totals sum local counts across hosts and flag unavailable queues", async () => {
+  const fetchImpl = async (url) => {
+    const match = /^http:\/\/([^/]+):18886\/(health|queue|snapshot)$/u.exec(String(url));
+    if (match[2] === "health") return new Response(JSON.stringify({ status: "ok" }), { status: 200 });
+    if (match[2] === "queue") {
+      if (match[1] === "macstudio") {
+        return new Response(JSON.stringify({ error: "not exposed" }), { status: 503 });
+      }
+      const counts = { mriczo: [2, 1], swac: [1, 0] }[match[1]] ?? [0, 0];
+      return new Response(JSON.stringify({
+        localQueuedCount: counts[0], localRunningCount: counts[1], dispatchPaused: false, jobs: [],
+      }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ devices: [], executionSlots: [], runtimes: [] }), { status: 200 });
+  };
+  const result = await collectHousekeeperStatus({ fetchImpl });
+  const output = renderStatus(result, new Date("2026-12-24T01:00:00.000Z"));
+
+  assert.match(output, /Fleet totals · queued: 3 · running: 1 · 1 host unavailable/u);
 });
 
 test("human-readable report includes counts, job status, GPU, and runtime", async () => {

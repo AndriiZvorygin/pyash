@@ -324,10 +324,29 @@ function renderSnapshot(host, lines) {
   }
 }
 
+function fleetTotalsLine(hosts) {
+  // Local counts only: a forwarded job is counted on its execution host,
+  // so summing local queues counts every job exactly once.
+  let totalQueued = 0;
+  let totalRunning = 0;
+  let unreported = 0;
+  for (const host of hosts) {
+    if (host.queue?.localQueuedCount == null || host.queue?.localRunningCount == null) {
+      unreported += 1;
+      continue;
+    }
+    totalQueued += host.queue.localQueuedCount;
+    totalRunning += host.queue.localRunningCount;
+  }
+  return `Fleet totals · queued: ${totalQueued} · running: ${totalRunning}` +
+    (unreported ? ` · ${unreported} host${unreported === 1 ? "" : "s"} unavailable` : "");
+}
+
 export function renderStatus(result, now = new Date()) {
   const timestamp = now instanceof Date ? now.toISOString() : new Date(now).toISOString();
   const lines = [`Housekeeper fleet status · ${timestamp}`];
   lines.push("Routing precedence · mriczo → SWAC → Mac Studio → external backups");
+  lines.push(fleetTotalsLine(result.hosts));
   for (const host of result.hosts) {
     lines.push(`\n${host.label} (${host.id}) · ${hostState(host)}`);
     lines.push(`  Health: ${formatHealth(host)}`);
