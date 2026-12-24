@@ -218,6 +218,27 @@ test("glimmer jobs show session tags, predecessor hints and prefill progress", a
   assert.match(output, /glimmer · running · loaded · model glimmer-model · GPU observed · stage prefill · prefill 34% · cached 120,000\/130,000 · 6,600 uncached left · slots 1 · cache RAM 16,384 MB · disk limit 32,768 MiB · snapshots configured/u);
 });
 
+test("commandcode overflow jobs are marked as offload", async () => {
+  const fetchImpl = async (url) => {
+    const match = /^http:\/\/([^/]+):18886\/(health|queue|snapshot)$/u.exec(String(url));
+    if (match[2] === "health") return new Response(JSON.stringify({ status: "ok" }), { status: 200 });
+    if (match[2] === "queue") {
+      const jobs = match[1] === "mriczo" ? [
+        { remoteJobId: "job-gpu", executionHostId: "mriczo", status: "running", runtimeName: "glimmer", profileName: "glimmer" },
+        { remoteJobId: "job-off", executionHostId: "mriczo", status: "running", runtimeName: "commandcode",
+          profileName: "glimmer", route: { selectionPolicy: "commandcode-overflow" } },
+      ] : [];
+      return new Response(JSON.stringify({ localQueuedCount: 0, localRunningCount: jobs.length, dispatchPaused: false, jobs }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ devices: [], executionSlots: [], runtimes: [] }), { status: 200 });
+  };
+  const result = await collectHousekeeperStatus({ fetchImpl });
+  const output = renderStatus(result, new Date("2026-12-24T01:00:00.000Z"));
+  assert.match(output, /Offload: 1 commandcode job active/u);
+  assert.match(output, /job-off · running · commandcode · model glimmer · offload commandcode/u);
+  assert.doesNotMatch(output, /job-gpu.*offload/u);
+});
+
 test("snapshotCache false renders no snapshots segment", async () => {
   const fetchImpl = async (url) => {
     const match = /^http:\/\/([^/]+):18886\/(health|queue|snapshot)$/u.exec(String(url));

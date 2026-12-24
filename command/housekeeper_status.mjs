@@ -140,6 +140,8 @@ function normalizeQueue(payload, hostId, runtimes) {
         sourceHostId: source ?? textOrNull(job.originHostId),
         sessionTag: textOrNull(job.sessionTag) ?? "",
         snapshotRestore: isRecord(job.snapshotRestore) ? textOrNull(job.snapshotRestore.outcome) ?? "" : "",
+        offload: runtimeName === "commandcode"
+          || (isRecord(job.route) && textOrNull(job.route.selectionPolicy) === "commandcode-overflow"),
       };
     }),
   };
@@ -225,6 +227,10 @@ function renderQueue(host, lines) {
     return;
   }
   lines.push(`  Queued: ${host.queue.localQueuedCount ?? "?"} · running: ${host.queue.localRunningCount ?? "?"}${host.queue.dispatchPaused === null ? "" : ` · dispatch ${host.queue.dispatchPaused ? "paused" : "active"}`}`);
+  const offloadCount = host.queue.jobs.filter((job) => job.offload).length;
+  if (offloadCount > 0) {
+    lines.push(`  Offload: ${offloadCount} commandcode job${offloadCount === 1 ? "" : "s"} active`);
+  }
   if (host.queue.jobs.length === 0) {
     lines.push("  Jobs: none assigned locally");
   } else {
@@ -247,7 +253,8 @@ function renderQueue(host, lines) {
       const restore = job.snapshotRestore && job.snapshotRestore !== "none" ? ` · restore ${job.snapshotRestore}` : "";
       const route = job.sourceHostId && job.sourceHostId !== "unknown" && job.sourceHostId !== job.executionHostId
         ? ` · from ${job.sourceHostId} → ${job.executionHostId}` : "";
-      lines.push(`  ${job.id} · ${job.status} · ${job.runtimeName}${job.model ? ` · model ${job.model}` : ""}${session}${hint}${restore}${route}`);
+      const offload = job.offload ? " · offload commandcode" : "";
+      lines.push(`  ${job.id} · ${job.status} · ${job.runtimeName}${job.model ? ` · model ${job.model}` : ""}${session}${hint}${restore}${route}${offload}`);
       predecessorByRuntime.set(job.runtimeName, job);
     }
   }
