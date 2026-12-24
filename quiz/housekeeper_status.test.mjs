@@ -122,7 +122,7 @@ test("snapshot output keeps only GPU metrics and runtime status fields", async (
     slotCount: null,
     cacheRamMb: null,
     cacheRamKnown: null,
-    snapshotCache: null,
+    snapshotCache: null, cacheDiskMb: null,
     snapshotSummary: null,
   }]);
 });
@@ -203,7 +203,7 @@ test("glimmer jobs show session tags, predecessor hints and prefill progress", a
       runtimeName: "glimmer", status: "running", loaded: true, model: "glimmer-model",
       gpuObserved: true, stage: "prefill", slotCount: 1,
       promptProgress: { promptTokens: 130000, cachedTokens: 120000, uncachedTokens: 10000, uncachedLeft: 6600, progressPercent: 34 },
-      cacheRamMb: 16384, cacheRamKnown: true, snapshotCache: true,
+      cacheRamMb: 16384, cacheRamKnown: true, cacheDiskMb: 32768, snapshotCache: true,
     }] : [];
     return new Response(JSON.stringify({ devices: [], executionSlots: [], runtimes }), { status: 200 });
   };
@@ -215,7 +215,7 @@ test("glimmer jobs show session tags, predecessor hints and prefill progress", a
   assert.match(output, /job-other · queued · glimmer · model glimmer-model · session #c8920e41/u);
   assert.doesNotMatch(output, /job-other.*same session/u);
   assert.match(output, /job-anon · queued · glimmer · model glimmer-model$/um);
-  assert.match(output, /glimmer · running · loaded · model glimmer-model · GPU observed · stage prefill · prefill 34% · cached 120,000\/130,000 · 6,600 uncached left · slots 1 · cache RAM 16,384 MB · snapshots on/u);
+  assert.match(output, /glimmer · running · loaded · model glimmer-model · GPU observed · stage prefill · prefill 34% · cached 120,000\/130,000 · 6,600 uncached left · slots 1 · cache RAM 16,384 MB · disk limit 32,768 MiB · snapshots configured/u);
 });
 
 test("CLI returns failure after printing all hosts when one host is unavailable", async () => {

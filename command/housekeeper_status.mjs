@@ -109,7 +109,9 @@ function normalizeSnapshot(payload) {
       cacheRamMb: numberOrNull(runtime.cacheRamMb),
       cacheRamKnown: booleanOrNull(runtime.cacheRamKnown),
       snapshotCache: booleanOrNull(runtime.snapshotCache),
+      cacheDiskMb: numberOrNull(runtime.cacheDiskMb),
       snapshotSummary: isRecord(runtime.snapshotSummary) ? {
+        lastAction: textOrNull(runtime.snapshotSummary.lastAction),
         count: numberOrNull(runtime.snapshotSummary.count),
         mostRecentTag: textOrNull(runtime.snapshotSummary.mostRecentTag) ?? "",
       } : null,
@@ -283,7 +285,8 @@ function renderSnapshot(host, lines) {
     if (runtime.cacheRamKnown === true) {
       parts.push(runtime.cacheRamMb ? `cache RAM ${numberFormatter.format(runtime.cacheRamMb)} MB` : "cache RAM off");
     }
-    if (runtime.snapshotCache !== null) parts.push(`snapshots ${runtime.snapshotCache ? "on" : "off"}`);
+    if (runtime.cacheDiskMb > 0) parts.push(`disk limit ${numberFormatter.format(runtime.cacheDiskMb)} MiB`);
+    if (runtime.snapshotCache !== null) parts.push(`snapshots ${runtime.snapshotCache ? runtime.snapshotSummary?.lastAction ?? "configured" : "off"}`);
     if (runtime.snapshotSummary?.count) {
       parts.push(`snapshot index: ${runtime.snapshotSummary.count} saved${runtime.snapshotSummary.mostRecentTag ? ` · latest #${runtime.snapshotSummary.mostRecentTag}` : ""}`);
     }
