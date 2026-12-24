@@ -1,5 +1,21 @@
 # Luna6: move SWAC’s RTX 3060 to JakeATX Qwen4 3.5 bpw
 
+## Measured session swapping (2026-12-23)
+
+The llamampere build already provides native prompt caching: an 11,443 MiB
+RAM tier (default sized from host RAM) and a default disk tier at
+`/root/.cache/llamampere/prompt-cache` (16 GiB limit). A managed 16K-token
+A/A/B/A test through the Housekeeper measured queue-adjusted first token:
+cold 8.95 s, warm 0.18 s, other conversation 8.12 s, return to A 0.63 s
+(16,247 cached / 4 processed tokens). Qwen4 is the multi-session-capable
+runtime on SWAC. By contrast, Betelgeuse Glimmer reprocessed the full prompt
+on return in both `agent` mode (20.6 s) and `base` mode (24.4 s); keep
+`agent` mode for its faster decode.
+
+Hazard: the default disk tier writes into the container's overlay on
+`/var/lib/docker` (99% full on SWAC). Before relying on disk-tier hits,
+point `--cache-disk-path` at a home-SSD bind mount, or disable the tier.
+
 Plan only. Change **SWAC alone** under separate operator approval. Keep the previous runtime recoverable until [Strata retirement](strata-retirement.md) is approved. Do not copy Mriczo’s Swift 24 GB defaults.
 
 ## 1. Establish the baseline

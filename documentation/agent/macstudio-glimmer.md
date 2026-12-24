@@ -56,7 +56,18 @@ The configured `beginAction` arguments are:
 --model-draft /Users/ai/.local/share/muse-glimmer-staging/dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf
 --spec-type draft-dflash2 --spec-draft-n-max 15
 --cache-type-k q8_0 --cache-type-v q8_0
+--cache-ram 16384 --cache-disk /Users/ai/.cache/pyash/glimmer
+--cache-disk-max-size 32768 --cache-disk-min-tokens 8192
 ```
+
+The cache flags live in both `GPU_HOUSEKEEPER_LLAMACPP_ARGS` and the
+registry JSON's `beginAction` in the LaunchDaemon plist; the registry value
+is what `begin` actually launches, so both must be updated. A
+`launchctl kickstart -k` did not reload the new environment in testing; use
+`launchctl bootout` + `launchctl bootstrap` after stopping the runtime via
+the Housekeeper. Measured 16K-token A/A/B/A swap (2026-12-23): cold 88.5 s,
+warm 0.31–0.35 s, return to A after B 0.40 s, with and without the cache
+flags — swapping already worked; the flags are eviction insurance.
 
 Housekeeper advertises context length `262144`, a 38,912 MiB minimum-memory
 floor, and a 60-second runtime readiness timeout. The model/projector expose
