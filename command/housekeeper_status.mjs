@@ -149,6 +149,8 @@ function normalizeQueue(payload, hostId, runtimes) {
         executionHostId: hostId,
         sourceHostId: source ?? textOrNull(job.originHostId),
         sessionTag: textOrNull(job.sessionTag) ?? "",
+        submittedAt: textOrNull(job.submittedAt) ?? "",
+        startedAt: textOrNull(job.startedAt) ?? "",
         snapshotRestore: isRecord(job.snapshotRestore) ? textOrNull(job.snapshotRestore.outcome) ?? "" : "",
         offload: runtimeName === "commandcode"
           || (isRecord(job.route) && textOrNull(job.route.selectionPolicy) === "commandcode-overflow"),
@@ -227,7 +229,28 @@ function formatHealth(host) {
   return parts.join(" · ");
 }
 
-function renderQueue(host, lines) {
+function formatDuration(seconds) {
+  const total = Math.floor(seconds);
+  if (total < 60) return `${total}s`;
+  const minutes = Math.floor(total / 60);
+  if (minutes < 60) return `${minutes}m${String(total % 60).padStart(2, "0")}s`;
+  const hours = Math.floor(minutes / 60);
+  return `${hours}h${String(minutes % 60).padStart(2, "0")}m`;
+}
+
+function jobAgeSuffix(job, now) {
+  // Queued jobs age from submission; running jobs from start (falling
+  // back to submission when a host has not recorded a start yet).
+  const stamp = job.status === "running"
+    ? (job.startedAt || job.submittedAt)
+    : (job.submittedAt || job.startedAt);
+  if (!stamp) return "";
+  const started = Date.parse(stamp);
+  if (!Number.isFinite(started)) return "";
+  return ` ${formatDuration(Math.max(0, Math.round((now.getTime() - started) / 1000)))}`;
+}
+
+function renderQueue(host, lines, now = new Date()) {
   if (host.errors.queue) {
     lines.push(`  Queue: unavailable (${host.errors.queue})`);
     return;
@@ -269,7 +292,7 @@ function renderQueue(host, lines) {
       const route = job.sourceHostId && job.sourceHostId !== "unknown" && job.sourceHostId !== job.executionHostId
         ? ` · from ${job.sourceHostId} → ${job.executionHostId}` : "";
       const offload = job.offload ? " · offload commandcode" : "";
-      lines.push(`  ${job.id} · ${job.status} · ${job.runtimeName}${job.model ? ` · model ${job.model}` : ""}${session}${hint}${restore}${route}${offload}`);
+      lines.push(`  ${job.id} · ${job.status}${jobAgeSuffix(job, now)} · ${job.runtimeName}${job.model ? ` · model ${job.model}` : ""}${session}${hint}${restore}${route}${offload}`);
       predecessorByRuntime.set(job.runtimeName, job);
     }
   }
@@ -350,7 +373,7 @@ export function renderStatus(result, now = new Date()) {
   for (const host of result.hosts) {
     lines.push(`\n${host.label} (${host.id}) · ${hostState(host)}`);
     lines.push(`  Health: ${formatHealth(host)}`);
-    renderQueue(host, lines);
+    renderQueue(host, lines, now);
     renderSnapshot(host, lines);
     for (const [endpoint, message] of Object.entries(host.errors)) {
       if (!["health", "queue", "snapshot"].includes(endpoint)) lines.push(`  ${endpoint}: ${message}`);

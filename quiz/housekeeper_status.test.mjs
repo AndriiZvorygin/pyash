@@ -200,6 +200,28 @@ test("fleet totals sum local counts across hosts and flag unavailable queues", a
   assert.match(output, /Fleet totals · queued: 3 · running: 1 · 1 host unavailable/u);
 });
 
+test("job lines show how long each job has been queued or running", async () => {
+  const fetchImpl = async (url) => {
+    const match = /^http:\/\/([^/]+):18886\/(health|queue|snapshot)$/u.exec(String(url));
+    if (match[2] === "health") return new Response(JSON.stringify({ status: "ok" }), { status: 200 });
+    if (match[2] === "queue") {
+      const jobs = match[1] === "mriczo" ? [
+        { remoteJobId: "job-waiting", executionHostId: "mriczo", status: "queued", runtimeName: "glimmer", profileName: "glimmer-model", submittedAt: "2026-12-24T12:58:30Z", startedAt: "" },
+        { remoteJobId: "job-running", executionHostId: "mriczo", status: "running", runtimeName: "glimmer", profileName: "glimmer-model", submittedAt: "2026-12-24T12:59:00Z", startedAt: "2026-12-24T13:00:00Z" },
+        { remoteJobId: "job-unknown", executionHostId: "mriczo", status: "queued", runtimeName: "glimmer", profileName: "glimmer-model" },
+      ] : [];
+      return new Response(JSON.stringify({ localQueuedCount: 2, localRunningCount: 1, dispatchPaused: false, jobs }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ devices: [], executionSlots: [], runtimes: [] }), { status: 200 });
+  };
+  const result = await collectHousekeeperStatus({ fetchImpl });
+  const output = renderStatus(result, new Date("2026-12-24T13:01:00.000Z"));
+
+  assert.match(output, /job-waiting · queued 2m30s · glimmer/u);
+  assert.match(output, /job-running · running 1m00s · glimmer/u);
+  assert.match(output, /job-unknown · queued · glimmer/u);
+});
+
 test("human-readable report includes counts, job status, GPU, and runtime", async () => {
   const { fetchImpl } = createFetch();
   const result = await collectHousekeeperStatus({ fetchImpl });
