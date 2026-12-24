@@ -283,21 +283,25 @@ function renderSnapshot(host, lines) {
     if (runtime.loaded !== null) parts.push(runtime.loaded ? "loaded" : "not loaded");
     if (runtime.model) parts.push(`model ${runtime.model}`);
     if (runtime.gpuObserved !== null) parts.push(runtime.gpuObserved ? "GPU observed" : "GPU not observed");
-    if (runtime.stage) parts.push(`stage ${runtime.stage}`);
+    lines.push(`  Runtime: ${parts.join(" · ")}`);
+    // Detail rows keep the identity line short instead of wrapping one long
+    // line: stage, prefill, cache and snapshot state each get their own row.
+    const detail = [];
+    if (runtime.stage) detail.push(`stage ${runtime.stage}`);
     if (runtime.promptProgress) {
       const p = runtime.promptProgress;
-      parts.push(`prefill ${p.progressPercent}% · cached ${numberFormatter.format(p.cachedTokens)}/${numberFormatter.format(p.promptTokens)} · ${numberFormatter.format(p.uncachedLeft)} uncached left`);
+      detail.push(`prefill ${p.progressPercent}% · cached ${numberFormatter.format(p.cachedTokens)}/${numberFormatter.format(p.promptTokens)} · ${numberFormatter.format(p.uncachedLeft)} uncached left`);
     }
-    if (runtime.slotCount) parts.push(`slots ${runtime.slotCount}`);
+    if (runtime.slotCount) detail.push(`slots ${runtime.slotCount}`);
     if (runtime.cacheRamKnown === true) {
-      parts.push(runtime.cacheRamMb ? `cache RAM ${numberFormatter.format(runtime.cacheRamMb)} MB` : "cache RAM off");
+      detail.push(runtime.cacheRamMb ? `cache RAM ${numberFormatter.format(runtime.cacheRamMb)} MB` : "cache RAM off");
     }
-    if (runtime.cacheDiskMb > 0) parts.push(`disk limit ${numberFormatter.format(runtime.cacheDiskMb)} MiB`);
-    if (runtime.snapshotCache === true) parts.push(`snapshots ${runtime.snapshotSummary?.lastAction ?? "configured"}`);
+    if (runtime.cacheDiskMb > 0) detail.push(`disk limit ${numberFormatter.format(runtime.cacheDiskMb)} MiB`);
+    if (runtime.snapshotCache === true) detail.push(`snapshots ${runtime.snapshotSummary?.lastAction ?? "configured"}`);
     if (runtime.snapshotSummary?.count) {
-      parts.push(`snapshot index: ${runtime.snapshotSummary.count} saved${runtime.snapshotSummary.mostRecentTag ? ` · latest #${runtime.snapshotSummary.mostRecentTag}` : ""}`);
+      detail.push(`snapshot index: ${runtime.snapshotSummary.count} saved${runtime.snapshotSummary.mostRecentTag ? ` · latest #${runtime.snapshotSummary.mostRecentTag}` : ""}`);
     }
-    lines.push(`  Runtime: ${parts.join(" · ")}`);
+    for (const row of detail) lines.push(`    ${row}`);
   }
 }
 

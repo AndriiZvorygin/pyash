@@ -181,7 +181,8 @@ test("human-readable report includes counts, job status, GPU, and runtime", asyn
   assert.doesNotMatch(output, /swac-1 · queued · ollama · model qwen3\.5:9b · from/u);
   assert.doesNotMatch(output, /forwarded-1/u);
   assert.match(output, /VRAM 8,192\/24,576 MB · 16,384 MB free · GPU 65%/u);
-  assert.match(output, /ollama · ready · loaded · model qwen3\.5:9b · GPU observed · stage prefill/u);
+  assert.match(output, /ollama · ready · loaded · model qwen3\.5:9b · GPU observed/u);
+  assert.match(output, /    stage prefill/um);
   assert.match(output, /SWAC \(swac\)/u);
   assert.match(output, /Mac Studio \(macstudio\)/u);
 });
@@ -215,7 +216,13 @@ test("glimmer jobs show session tags, predecessor hints and prefill progress", a
   assert.match(output, /job-other · queued · glimmer · model glimmer-model · session #c8920e41/u);
   assert.doesNotMatch(output, /job-other.*same session/u);
   assert.match(output, /job-anon · queued · glimmer · model glimmer-model$/um);
-  assert.match(output, /glimmer · running · loaded · model glimmer-model · GPU observed · stage prefill · prefill 34% · cached 120,000\/130,000 · 6,600 uncached left · slots 1 · cache RAM 16,384 MB · disk limit 32,768 MiB · snapshots configured/u);
+  assert.match(output, /glimmer · running · loaded · model glimmer-model · GPU observed/u);
+  assert.match(output, /    stage prefill/um);
+  assert.match(output, /    prefill 34% · cached 120,000\/130,000 · 6,600 uncached left/um);
+  assert.match(output, /    slots 1/um);
+  assert.match(output, /    cache RAM 16,384 MB/um);
+  assert.match(output, /    disk limit 32,768 MiB/um);
+  assert.match(output, /    snapshots configured/um);
 });
 
 test("commandcode overflow jobs are marked as offload", async () => {
