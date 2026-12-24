@@ -289,7 +289,7 @@ test("CLI returns failure after printing all hosts when one host is unavailable"
     failures: new Map([["http://swac:18886/health", new Error("host is down")]]),
   });
   let output = "";
-  const exitCode = await main({ fetchImpl, write: (text) => { output += text; } });
+  const exitCode = await main({ fetchImpl, readProviders: async () => null, write: (text) => { output += text; } });
 
   assert.equal(exitCode, 1);
   assert.match(output, /mriczo \(mriczo\)/u);

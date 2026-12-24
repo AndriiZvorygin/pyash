@@ -2,6 +2,7 @@
 
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { collectProviders, providerLines } from "./housekeeper_providers.mjs";
 
 export const REQUEST_TIMEOUT_MS = 5_000;
 export const HOSTS = Object.freeze([
@@ -321,6 +322,7 @@ function renderSnapshot(host, lines) {
 export function renderStatus(result, now = new Date()) {
   const timestamp = now instanceof Date ? now.toISOString() : new Date(now).toISOString();
   const lines = [`Housekeeper fleet status · ${timestamp}`];
+  if (result.providers) lines.push(...providerLines(result.hosts, result.providers));
   for (const host of result.hosts) {
     lines.push(`\n${host.label} (${host.id}) · ${hostState(host)}`);
     lines.push(`  Health: ${formatHealth(host)}`);
@@ -335,10 +337,14 @@ export function renderStatus(result, now = new Date()) {
 
 export async function main({
   fetchImpl = globalThis.fetch,
+  readProviders = collectProviders,
   write = (text) => process.stdout.write(text),
   timeoutMs = REQUEST_TIMEOUT_MS,
 } = {}) {
-  const result = await collectHousekeeperStatus({ fetchImpl, timeoutMs });
+  const [result, providers] = await Promise.all([
+    collectHousekeeperStatus({ fetchImpl, timeoutMs }), readProviders(),
+  ]);
+  result.providers = providers;
   write(`${renderStatus(result)}\n`);
   return result.hosts.some((host) => Object.keys(host.errors).length > 0) ? 1 : 0;
 }
