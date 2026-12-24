@@ -2,6 +2,10 @@
 
 Plan only. Keep the native Mac peer and Housekeeper admission. Do not change Linux defaults, deploy, or delete anything as part of planning. Follow [Strata retirement](strata-retirement.md) for fleet sequencing.
 
+This plan covers the separate Strata-to-Qwen4 project and remains plan-only.
+The deployed Muse Glimmer runtime is documented in the
+[Mac Studio Glimmer runtime record](macstudio-glimmer.md).
+
 ## 1. Select and stage the standard GGUF
 
 Use [UkisAI Swift-Qwen4-35B-A3B-GGUF](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GGUF), not the ATX repack or plain Qwen4. The [pinned inventory](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GGUF/tree/660ec6cb76afef682697c24d03c331ee2d9c0d05/Q4_K_M) contains two Q4_K_M shards (35,184,586,912 bytes total). A range read of shard one returned `general.architecture=qwen4exp`, registered in [upstream llama.cpp](https://github.com/ggml-org/llama.cpp/blob/master/src/llama-arch.cpp). This verifies format recognition, not Metal execution. The [MLX 4-bit card](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-MLX-4bit) warns against assuming stock MLX-LM support. Do not substitute it automatically.

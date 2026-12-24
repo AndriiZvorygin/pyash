@@ -21,7 +21,7 @@ Conclusion: a stock upstream `master` build at or after `b4db4ebf` runs Muse Gli
 | --- | --- | --- | --- | --- |
 | Mriczo | RTX 3090 24 GB, `sm_86`, CUDA 12.4 | `jakeatx/Swift-Qwen4-35B-A3B-ATX-24GB-4.6bpw-GGUF` (llamAmpere v0.9.0.5) | Fits, moderate context with FP16 KV; hybrid 4-bit KV (once #35154 lands) stretches it | **Primary candidate** |
 | SWAC | RTX 3060 12 GB | `jakeatx/Qwen4-35B-A3B-ATX-12GB-3.5bpw-GGUF` | **Does not fit** (≈21 GB > 12 GB) | Stays Qwen4 |
-| Mac Studio | Apple Silicon 64 GiB unified | Swift-Qwen4 (Metal, `llama-server :18082`) | Memory fits; **Metal/MPS `muse-glimmer` unverified** | Deferred |
+| Mac Studio | Apple M1 Ultra, 64 GiB unified | Muse Glimmer on Metal; Qwen4 weights/config retained for switch-back | **Canary deployed; 256K context and DFlash2 tested (2026-12-23)** | Verified |
 
 Glimmer and Qwen4 cannot co-reside on one 24 GB card; Glimmer is a **switchable** runtime, not a concurrent one. Confirm Mriczo's queue is idle and record the incumbent before any change.
 
@@ -343,3 +343,14 @@ results are recorded in §12.
 - Final Housekeeper status was healthy and idle with 23,747/24,576 MB used
   (378 MB free). Unlike the A/B phase in §17, max 15 is now the persistent
   configured setting.
+
+## 19. Mac Studio Metal deployment — 2026-12-23
+
+- Mac Studio is no longer deferred: a pinned upstream arm64/Metal llama.cpp
+  build loaded the official Glimmer INT4 model, DFlash2 drafter, and projector
+  through the native Mac Housekeeper. The host-specific command, registry
+  settings, artifact hashes, rollback boundary, and managed smoke-test evidence
+  are recorded in the [Mac Studio Glimmer runtime guide](macstudio-glimmer.md).
+- This uses Mac Studio's shared `llama.cpp` runtime entry; Qwen4 remains staged
+  for switch-back and is not co-resident. The earlier Mac Studio deferred
+  assessment in §1 is historical and is superseded by this canary record.

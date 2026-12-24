@@ -2,6 +2,7 @@
 
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { collectProviders, providerLines } from "./housekeeper_providers.mjs";
 
 export const REQUEST_TIMEOUT_MS = 5_000;
 export const HOSTS = Object.freeze([
@@ -56,6 +57,20 @@ async function getJson(url, { fetchImpl, timeoutMs }) {
   return payload;
 }
 
+function normalizePromptProgress(progress) {
+  if (!isRecord(progress)) return null;
+  const fields = ["promptTokens", "cachedTokens", "uncachedTokens", "uncachedLeft", "progressPercent"]
+    .map((name) => numberOrNull(progress[name]));
+  if (fields.some((value) => value === null)) return null;
+  return {
+    promptTokens: fields[0],
+    cachedTokens: fields[1],
+    uncachedTokens: fields[2],
+    uncachedLeft: fields[3],
+    progressPercent: fields[4],
+  };
+}
+
 function normalizeHealth(payload) {
   return {
     status: textOrNull(payload.status) ?? "unknown",
@@ -77,6 +92,7 @@ function normalizeSnapshot(payload) {
       vramUsedMb: numberOrNull(device.vramUsedMb),
       vramFreeMb: numberOrNull(device.vramFreeMb),
       gpuUtilization: numberOrNull(device.gpuUtilization),
+      utilizationProxy: textOrNull(device.utilizationProxy),
     })),
     executionSlots: executionSlots.filter(isRecord).map((slot) => ({
       deviceId: textOrNull(slot.deviceId) ?? "unknown",
@@ -89,6 +105,18 @@ function normalizeSnapshot(payload) {
       loaded: booleanOrNull(runtime.loaded),
       model: textOrNull(runtime.model),
       gpuObserved: booleanOrNull(runtime.gpuObserved),
+      stage: textOrNull(runtime.stage),
+      promptProgress: normalizePromptProgress(runtime.promptProgress),
+      slotCount: numberOrNull(runtime.slotCount),
+      cacheRamMb: numberOrNull(runtime.cacheRamMb),
+      cacheRamKnown: booleanOrNull(runtime.cacheRamKnown),
+      snapshotCache: booleanOrNull(runtime.snapshotCache),
+      cacheDiskMb: numberOrNull(runtime.cacheDiskMb),
+      snapshotSummary: isRecord(runtime.snapshotSummary) ? {
+        lastAction: textOrNull(runtime.snapshotSummary.lastAction),
+        count: numberOrNull(runtime.snapshotSummary.count),
+        mostRecentTag: textOrNull(runtime.snapshotSummary.mostRecentTag) ?? "",
+      } : null,
     })),
   };
 }
@@ -101,15 +129,31 @@ function normalizeQueue(payload, hostId, runtimes) {
     localQueuedCount: numberOrNull(payload.localQueuedCount),
     localRunningCount: numberOrNull(payload.localRunningCount),
     dispatchPaused: booleanOrNull(payload.dispatchPaused),
+    recentOffloads: Array.isArray(payload.recentOffloads)
+      ? payload.recentOffloads.filter(isRecord).slice(0, 3).map((offload) => ({
+          jobId: textOrNull(offload.jobId) ?? "",
+          model: textOrNull(offload.model) ?? "",
+          status: textOrNull(offload.status) ?? "",
+          seconds: numberOrNull(offload.seconds),
+        }))
+      : [],
     jobs: localJobs.map((job) => {
       const runtimeName = textOrNull(job.runtimeName) ?? "unknown";
       const runtimeModel = runtimes.find((runtime) => runtime.runtimeName === runtimeName)?.model;
+      const source = isRecord(job.source) ? textOrNull(job.source.hostId) : null;
       return {
         id: textOrNull(job.remoteJobId) ?? textOrNull(job.jobId) ?? textOrNull(job.id) ?? "unknown",
         status: textOrNull(job.status) ?? "unknown",
         runtimeName,
         model: textOrNull(job.model) ?? textOrNull(job.modelName) ?? runtimeModel ?? textOrNull(job.profileName),
         executionHostId: hostId,
+        sourceHostId: source ?? textOrNull(job.originHostId),
+        sessionTag: textOrNull(job.sessionTag) ?? "",
+        submittedAt: textOrNull(job.submittedAt) ?? "",
+        startedAt: textOrNull(job.startedAt) ?? "",
+        snapshotRestore: isRecord(job.snapshotRestore) ? textOrNull(job.snapshotRestore.outcome) ?? "" : "",
+        offload: runtimeName === "commandcode"
+          || (isRecord(job.route) && textOrNull(job.route.selectionPolicy) === "commandcode-overflow"),
       };
     }),
   };
@@ -185,7 +229,28 @@ function formatHealth(host) {
   return parts.join(" · ");
 }
 
-function renderQueue(host, lines) {
+function formatDuration(seconds) {
+  const total = Math.floor(seconds);
+  if (total < 60) return `${total}s`;
+  const minutes = Math.floor(total / 60);
+  if (minutes < 60) return `${minutes}m${String(total % 60).padStart(2, "0")}s`;
+  const hours = Math.floor(minutes / 60);
+  return `${hours}h${String(minutes % 60).padStart(2, "0")}m`;
+}
+
+function jobAgeSuffix(job, now) {
+  // Queued jobs age from submission; running jobs from start (falling
+  // back to submission when a host has not recorded a start yet).
+  const stamp = job.status === "running"
+    ? (job.startedAt || job.submittedAt)
+    : (job.submittedAt || job.startedAt);
+  if (!stamp) return "";
+  const started = Date.parse(stamp);
+  if (!Number.isFinite(started)) return "";
+  return ` ${formatDuration(Math.max(0, Math.round((now.getTime() - started) / 1000)))}`;
+}
+
+function renderQueue(host, lines, now = new Date()) {
   if (host.errors.queue) {
     lines.push(`  Queue: unavailable (${host.errors.queue})`);
     return;
@@ -195,11 +260,40 @@ function renderQueue(host, lines) {
     return;
   }
   lines.push(`  Queued: ${host.queue.localQueuedCount ?? "?"} · running: ${host.queue.localRunningCount ?? "?"}${host.queue.dispatchPaused === null ? "" : ` · dispatch ${host.queue.dispatchPaused ? "paused" : "active"}`}`);
+  const offloadCount = host.queue.jobs.filter((job) => job.offload).length;
+  if (offloadCount > 0) {
+    lines.push(`  Offload: ${offloadCount} commandcode job${offloadCount === 1 ? "" : "s"} active`);
+  }
+  for (const offload of host.queue.recentOffloads ?? []) {
+    const model = offload.model ? ` → ${offload.model}` : "";
+    const seconds = offload.seconds !== null ? ` · ${offload.seconds.toFixed(1)}s` : "";
+    lines.push(`  Recent offload: ${offload.jobId}${model} · ${offload.status}${seconds}`);
+  }
   if (host.queue.jobs.length === 0) {
     lines.push("  Jobs: none assigned locally");
   } else {
+    // Predecessor hints only when exactly one job of that runtime is
+    // running: then the previous same-runtime job is its unambiguous
+    // predecessor on an exclusive slot.
+    const runningByRuntime = new Map();
     for (const job of host.queue.jobs) {
-      lines.push(`  ${job.id} · ${job.status} · ${job.runtimeName}${job.model ? ` · model ${job.model}` : ""}`);
+      if (job.status === "running") runningByRuntime.set(job.runtimeName, (runningByRuntime.get(job.runtimeName) ?? 0) + 1);
+    }
+    const predecessorByRuntime = new Map();
+    for (const job of host.queue.jobs) {
+      const previous = predecessorByRuntime.get(job.runtimeName);
+      let hint = "";
+      if (job.status === "queued" && previous?.status === "running" && runningByRuntime.get(job.runtimeName) === 1
+          && previous.sessionTag && job.sessionTag) {
+        hint = previous.sessionTag === job.sessionTag ? " · same session" : " · session change";
+      }
+      const session = job.sessionTag ? ` · session #${job.sessionTag}` : "";
+      const restore = job.snapshotRestore && job.snapshotRestore !== "none" ? ` · restore ${job.snapshotRestore}` : "";
+      const route = job.sourceHostId && job.sourceHostId !== "unknown" && job.sourceHostId !== job.executionHostId
+        ? ` · from ${job.sourceHostId} → ${job.executionHostId}` : "";
+      const offload = job.offload ? " · offload commandcode" : "";
+      lines.push(`  ${job.id} · ${job.status}${jobAgeSuffix(job, now)} · ${job.runtimeName}${job.model ? ` · model ${job.model}` : ""}${session}${hint}${restore}${route}${offload}`);
+      predecessorByRuntime.set(job.runtimeName, job);
     }
   }
 }
@@ -214,7 +308,11 @@ function renderSnapshot(host, lines) {
     return;
   }
   for (const device of host.snapshot.devices) {
-    const gpu = device.gpuUtilization === null ? "GPU n/a" : `GPU ${formatMb(device.gpuUtilization)}%`;
+    const gpu = device.gpuUtilization === null
+      ? "GPU n/a"
+      : device.utilizationProxy === "cpu"
+        ? `CPU proxy ${formatMb(device.gpuUtilization)}%`
+        : `GPU ${formatMb(device.gpuUtilization)}%`;
     lines.push(`  ${device.deviceId}: VRAM ${formatMb(device.vramUsedMb)}/${formatMb(device.vramTotalMb)} MB · ${formatMb(device.vramFreeMb)} MB free · ${gpu}`);
   }
   for (const slot of host.snapshot.executionSlots) {
@@ -228,30 +326,73 @@ function renderSnapshot(host, lines) {
     if (runtime.model) parts.push(`model ${runtime.model}`);
     if (runtime.gpuObserved !== null) parts.push(runtime.gpuObserved ? "GPU observed" : "GPU not observed");
     lines.push(`  Runtime: ${parts.join(" · ")}`);
+    // Detail rows keep the identity line short instead of wrapping one long
+    // line: stage, prefill, cache and snapshot state each get their own row.
+    const detail = [];
+    if (runtime.stage) detail.push(`stage ${runtime.stage}`);
+    if (runtime.promptProgress) {
+      const p = runtime.promptProgress;
+      detail.push(`prefill ${p.progressPercent}% · cached ${numberFormatter.format(p.cachedTokens)}/${numberFormatter.format(p.promptTokens)} · ${numberFormatter.format(p.uncachedLeft)} uncached left`);
+    }
+    if (runtime.slotCount) detail.push(`slots ${runtime.slotCount}`);
+    if (runtime.cacheRamKnown === true) {
+      detail.push(runtime.cacheRamMb ? `cache RAM ${numberFormatter.format(runtime.cacheRamMb)} MB` : "cache RAM off");
+    }
+    if (runtime.cacheDiskMb > 0) detail.push(`disk limit ${numberFormatter.format(runtime.cacheDiskMb)} MiB`);
+    if (runtime.snapshotCache === true) detail.push(`snapshots ${runtime.snapshotSummary?.lastAction ?? "configured"}`);
+    if (runtime.snapshotSummary?.count) {
+      detail.push(`snapshot index: ${runtime.snapshotSummary.count} saved${runtime.snapshotSummary.mostRecentTag ? ` · latest #${runtime.snapshotSummary.mostRecentTag}` : ""}`);
+    }
+    for (const row of detail) lines.push(`    ${row}`);
   }
+}
+
+function fleetTotalsLine(hosts) {
+  // Local counts only: a forwarded job is counted on its execution host,
+  // so summing local queues counts every job exactly once.
+  let totalQueued = 0;
+  let totalRunning = 0;
+  let unreported = 0;
+  for (const host of hosts) {
+    if (host.queue?.localQueuedCount == null || host.queue?.localRunningCount == null) {
+      unreported += 1;
+      continue;
+    }
+    totalQueued += host.queue.localQueuedCount;
+    totalRunning += host.queue.localRunningCount;
+  }
+  return `Fleet totals · queued: ${totalQueued} · running: ${totalRunning}` +
+    (unreported ? ` · ${unreported} host${unreported === 1 ? "" : "s"} unavailable` : "");
 }
 
 export function renderStatus(result, now = new Date()) {
   const timestamp = now instanceof Date ? now.toISOString() : new Date(now).toISOString();
   const lines = [`Housekeeper fleet status · ${timestamp}`];
+  lines.push("Routing precedence · mriczo → SWAC → Mac Studio → external backups");
+  lines.push(fleetTotalsLine(result.hosts));
   for (const host of result.hosts) {
     lines.push(`\n${host.label} (${host.id}) · ${hostState(host)}`);
     lines.push(`  Health: ${formatHealth(host)}`);
-    renderQueue(host, lines);
+    renderQueue(host, lines, now);
     renderSnapshot(host, lines);
     for (const [endpoint, message] of Object.entries(host.errors)) {
       if (!["health", "queue", "snapshot"].includes(endpoint)) lines.push(`  ${endpoint}: ${message}`);
     }
   }
+  if (result.providers) lines.push(...providerLines(result.hosts, result.providers));
   return lines.join("\n");
 }
 
 export async function main({
   fetchImpl = globalThis.fetch,
+  readProviders = collectProviders,
   write = (text) => process.stdout.write(text),
   timeoutMs = REQUEST_TIMEOUT_MS,
 } = {}) {
-  const result = await collectHousekeeperStatus({ fetchImpl, timeoutMs });
+  const [result, providers] = await Promise.all([
+    collectHousekeeperStatus({ fetchImpl, timeoutMs }), readProviders(),
+  ]);
+  result.providers = providers;
   write(`${renderStatus(result)}\n`);
   return result.hosts.some((host) => Object.keys(host.errors).length > 0) ? 1 : 0;
 }
