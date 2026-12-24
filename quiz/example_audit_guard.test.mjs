@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { buildProgram } from "../program/program.mjs";
-import { classify, splitRecordedFailures, summarize } from "../command/example_audit_rules.mjs";
+import { backendPattern, classify, splitRecordedFailures, summarize, vliwPattern } from "../command/example_audit_rules.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -187,4 +187,52 @@ test("a recorded failure that still fails is neither fixed nor removed", () => {
   });
   assert.deepEqual(split.fixed, []);
   assert.deepEqual(split.noLongerFailing, []);
+});
+
+test("VLIW verbs are recognized as lowering-only, not runner defects", () => {
+  // The audit runs examples through the plain JS runner, but verbs such as
+  // kl6m psas, pluk tlas, gjat bwit, dvis and dwic kwap exist only in the VLIW
+  // lowering library and are validated by the Rust conformance quiz. An example
+  // that uses them is not a runner defect; it needs the VLIW harness.
+  assert.ok(vliwPattern.test("ob ve float32 1 2 by ve float32 1 2 be kl6m psas do"));
+  assert.ok(vliwPattern.test("ob name prediction by name answer to name num count be pluk tlas do"));
+  assert.ok(vliwPattern.test("from name features to name num answer be gjat bwit do"));
+  assert.ok(vliwPattern.test("ob num 1 to name rem be dvis do"));
+  assert.ok(vliwPattern.test("ob name door be dwic kwap do"));
+});
+
+test("ordinary runner verbs are not VLIW lowering verbs", () => {
+  // The pattern must not swallow the verbs the plain runner does understand,
+  // or the audit would skip examples it can actually run.
+  assert.doesNotMatch("ob num 1 to name rem be plus do", vliwPattern);
+  assert.doesNotMatch("ob num 1 to name rem be subtract do", vliwPattern);
+  assert.doesNotMatch("ob num 1 to name rem be multiply do", vliwPattern);
+  assert.doesNotMatch("ob num 1 to name rem be divide do", vliwPattern);
+  assert.doesNotMatch("ob name picked be read do", vliwPattern);
+  assert.doesNotMatch("ob num 1 to this ti ob ti num be plus do", vliwPattern);
+});
+
+test("every VLIW-lowering example in the repo is skipped, not failed", async () => {
+  // The ten examples that use VLIW-only verbs are validated by the Rust
+  // conformance quiz, so the plain-runner audit must skip them. If any of them
+  // stops being skipped it would come back as a false failure.
+  const dir = path.join(repoRoot, "examples", "pyash");
+  const names = (await fs.readdir(dir)).filter((name) => name.endsWith(".pya"));
+  const vliwExamples = [];
+  for (const name of names) {
+    const source = await fs.readFile(path.join(dir, name), "utf8");
+    if (vliwPattern.test(source)) vliwExamples.push(name);
+  }
+  assert.deepEqual(vliwExamples.sort(), [
+    "iwsp-linear-scorer-v1.pya",
+    "iwsp-maximum-index.pya",
+    "iwsp-minimal-role-projected-block.pya",
+    "iwsp-pyash-projected-attention.pya",
+    "iwsp-qkv-projection.pya",
+    "iwsp-stable-softmax-float64.pya",
+    "iwsp-stable-softmax.pya",
+    "iwsp-two-key-one-query-attention.pya",
+    "iwsp-wsd-bank-sense-selection.pya",
+    "vliw-pluk-tlas.pya"
+  ]);
 });

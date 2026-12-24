@@ -24,7 +24,7 @@ import { fileURLToPath } from "node:url";
 
 import { parse } from "../program/understand/index.mjs";
 import { splitSentences } from "../program/library/sentenceSplitter.mjs";
-import { backendPattern, classify, networkPattern, splitRecordedFailures, summarize } from "./example_audit_rules.mjs";
+import { backendPattern, classify, networkPattern, splitRecordedFailures, summarize, vliwPattern } from "./example_audit_rules.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
@@ -153,6 +153,10 @@ for (const file of files) {
   }
   if (networkPattern.test(source)) {
     results.push({ file, status: "skipped", reason: "needs live network" });
+    continue;
+  }
+  if (vliwPattern.test(source)) {
+    results.push({ file, status: "skipped", reason: "needs VLIW lowering" });
     continue;
   }
   const started = Date.now();

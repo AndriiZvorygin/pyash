@@ -9,6 +9,13 @@
 export const backendPattern = /\b(uvx|mcp-server-time|mind_ollama|mind_openai|mind_minimax|mind_zai|mind_strata)\b/;
 // Examples that perform live network I/O are likewise skipped offline.
 export const networkPattern = /\b(download|web search|web-search|confederation-priest-run)\b/;
+// Examples built on verbs that exist only in the VLIW lowering library (not in
+// the plain JS runner the audit uses) cannot be audited by the runner; they are
+// validated by the Rust conformance quiz instead, so the audit skips them. The
+// verbs listed here are exactly those the runner does not dispatch: plus,
+// subtract, multiply, divide, invert, exponential, choose, xor and remains are
+// runner-supported and must stay out of this pattern.
+export const vliwPattern = /\b(kl6m psas|pluk tlas|gjat bwit|dwic kwap|dvis)\b/;
 
 // Classify a failure so parameterized templates and environment-dependent
 // examples are not reported as runtime defects.
