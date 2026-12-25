@@ -52,9 +52,19 @@ RUN cmake -S /src -B /build \
 FROM nvidia/cuda:12.8.1-runtime-ubuntu22.04
 
 # The shared-library build links OpenMP; the runtime image ships without it.
+# libmtmd decodes WebP and video buffers by shelling out to ffmpeg/ffprobe
+# (PNG/JPEG go through Wuffs), so vision input fails with "Failed to load
+# image or audio file" without them. Ubuntu 22.04's ffmpeg 4.4 is not enough:
+# mtmd probes buffers with `cache:pipe:0 -read_ahead_limit -1`, which 4.4's
+# cache protocol rejects (exit 1), so every WebP fails. Ship the static
+# ffmpeg 7 build, which handles that probe; /usr/local/bin precedes
+# /usr/bin on PATH.
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends libgomp1 \
-  && rm -rf /var/lib/apt/lists/*
+  && apt-get install -y --no-install-recommends libgomp1 curl xz-utils ca-certificates \
+  && curl -fsSL -o /tmp/ffmpeg.tar.xz https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz \
+  && tar -xf /tmp/ffmpeg.tar.xz -C /tmp \
+  && install -m 0755 /tmp/ffmpeg-*-amd64-static/ffprobe /tmp/ffmpeg-*-amd64-static/ffmpeg /usr/local/bin/ \
+  && rm -rf /tmp/ffmpeg.tar.xz /tmp/ffmpeg-*-amd64-static /var/lib/apt/lists/*
 
 COPY --from=build /install /usr/local
 RUN ldconfig
