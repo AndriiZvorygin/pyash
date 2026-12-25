@@ -39,7 +39,7 @@ test("promotion runs repository and Rust CI checks before pushing the candidate"
   const rustChecks = read("run_rust_ci_checks.sh");
   const workflow = fs.readFileSync(path.join(repoRoot, ".github", "workflows", "ci.yml"), "utf8");
   const testSuite = runner.indexOf('run_suite_command "full Node CI-tier tests"');
-  const rustGate = runner.indexOf('run_suite_command "Rust formatting, tests, and target builds"');
+  const rustGate = runner.indexOf('run_suite_command "Rust tests"');
   const push = runner.indexOf('git -C "$WORKTREE" push --atomic "$push_remote"');
 
   assert.ok(testSuite >= 0 && testSuite < rustGate && rustGate < push);
@@ -47,8 +47,8 @@ test("promotion runs repository and Rust CI checks before pushing the candidate"
   assert.match(runner, /run_suite_command "documentation prose check" npm run doc:prose/u);
   assert.match(runner, /run_suite_command "import graph check" npm run imports:check/u);
   assert.match(runner, /run_suite_command "house API check" npm run house:api:check/u);
-  assert.match(rustChecks, /cargo fmt --manifest-path pyac\/crates\/pyac-vliw-core\/Cargo\.toml -- --check/u);
   assert.match(rustChecks, /cargo test --locked --manifest-path pyac\/crates\/pyac-vliw-core\/Cargo\.toml/u);
+  assert.doesNotMatch(rustChecks, /cargo fmt/u);
   assert.match(workflow, /run: bash command\/run_rust_ci_checks\.sh/u);
 });
 

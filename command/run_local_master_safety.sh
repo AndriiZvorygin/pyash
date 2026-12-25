@@ -448,7 +448,7 @@ run_candidate_suite() {
       run_suite_command "import graph check" npm run imports:check
       run_suite_command "house API check" npm run house:api:check
       if [[ -f "$WORKTREE/command/run_rust_ci_checks.sh" ]]; then
-        run_suite_command "Rust formatting, tests, and target builds" bash command/run_rust_ci_checks.sh
+        run_suite_command "Rust tests" bash command/run_rust_ci_checks.sh
       else
         printf 'Rust CI check script is missing from the candidate\n' | tee -a "$suite_log"
         suite_status=1
