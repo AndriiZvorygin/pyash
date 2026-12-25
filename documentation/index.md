@@ -1,5 +1,9 @@
 # Documentation Index
 
+- [Getting started](getting-started.md) — five-minute newcomer path: install,
+  hello world, REPL, first program, tests, and where to go next.
+- [Examples index](../examples/README.md) — curated ladder of examples that
+  run locally with no model backend.
 - [GPU Housekeeper operator guide](../container/gpu-housekeeper/README.md) — SSH
   setup and permissions, model/runtime inventory, benchmarking, multi-host
   routing, and operations.

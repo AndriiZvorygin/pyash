@@ -98,7 +98,40 @@ This is why the repo includes both small arithmetic examples and larger channels
 - Provider endpoints such as Ollama remain deployment details behind the managed runtime.
 - Environment variables are documented in `configure/env.example`
 
-## Install And Quizzes
+## Install
+
+```bash
+git clone --recurse-submodules https://gitlab.com/pyac/pyash.git
+cd pyash
+npm ci
+```
+
+`npm ci` installs the runtime dependencies (including `yaml`, which the core
+path imports) and takes a few seconds. The GPU Housekeeper submodule is
+optional for language work; clone with `--recurse-submodules` only if you plan
+to use `./housekeeper`.
+
+Verify the install with the hello-world example — it needs no model, network,
+or configuration:
+
+```bash
+./run examples/pyash/hello-world.pya
+# Hello, world!
+```
+
+For a new here, continue with the
+[getting-started guide](documentation/getting-started.md) instead of reading
+this README top to bottom.
+
+## Quizzes
+
+Start with a fast smoke check while iterating:
+
+```bash
+node --test quiz/core.test.mjs
+```
+
+The full suite:
 
 ```bash
 npm test
@@ -113,7 +146,13 @@ for a root-only run; `npm run test:houses` is an explicit house-inclusive alias.
 
 ## Quick Start
 
-Run the REPL:
+Run the hello-world program:
+
+```bash
+./run examples/pyash/hello-world.pya
+```
+
+Then try the REPL:
 
 ```bash
 node program/main.mjs
@@ -126,11 +165,16 @@ REPL commands:
 - `quit` exits
 - `paste` enters multi-line mode
 
-Run a program:
+Run another program:
 
 ```bash
 ./run examples/pyash/add-basic.pya
 ```
+
+Once the basics work, `pyash configure intro` (after `npm link`) walks through
+optional setup — channels, model relays, and agents — in recommended order.
+Model-backed work is optional; the language, compiler, and most examples run
+without any configured backend.
 
 Run a source refinery toward the VLIW goal:
 
@@ -301,6 +345,8 @@ Still evolving or fragile:
 
 ## Documentation Map
 
+- [Getting started](documentation/getting-started.md) — five-minute path from
+  clone to first program, REPL, and tests.
 - [GPU Housekeeper operator guide](container/gpu-housekeeper/README.md) — setup
   over SSH, account permissions, model/runtime inventory, benchmarking,
   multi-host routing, and operations.
@@ -315,16 +361,19 @@ Still evolving or fragile:
 
 ## Examples
 
-Examples live in `examples/`.
+Examples live in `examples/`. Start with the curated ladder in
+[`examples/README.md`](examples/README.md) — every entry there runs locally
+with no model backend. Good first examples:
 
-Good first examples:
-
+- `examples/pyash/hello-world.pya`
 - `examples/pyash/add-basic.pya`
 - `examples/pyash/ceremony-invoke.pya`
 - `examples/pyash/evoke-ret.pya`
 - `examples/pyash/read-file.pya`
 - `examples/pyash/compile-loop.pya`
-- `examples/pyash/mind-tool-call.pya`
+
+Examples that need a model backend (Ollama, Housekeeper, or a provider relay)
+are marked as such in `examples/README.md`.
 
 ## Contributor Notes
 

@@ -2,6 +2,9 @@
   "name": "pyash",
   "version": "0.1.0",
   "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "test": "node command/run-tests.mjs",
     "test:houses": "PYASH_INCLUDE_HOUSE_TESTS=1 node command/run-tests.mjs",
