@@ -1,3 +1,6 @@
 [submodule "container/gpu-housekeeper"]
 	path = container/gpu-housekeeper
 	url = https://github.com/AndriiZvorygin/gpu-housekeeper.git
+[submodule "pyac"]
+	path = pyac
+	url = https://github.com/AndriiZvorygin/pyac.git

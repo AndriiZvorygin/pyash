@@ -24,8 +24,8 @@ const SUMO_RELEASE = "WordNet 3.0 mapping snapshot f0c126842d098a312e390479b38ec
 /** The mounted Kiwix site; a Wiktionary citation is a path on it, not a download. */
 const WIKTIONARY_SITE = "https://zim.zvorygin.ca";
 const binaryCandidates = [
-  path.join(root, "rust/pyac/target/release/pyac-dictionary"),
-  path.join(root, "rust/pyac/target/debug/pyac-dictionary")
+  path.join(root, "pyac/target/release/pyac-dictionary"),
+  path.join(root, "pyac/target/debug/pyac-dictionary")
 ];
 
 function usageError(message) {
@@ -41,7 +41,7 @@ async function executablePath() {
       // The Rust executable is built once during setup, never on command invocation.
     }
   }
-  throw new Error(`pyac-dictionary executable is missing; build it once with: cargo build --release --manifest-path ${path.join(root, "rust/pyac/Cargo.toml")} --bin pyac-dictionary`);
+  throw new Error(`pyac-dictionary executable is missing; build it once with: cargo build --release --manifest-path ${path.join(root, "pyac/crates/pyac/Cargo.toml")} --bin pyac-dictionary`);
 }
 
 function runBinary(binary, args, input) {

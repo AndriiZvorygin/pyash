@@ -154,7 +154,7 @@ const prahIndex = lines.findLastIndex((line) => line.trim() === "prah");
 if (prahIndex < 0) throw new Error("curated glosses has no closing prah");
 
 const { execFileSync } = await import("node:child_process");
-const binary = path.resolve(moduleDirectory, "../rust/pyac/target/release/pyac-dictionary");
+const binary = path.resolve(moduleDirectory, "../pyac/target/release/pyac-dictionary");
 /**
  * Resolve an English atom label to its Pyac spelling.
  *

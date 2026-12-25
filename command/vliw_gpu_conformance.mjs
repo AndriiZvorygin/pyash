@@ -784,7 +784,7 @@ export function executeRustCpuReference(packs) {
     "run",
     "--quiet",
     "--manifest-path",
-    "rust/pyac/Cargo.toml",
+    "pyac/crates/pyac/Cargo.toml",
     "--example",
     "vliw_reference"
   ], {
@@ -808,7 +808,7 @@ export function executeRustCpuProgramletFailureReference(pack) {
     "run",
     "--quiet",
     "--manifest-path",
-    "rust/pyac/Cargo.toml",
+    "pyac/crates/pyac/Cargo.toml",
     "--example",
     "vliw_reference"
   ], {

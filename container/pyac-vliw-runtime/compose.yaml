@@ -22,7 +22,6 @@ services:
       - PYAC_VLIW_RUNTIME_PORT=18887
       - PYAC_VLIW_RUNTIME_CONCURRENCY=${PYAC_VLIW_RUNTIME_CONCURRENCY:-1}
       - PYAC_VLIW_RUNTIME_TIMEOUT_SEC=${PYAC_VLIW_RUNTIME_TIMEOUT_SEC:-1800}
-      - PYAC_VLIW_WORKER_PATH=/service/pyac-vliw-gpu-worker
       - PYAC_VLIW_SPIRV_PATH=/service/pyac_vliw_gpu_kernel.spv
       - PYAC_VLIW_PIPELINE_CACHE_PATH=/service/artifacts/pyac_vliw_pipeline_cache.bin
       - NVIDIA_DRIVER_CAPABILITIES=compute,utility,graphics

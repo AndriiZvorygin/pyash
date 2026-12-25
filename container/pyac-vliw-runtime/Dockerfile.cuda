@@ -24,27 +24,27 @@ RUN rustup toolchain install nightly-2026-08-15 --profile minimal \
       --component llvm-bitcode-linker
 WORKDIR /src
 COPY rust-toolchain.toml ./
-COPY rust/ ./rust/
+COPY pyac/ ./pyac/
 RUN --mount=type=cache,target=/root/.cargo/registry \
-    --mount=type=cache,target=/src/rust/pyac-gpu/cuda-kernel/target \
+    --mount=type=cache,target=/src/pyac/crates/gpu/cuda-kernel/target \
     RUSTFLAGS="-C target-cpu=sm_86" \
     cargo +nightly-2026-08-15 rustc --locked --release \
-      --manifest-path rust/pyac-gpu/cuda-kernel/Cargo.toml \
+      --manifest-path pyac/crates/gpu/cuda-kernel/Cargo.toml \
       --target nvptx64-nvidia-cuda \
       -Z build-std=core -Z build-std-features=compiler-builtins-mem \
- && mkdir -p /out \
- && ptxas -v -arch=sm_86 \
-      rust/pyac-gpu/cuda-kernel/target/nvptx64-nvidia-cuda/release/pyac_vliw_cuda_kernel.ptx \
+  && mkdir -p /out \
+  && ptxas -v -arch=sm_86 \
+      pyac/crates/gpu/cuda-kernel/target/nvptx64-nvidia-cuda/release/pyac_vliw_cuda_kernel.ptx \
       -o /out/pyac_vliw_gpu_kernel.cubin \
- && sha256sum /out/pyac_vliw_gpu_kernel.cubin | cut -d' ' -f1 > /out/cubin.sha256
+  && sha256sum /out/pyac_vliw_gpu_kernel.cubin | cut -d' ' -f1 > /out/cubin.sha256
 RUN --mount=type=cache,target=/root/.cargo/registry \
-    --mount=type=cache,target=/src/rust/pyac-gpu/worker/target \
+    --mount=type=cache,target=/src/pyac/target \
     digest="$(cat /out/cubin.sha256)" \
- && export PYAC_VLIW_BUILD_CUBIN_SHA256="$digest" \
- && cargo build --locked --release --features cuda \
-      --manifest-path rust/pyac-gpu/worker/Cargo.toml \
+  && export PYAC_VLIW_BUILD_CUBIN_SHA256="$digest" \
+  && cargo build --locked --release --features cuda \
+      --manifest-path pyac/crates/gpu/worker/Cargo.toml \
       --bin pyac-vliw-runtime \
- && install -m 0755 rust/pyac-gpu/worker/target/release/pyac-vliw-runtime /out/ \
+ && install -m 0755 pyac/target/release/pyac-vliw-runtime /out/ \
  && compiler="$(rustc +nightly-2026-08-15 --version)" \
  && assembler="$(ptxas --version | sed -n 's/^Cuda compilation tools, //p')" \
  && { \

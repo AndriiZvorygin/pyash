@@ -5,7 +5,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const binary = path.join(root, "rust/pyac/target/release/pyac-dictionary");
+const binary = path.join(root, "pyac/target/release/pyac-dictionary");
 const volume = path.join(root, "program/library/dictionary/reference.pyac");
 
 // Every grammatical atom in the volume must carry a definition from some source,

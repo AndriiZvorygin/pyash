@@ -186,10 +186,10 @@ together.
 From the repository root, build the CLI executable once:
 
 ```sh
-cargo build --release --manifest-path rust/pyac/Cargo.toml --bin pyac-dictionary
+cargo build --release --manifest-path pyac/crates/pyac/Cargo.toml --bin pyac-dictionary
 ```
 
-The binary is written to `rust/pyac/target/release/pyac-dictionary`. Normal
+The binary is written to `pyac/target/release/pyac-dictionary`. Normal
 dictionary commands use that on-disk executable; they do not invoke Cargo or
 compile source. Rebuild it only when the Rust CLI changes, not when entries
 change. If the executable is absent, the command fails with the build

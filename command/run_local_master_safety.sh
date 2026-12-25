@@ -371,6 +371,13 @@ run_candidate_suite() {
     return 1
   fi
 
+  if ! git -C "$WORKTREE" submodule update --init --recursive; then
+    printf 'submodule checkout failed; preserving candidate for review\n'
+    KEEP_WORKTREE=1
+    FINAL_STATUS=submodule-checkout-failed
+    return 1
+  fi
+
   if [[ -f "$WORKTREE/package.json" ]]; then
     printf '\n== development CI toolchain bootstrap ==\n'
     if ! (cd "$WORKTREE" && npm run bootstrap -- --with-whisper); then
@@ -406,9 +413,9 @@ run_candidate_suite() {
     fi
   fi
 
-  if [[ -f "$WORKTREE/rust/pyac/Cargo.toml" ]]; then
+  if [[ -f "$WORKTREE/pyac/crates/pyac/Cargo.toml" ]]; then
     printf '\n== Rust dictionary executable build ==\n'
-    if ! (cd "$WORKTREE" && cargo build --locked --release --manifest-path rust/pyac/Cargo.toml --bin pyac-dictionary); then
+    if ! (cd "$WORKTREE" && cargo build --locked --release --manifest-path pyac/crates/pyac/Cargo.toml --bin pyac-dictionary); then
       printf 'Rust dictionary executable build failed; preserving candidate for review\n'
       KEEP_WORKTREE=1
       FINAL_STATUS=rust-build-failed

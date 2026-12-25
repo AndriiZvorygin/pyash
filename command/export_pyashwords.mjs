@@ -18,7 +18,7 @@ import { encodePyacWord, decodePyacWord } from "../program/library/vliw/word_cod
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const VOLUME = path.join(root, "program/library/dictionary/reference.pyac");
 const TARGET = path.join(root, "program/library/pyashWords.json");
-const BINARY = path.join(root, "rust/pyac/target/release/pyac-dictionary");
+const BINARY = path.join(root, "pyac/target/release/pyac-dictionary");
 
 /** Every key in the volume with its English forms. */
 function readExport() {

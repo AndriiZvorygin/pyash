@@ -129,7 +129,7 @@ function collectCudaArtifacts(root, host) {
 export async function collectVliwConformanceEnvironment(root, { cudaHost } = {}) {
   const targetDirectory = process.env.CARGO_TARGET_DIR
     ? path.resolve(root, process.env.CARGO_TARGET_DIR)
-    : path.join(root, "rust/pyac/target");
+    : path.join(root, "pyac/target");
   const cpuExecutable = await fileMetrics(path.join(targetDirectory, "debug/examples/vliw_reference"));
   const gpu = cudaHost ? collectCudaArtifacts(root, cudaHost) : await collectGpuArtifacts(root);
   const gpuInfo = cudaHost
