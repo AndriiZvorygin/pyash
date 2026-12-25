@@ -22,6 +22,8 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci
+      - name: Run newcomer smoke (fresh-clone first-run path)
+        run: npm run smoke:newcomer
       - name: Bootstrap external toolchains
         run: npm run bootstrap -- --with-whisper
       - name: Provision the sibling dictionary checkout
@@ -52,7 +54,7 @@ jobs:
           if ! rustup show active-toolchain; then
             rustup toolchain install
           fi
-          cargo build --locked --manifest-path rust/pyac/Cargo.toml --bin pyac-dictionary
+          cargo build --locked --release --manifest-path pyac/crates/pyac/Cargo.toml --bin pyac-dictionary
       - name: Run quiz tests changed on dev
         shell: bash
         run: |
@@ -87,6 +89,8 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci
+      - name: Run newcomer smoke (fresh-clone first-run path)
+        run: npm run smoke:newcomer
       - name: Run smoke tests
         run: npm run test:ci:smoke
       - name: Run GPU Housekeeper tests

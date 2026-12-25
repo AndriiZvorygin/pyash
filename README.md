@@ -11,6 +11,18 @@ In practice, this repo is both:
 
 Pyash sentences use a speakable subject-object-verb style such as `exists su name counter ob num 7 be number ya`. Verbs like `plus`, `subtract`, `multiply`, `divide`, `invert`, `giant`, `tiny`, `equally`, `understand`, `read`, `mind`, and `chip` route to concrete implementations based on case and type signatures rather than positional arguments.
 
+**New here?** Try it in 30 seconds — no model, network service, or
+configuration needed:
+
+```bash
+git clone https://gitlab.com/pyac/pyash.git && cd pyash
+npm ci
+./run examples/pyash/hello-world.pya
+```
+
+Then follow the [getting-started guide](documentation/getting-started.md) for
+the REPL, your first program, and tests.
+
 The runtime is native ESM Node.js, uses the built-in `node:test` runner, and keeps normative specs under `documentation/specifications/`.
 
 ## What This Project Is

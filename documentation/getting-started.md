@@ -56,7 +56,7 @@ su name counter ob what que
 ```
 
 Commands: `mem` dumps remembered sentences, `reset` clears memory, `paste`
-enters multi-line mode, `quit` exits.
+enters multi-line mode, `help` (or `?`) reprints the banner, `quit` exits.
 
 ## 5. Write your own program
 

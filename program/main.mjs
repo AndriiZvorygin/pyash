@@ -76,14 +76,23 @@ async function repl() {
   }
   const rl = readline.createInterface({ input, output });
 
+  const printHelp = () => {
+    console.log("Commands:");
+    console.log("  mem    - show current memory (all sentences, last-write-wins)");
+    console.log("  reset  - clear memory");
+    console.log("  quit   - exit");
+    console.log("  paste  - enter multi-line mode (end with a single '.' on its own line)");
+    console.log("  help   - show this help");
+    console.log("");
+    console.log("Try: ob text \"Hello, world!\" be write do");
+    console.log("     exists su name counter ob num 7 be number ya");
+    console.log("");
+    console.log("Type a Pyash sentence to interpret it.");
+  };
+
   console.log("Pyash REPL");
-  console.log("Commands:");
-  console.log("  mem    - show current memory (all sentences, last-write-wins)");
-  console.log("  reset  - clear memory");
-  console.log("  quit   - exit");
-  console.log("  paste  - enter multi-line mode (end with a single '.' on its own line)");
+  printHelp();
   console.log("");
-  console.log("Type a Pyash sentence to interpret it.\n");
 
   const toResultSentence = (res, fallbackSentence) => {
     if (res?.mood && res?.be) return res;
@@ -104,6 +113,11 @@ async function repl() {
 
       if (trimmed === "quit" || trimmed === "exit") {
         return "quit";
+      }
+
+      if (trimmed === "help" || trimmed === "?") {
+        printHelp();
+        continue;
       }
 
       if (trimmed === "mem") {
