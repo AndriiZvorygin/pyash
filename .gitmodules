@@ -4,3 +4,12 @@
 [submodule "pyac"]
 	path = pyac
 	url = https://github.com/AndriiZvorygin/pyac.git
+[submodule "container/glimmer"]
+	path = container/glimmer
+	url = https://github.com/AndriiZvorygin/glimmer.git
+[submodule "container/katago"]
+	path = container/katago
+	url = https://github.com/AndriiZvorygin/katago.git
+[submodule "container/searxng"]
+	path = container/searxng
+	url = https://github.com/AndriiZvorygin/searxng.git
