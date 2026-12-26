@@ -1,3 +1,7 @@
+// Start times render in local time; pin the zone so expectations are
+// deterministic on any host (UTC-5 in December).
+process.env.TZ = "America/Toronto";
+
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -217,9 +221,28 @@ test("job lines show how long each job has been queued or running", async () => 
   const result = await collectHousekeeperStatus({ fetchImpl });
   const output = renderStatus(result, new Date("2026-12-24T13:01:00.000Z"));
 
-  assert.match(output, /job-waiting · queued 2m30s · glimmer/u);
-  assert.match(output, /job-running · running 1m00s · glimmer/u);
-  assert.match(output, /job-unknown · queued · glimmer/u);
+  assert.match(output, /job-waiting · queued 2m30s · start 07:58:30 · direct · glimmer glimmer-model/u);
+  assert.match(output, /job-running · running 1m00s · start 07:59:00 · direct · glimmer glimmer-model/u);
+  assert.match(output, /job-unknown · queued · direct · glimmer glimmer-model/u);
+});
+
+test("health line shows the startup phase while not ready", async () => {
+  const fetchImpl = async (url) => {
+    const match = /^http:\/\/([^/]+):18886\/(health|queue|snapshot)$/u.exec(String(url));
+    if (match[2] === "health") {
+      return new Response(JSON.stringify({
+        status: "starting", ready: false, acceptingJobs: false,
+        startup: { state: "restoring", ready: false, restoredJobs: 0, phase: "warming metrics cache", error: "" },
+      }), { status: 200 });
+    }
+    if (match[2] === "queue") {
+      return new Response(JSON.stringify({ localQueuedCount: 0, localRunningCount: 0, dispatchPaused: false, jobs: [] }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ devices: [], executionSlots: [], runtimes: [] }), { status: 200 });
+  };
+  const result = await collectHousekeeperStatus({ fetchImpl });
+  const output = renderStatus(result, new Date("2026-12-24T13:01:00.000Z"));
+  assert.match(output, /Health: starting · not ready · not accepting jobs · starting: warming metrics cache/u);
 });
 
 test("human-readable report includes counts, job status, GPU, and runtime", async () => {
@@ -231,9 +254,9 @@ test("human-readable report includes counts, job status, GPU, and runtime", asyn
   assert.match(output, /mriczo \(mriczo\) · QUEUE BUSY/u);
   assert.match(output, /SWAC \(swac\) · QUEUE IDLE/u);
   assert.match(output, /Queued: 2 · running: 1/u);
-  assert.match(output, /local-1 · running · ollama · model qwen3\.5:9b · from swac → mriczo/u);
+  assert.match(output, /local-1 · running · direct · from swac → mriczo · ollama qwen3\.5:9b/u);
   assert.doesNotMatch(output, /from unknown/u);
-  assert.doesNotMatch(output, /swac-1 · queued · ollama · model qwen3\.5:9b · from/u);
+  assert.doesNotMatch(output, /swac-1 · queued · direct · from/u);
   assert.doesNotMatch(output, /forwarded-1/u);
   assert.match(output, /VRAM 8,192\/24,576 MB · 16,384 MB free · GPU 65%/u);
   assert.match(output, /ollama · ready · loaded · model qwen3\.5:9b · GPU observed/u);
@@ -266,11 +289,11 @@ test("glimmer jobs show session tags, predecessor hints and prefill progress", a
   const result = await collectHousekeeperStatus({ fetchImpl });
   const output = renderStatus(result, new Date("2026-12-23T19:00:00.000Z"));
 
-  assert.match(output, /job-run · running · glimmer · model glimmer-model · session #a31f92bc/u);
-  assert.match(output, /job-same · queued · glimmer · model glimmer-model · session #a31f92bc · same session/u);
-  assert.match(output, /job-other · queued · glimmer · model glimmer-model · session #c8920e41/u);
+  assert.match(output, /job-run · running · session #a31f92bc · direct · glimmer glimmer-model/u);
+  assert.match(output, /job-same · queued · session #a31f92bc · direct · same session · glimmer glimmer-model/u);
+  assert.match(output, /job-other · queued · session #c8920e41 · direct · glimmer glimmer-model/u);
   assert.doesNotMatch(output, /job-other.*same session/u);
-  assert.match(output, /job-anon · queued · glimmer · model glimmer-model$/um);
+  assert.match(output, /job-anon · queued · direct · glimmer glimmer-model$/um);
   assert.match(output, /glimmer · running · loaded · model glimmer-model · GPU observed/u);
   assert.match(output, /    stage prefill/um);
   assert.match(output, /    prefill 34% · cached 120,000\/130,000 · 6,600 uncached left/um);
@@ -297,7 +320,7 @@ test("commandcode overflow jobs are marked as offload", async () => {
   const result = await collectHousekeeperStatus({ fetchImpl });
   const output = renderStatus(result, new Date("2026-12-24T01:00:00.000Z"));
   assert.match(output, /Offload: 1 commandcode job active/u);
-  assert.match(output, /job-off · running · commandcode · model glimmer · offload commandcode/u);
+  assert.match(output, /job-off · running · direct · offload commandcode · commandcode glimmer/u);
   assert.doesNotMatch(output, /job-gpu.*offload/u);
 });
 
@@ -320,6 +343,29 @@ test("recent offloads render after the queue", async () => {
   const output = renderStatus(result, new Date("2026-12-24T01:00:00.000Z"));
   assert.match(output, /Recent offload: job-off-2 → reflection\/beam-contributor:free · success · 1\.2s/u);
   assert.match(output, /Recent offload: job-off-1 · fail · 3\.1s/u);
+});
+
+test("recent offloads show their start time", async () => {
+  const fetchImpl = async (url) => {
+    const match = /^http:\/\/([^/]+):18886\/(health|queue|snapshot)$/u.exec(String(url));
+    if (match[2] === "health") return new Response(JSON.stringify({ status: "ok" }), { status: 200 });
+    if (match[2] === "queue") {
+      return new Response(JSON.stringify({
+        localQueuedCount: 0, localRunningCount: 0, dispatchPaused: false, jobs: [],
+        recentOffloads: [
+          { jobId: "job-off-2", model: "reflection/beam-contributor:free", status: "success",
+            seconds: 1.24, startedAt: "2026-12-24T00:59:58Z", finishedAt: "2026-12-24T01:00:00Z" },
+          { jobId: "job-off-1", model: "", status: "fail", seconds: 3.1,
+            finishedAt: "2026-12-24T00:58:10Z" },
+        ],
+      }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ devices: [], executionSlots: [], runtimes: [] }), { status: 200 });
+  };
+  const result = await collectHousekeeperStatus({ fetchImpl });
+  const output = renderStatus(result, new Date("2026-12-24T01:00:00.000Z"));
+  assert.match(output, /Recent offload: job-off-2 → reflection\/beam-contributor:free · success · 1\.2s · start 19:59:58/u);
+  assert.match(output, /Recent offload: job-off-1 · fail · 3\.1s · finished 19:58:10/u);
 });
 
 test("snapshotCache false renders no snapshots segment", async () => {
@@ -351,4 +397,89 @@ test("CLI returns failure after printing all hosts when one host is unavailable"
   assert.match(output, /SWAC \(swac\)/u);
   assert.match(output, /Mac Studio \(macstudio\)/u);
   assert.match(output, /host is down/u);
+});
+
+function usageSnapshot() {
+  return {
+    windowHours: 24, windowStart: "2026-12-23T13:00:00Z", windowEnd: "2026-12-24T13:00:00Z",
+    basis: "successful calls only",
+    jobCount: 12, promptTokens: 48210, cachedPromptTokens: 30115,
+    cachedPromptShare: 0.6247, outputTokens: 6540, totalTokens: 54750,
+    byRuntime: [
+      { runtimeName: "glimmer", jobCount: 3, promptTokens: 12000, cachedPromptTokens: 8000, outputTokens: 900, totalTokens: 12900 },
+      { runtimeName: "strata", jobCount: 9, promptTokens: 36210, cachedPromptTokens: 22115, outputTokens: 5640, totalTokens: 41850 },
+    ],
+    byModel: [
+      { runtimeName: "strata", modelName: "qwen4-35b-a3b-ud-iq4_xs", jobCount: 9, promptTokens: 36210, cachedPromptTokens: 22115, outputTokens: 5640, totalTokens: 41850 },
+      { runtimeName: "glimmer", modelName: "glimmer", jobCount: 3, promptTokens: 12000, cachedPromptTokens: 8000, outputTokens: 900, totalTokens: 12900 },
+    ],
+  };
+}
+
+test("token usage window is normalized and rendered per host", async () => {
+  const fetchImpl = async (url) => {
+    const match = /^http:\/\/([^/]+):18886\/(health|queue|snapshot)$/u.exec(String(url));
+    if (match[2] === "health") return new Response(JSON.stringify({ status: "ok" }), { status: 200 });
+    if (match[2] === "queue") return new Response(JSON.stringify({ localQueuedCount: 0, localRunningCount: 0, dispatchPaused: false, jobs: [] }), { status: 200 });
+    const snapshot = { devices: [], executionSlots: [], runtimes: [] };
+    if (match[1] === "mriczo") snapshot.tokenUsage24h = usageSnapshot();
+    return new Response(JSON.stringify(snapshot), { status: 200 });
+  };
+  const result = await collectHousekeeperStatus({ fetchImpl });
+  const mriczo = result.hosts.find(({ id }) => id === "mriczo");
+
+  assert.equal(mriczo.snapshot.tokenUsage24h.windowHours, 24);
+  assert.equal(mriczo.snapshot.tokenUsage24h.totalTokens, 54750);
+  assert.deepEqual(mriczo.snapshot.tokenUsage24h.byRuntime[0], {
+    runtimeName: "glimmer", jobCount: 3, promptTokens: 12000,
+    cachedPromptTokens: 8000, outputTokens: 900, totalTokens: 12900,
+  });
+  assert.equal(mriczo.snapshot.tokenUsage24h.byModel[0].modelName, "qwen4-35b-a3b-ud-iq4_xs");
+  assert.equal(result.hosts.find(({ id }) => id === "swac").snapshot.tokenUsage24h, null);
+
+  const output = renderStatus(result, new Date("2026-12-24T13:00:00.000Z"));
+  assert.match(output, /Usage 24h: 12 jobs · 54,750 tokens · input 18,095 · output 6,540 · cached 30,115 \(62\.5%\)/u);
+  assert.match(output, /    glimmer · 3 jobs · 12,900 tokens/u);
+  assert.match(output, /    strata · 9 jobs · 41,850 tokens/u);
+  assert.match(output, /    model strata\/qwen4-35b-a3b-ud-iq4_xs · 9 jobs · 41,850 tokens/u);
+  assert.equal(output.split("\n").filter((line) => line.includes("Usage 24h")).length, 1);
+});
+
+test("hosts without a token usage window render no usage line", async () => {
+  const { fetchImpl } = createFetch();
+  const output = renderStatus(await collectHousekeeperStatus({ fetchImpl }), new Date("2026-12-24T13:00:00.000Z"));
+  assert.doesNotMatch(output, /Usage 24h/u);
+});
+
+test("fleet usage line aggregates every host with a usage window", async () => {
+  const fetchImpl = async (url) => {
+    const match = /^http:\/\/([^/]+):18886\/(health|queue|snapshot)$/u.exec(String(url));
+    if (match[2] === "health") return new Response(JSON.stringify({ status: "ok" }), { status: 200 });
+    if (match[2] === "queue") return new Response(JSON.stringify({ localQueuedCount: 0, localRunningCount: 0, dispatchPaused: false, jobs: [] }), { status: 200 });
+    const snapshot = { devices: [], executionSlots: [], runtimes: [] };
+    if (match[1] === "mriczo") snapshot.tokenUsage24h = usageSnapshot();
+    if (match[1] === "swac") snapshot.tokenUsage24h = {
+      ...usageSnapshot(), jobCount: 5, promptTokens: 10000, cachedPromptTokens: 4000,
+      cachedPromptShare: 0.4, outputTokens: 2000, totalTokens: 12000,
+      byRuntime: [{ runtimeName: "strata", jobCount: 5, promptTokens: 10000, cachedPromptTokens: 4000, outputTokens: 2000, totalTokens: 12000 }],
+      byModel: [{ runtimeName: "strata", modelName: "qwen4-35b-a3b-ud-iq4_xs", jobCount: 5, promptTokens: 10000, cachedPromptTokens: 4000, outputTokens: 2000, totalTokens: 12000 }],
+    };
+    return new Response(JSON.stringify(snapshot), { status: 200 });
+  };
+  const result = await collectHousekeeperStatus({ fetchImpl });
+  const output = renderStatus(result, new Date("2026-12-24T13:00:00.000Z"));
+  assert.match(output, /Fleet usage 24h: 17 jobs · 66,750 tokens · input 24,095 · output 8,540 · cached 34,115 \(58\.6%\)/u);
+  assert.match(output, /    strata · 14 jobs · 53,850 tokens/u);
+  assert.match(output, /    glimmer · 3 jobs · 12,900 tokens/u);
+  // Model keys merge across hosts: mriczo's 9-job xs model plus swac's
+  // 5-job xs model aggregate into one fleet row.
+  assert.match(output, /    model strata\/qwen4-35b-a3b-ud-iq4_xs · 14 jobs · 53,850 tokens/u);
+  assert.match(output, /    model glimmer\/glimmer · 3 jobs · 12,900 tokens/u);
+  assert.doesNotMatch(output, /iq4_xxs/u);
+});
+
+test("fleet usage line is absent when no host reports a usage window", async () => {
+  const { fetchImpl } = createFetch();
+  const output = renderStatus(await collectHousekeeperStatus({ fetchImpl }), new Date("2026-12-24T13:00:00.000Z"));
+  assert.doesNotMatch(output, /Fleet usage/u);
 });

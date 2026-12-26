@@ -35,6 +35,15 @@ function errorMessage(error, timeoutMs) {
   return error?.message ?? String(error);
 }
 
+// Start times are stored as UTC ISO stamps but shown in the operator's
+// local time, so they line up with the wall clock. Returns "HH:MM:SS" or "".
+function formatLocalClock(iso) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const pad = (value) => String(value).padStart(2, "0");
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
 async function getJson(url, { fetchImpl, timeoutMs }) {
   const response = await fetchImpl(url, {
     method: "GET",
@@ -72,11 +81,38 @@ function normalizePromptProgress(progress) {
 }
 
 function normalizeHealth(payload) {
+  const startup = isRecord(payload.startup) ? payload.startup : {};
   return {
     status: textOrNull(payload.status) ?? "unknown",
     ready: booleanOrNull(payload.ready),
     acceptingJobs: booleanOrNull(payload.acceptingJobs),
     dispatchPaused: booleanOrNull(payload.dispatchPaused),
+    startupPhase: textOrNull(startup.phase) ?? "",
+    startupState: textOrNull(startup.state) ?? "",
+  };
+}
+
+function normalizeTokenUsage24h(payload) {
+  if (!isRecord(payload)) return null;
+  const numbers = ["windowHours", "jobCount", "promptTokens", "cachedPromptTokens",
+    "cachedPromptShare", "outputTokens", "totalTokens"].map((name) => numberOrNull(payload[name]));
+  const [windowHours, jobCount, promptTokens, cachedPromptTokens, cachedPromptShare, outputTokens, totalTokens] = numbers;
+  if (windowHours === null || jobCount === null || promptTokens === null
+    || outputTokens === null || totalTokens === null) return null;
+  const rows = (value) => (Array.isArray(value) ? value : []).filter(isRecord);
+  const usageRow = (row) => ({
+    runtimeName: textOrNull(row.runtimeName) ?? "unknown",
+    jobCount: numberOrNull(row.jobCount),
+    promptTokens: numberOrNull(row.promptTokens),
+    cachedPromptTokens: numberOrNull(row.cachedPromptTokens),
+    outputTokens: numberOrNull(row.outputTokens),
+    totalTokens: numberOrNull(row.totalTokens),
+  });
+  return {
+    windowHours, jobCount, promptTokens, cachedPromptTokens, cachedPromptShare,
+    outputTokens, totalTokens,
+    byRuntime: rows(payload.byRuntime).map(usageRow),
+    byModel: rows(payload.byModel).map((row) => ({ ...usageRow(row), modelName: textOrNull(row.modelName) })),
   };
 }
 
@@ -86,6 +122,7 @@ function normalizeSnapshot(payload) {
   const runtimes = Array.isArray(payload.runtimes) ? payload.runtimes : [];
 
   return {
+    tokenUsage24h: normalizeTokenUsage24h(payload.tokenUsage24h),
     devices: devices.filter(isRecord).map((device) => ({
       deviceId: textOrNull(device.deviceId) ?? "unknown",
       vramTotalMb: numberOrNull(device.vramTotalMb),
@@ -135,6 +172,8 @@ function normalizeQueue(payload, hostId, runtimes) {
           model: textOrNull(offload.model) ?? "",
           status: textOrNull(offload.status) ?? "",
           seconds: numberOrNull(offload.seconds),
+          startedAt: textOrNull(offload.startedAt) ?? "",
+          finishedAt: textOrNull(offload.finishedAt) ?? "",
         }))
       : [],
     jobs: localJobs.map((job) => {
@@ -149,6 +188,7 @@ function normalizeQueue(payload, hostId, runtimes) {
         executionHostId: hostId,
         sourceHostId: source ?? textOrNull(job.originHostId),
         sessionTag: textOrNull(job.sessionTag) ?? "",
+        poolFamily: textOrNull(job.poolFamily) ?? "",
         submittedAt: textOrNull(job.submittedAt) ?? "",
         startedAt: textOrNull(job.startedAt) ?? "",
         snapshotRestore: isRecord(job.snapshotRestore) ? textOrNull(job.snapshotRestore.outcome) ?? "" : "",
@@ -226,6 +266,10 @@ function formatHealth(host) {
   const parts = [host.health.status];
   if (host.health.ready !== null) parts.push(host.health.ready ? "ready" : "not ready");
   if (host.health.acceptingJobs !== null) parts.push(host.health.acceptingJobs ? "accepting jobs" : "not accepting jobs");
+  // While starting, show the sub-step so a slow startup is not
+  // indistinguishable from a stuck one.
+  if (!host.health.ready && host.health.startupPhase) parts.push(`starting: ${host.health.startupPhase}`);
+  else if (!host.health.ready && host.health.startupState) parts.push(`starting: ${host.health.startupState}`);
   return parts.join(" · ");
 }
 
@@ -267,7 +311,9 @@ function renderQueue(host, lines, now = new Date()) {
   for (const offload of host.queue.recentOffloads ?? []) {
     const model = offload.model ? ` → ${offload.model}` : "";
     const seconds = offload.seconds !== null ? ` · ${offload.seconds.toFixed(1)}s` : "";
-    lines.push(`  Recent offload: ${offload.jobId}${model} · ${offload.status}${seconds}`);
+    const when = offload.startedAt ? ` · start ${formatLocalClock(offload.startedAt)}`
+      : offload.finishedAt ? ` · finished ${formatLocalClock(offload.finishedAt)}` : "";
+    lines.push(`  Recent offload: ${offload.jobId}${model} · ${offload.status}${seconds}${when}`);
   }
   if (host.queue.jobs.length === 0) {
     lines.push("  Jobs: none assigned locally");
@@ -288,11 +334,17 @@ function renderQueue(host, lines, now = new Date()) {
         hint = previous.sessionTag === job.sessionTag ? " · same session" : " · session change";
       }
       const session = job.sessionTag ? ` · session #${job.sessionTag}` : "";
+      // Order: job · status/age · session · start · pool/called · runtime model.
+      // The runtime/model pair goes last; the start time is when the call
+      // was made (the 30s/120s forwarding clocks run from first arrival).
+      const start = job.submittedAt ? ` · start ${formatLocalClock(job.submittedAt)}` : "";
+      const pool = job.poolFamily ? ` · pool ${job.poolFamily}` : " · direct";
+      const model = `${job.runtimeName}${job.model ? ` ${job.model}` : ""}`;
       const restore = job.snapshotRestore && job.snapshotRestore !== "none" ? ` · restore ${job.snapshotRestore}` : "";
       const route = job.sourceHostId && job.sourceHostId !== "unknown" && job.sourceHostId !== job.executionHostId
         ? ` · from ${job.sourceHostId} → ${job.executionHostId}` : "";
       const offload = job.offload ? " · offload commandcode" : "";
-      lines.push(`  ${job.id} · ${job.status}${jobAgeSuffix(job, now)} · ${job.runtimeName}${job.model ? ` · model ${job.model}` : ""}${session}${hint}${restore}${route}${offload}`);
+      lines.push(`  ${job.id} · ${job.status}${jobAgeSuffix(job, now)}${session}${start}${pool}${hint}${restore}${route}${offload} · ${model}`);
       predecessorByRuntime.set(job.runtimeName, job);
     }
   }
@@ -345,6 +397,34 @@ function renderSnapshot(host, lines) {
     }
     for (const row of detail) lines.push(`    ${row}`);
   }
+  renderTokenUsage(host, lines);
+}
+
+function renderTokenUsage(host, lines) {
+  const usage = host.snapshot?.tokenUsage24h;
+  if (!usage) return;
+  const hours = Number.isFinite(usage.windowHours) ? usage.windowHours : 24;
+  const summary = [`${numberFormatter.format(usage.jobCount)} job${usage.jobCount === 1 ? "" : "s"}`,
+    `${numberFormatter.format(usage.totalTokens)} tokens`];
+  // Input is the fresh (uncached) prompt share, so Input + Output + Cached
+  // = total. Server-side cachedPromptTokens is a subset of promptTokens.
+  if (usage.promptTokens !== null) {
+    const input = Math.max(0, usage.promptTokens - (usage.cachedPromptTokens ?? 0));
+    summary.push(`input ${numberFormatter.format(input)}`);
+  }
+  if (usage.outputTokens !== null) summary.push(`output ${numberFormatter.format(usage.outputTokens)}`);
+  if (usage.cachedPromptTokens !== null) {
+    const share = usage.cachedPromptShare === null ? "" : ` (${(usage.cachedPromptShare * 100).toFixed(1)}%)`;
+    summary.push(`cached ${numberFormatter.format(usage.cachedPromptTokens)}${share}`);
+  }
+  lines.push(`  Usage ${hours}h: ${summary.join(" · ")}`);
+  for (const row of usage.byRuntime) {
+    lines.push(`    ${row.runtimeName} · ${numberFormatter.format(row.jobCount ?? 0)} jobs · ${numberFormatter.format(row.totalTokens ?? 0)} tokens`);
+  }
+  for (const row of usage.byModel) {
+    const model = row.modelName ? `${row.runtimeName}/${row.modelName}` : row.runtimeName;
+    lines.push(`    model ${model} · ${numberFormatter.format(row.jobCount ?? 0)} jobs · ${numberFormatter.format(row.totalTokens ?? 0)} tokens`);
+  }
 }
 
 function fleetTotalsLine(hosts) {
@@ -365,11 +445,82 @@ function fleetTotalsLine(hosts) {
     (unreported ? ` · ${unreported} host${unreported === 1 ? "" : "s"} unavailable` : "");
 }
 
+function fleetUsageLines(hosts) {
+  // Same exactly-once rule as fleetTotalsLine: each host counts its own
+  // successful local calls, so summing the per-host windows counts every
+  // job exactly once. Hosts without a usage window contribute nothing.
+  const windows = [];
+  for (const host of hosts) {
+    const usage = host.snapshot?.tokenUsage24h;
+    if (usage) windows.push(usage);
+  }
+  if (!windows.length) return [];
+  const hours = Number.isFinite(windows[0].windowHours) ? windows[0].windowHours : 24;
+  let jobCount = 0;
+  let promptTokens = 0;
+  let cachedPromptTokens = 0;
+  let cachedKnown = false;
+  let outputTokens = 0;
+  let totalTokens = 0;
+  const byRuntime = new Map();
+  const byModel = new Map();
+  const addRow = (map, key, row) => {
+    const bucket = map.get(key) ?? {
+      runtimeName: row.runtimeName, modelName: row.modelName ?? null,
+      jobCount: 0, promptTokens: 0, cachedPromptTokens: 0, outputTokens: 0, totalTokens: 0,
+    };
+    bucket.jobCount += row.jobCount ?? 0;
+    bucket.promptTokens += row.promptTokens ?? 0;
+    bucket.cachedPromptTokens += row.cachedPromptTokens ?? 0;
+    bucket.outputTokens += row.outputTokens ?? 0;
+    bucket.totalTokens += row.totalTokens ?? 0;
+    map.set(key, bucket);
+  };
+  for (const usage of windows) {
+    jobCount += usage.jobCount ?? 0;
+    promptTokens += usage.promptTokens ?? 0;
+    outputTokens += usage.outputTokens ?? 0;
+    totalTokens += usage.totalTokens ?? 0;
+    if (usage.cachedPromptTokens !== null && usage.cachedPromptTokens !== undefined) {
+      cachedKnown = true;
+      cachedPromptTokens += usage.cachedPromptTokens;
+    }
+    for (const row of usage.byRuntime) addRow(byRuntime, row.runtimeName, row);
+    for (const row of usage.byModel) addRow(byModel, `${row.runtimeName}\u0000${row.modelName ?? ""}`, row);
+  }
+  const summary = [`${numberFormatter.format(jobCount)} job${jobCount === 1 ? "" : "s"}`,
+    `${numberFormatter.format(totalTokens)} tokens`];
+  // Input is the fresh (uncached) prompt share, so Input + Output + Cached
+  // = total. Server-side cachedPromptTokens is a subset of promptTokens.
+  summary.push(`input ${numberFormatter.format(Math.max(0, promptTokens - cachedPromptTokens))}`);
+  summary.push(`output ${numberFormatter.format(outputTokens)}`);
+  if (cachedKnown) {
+    const share = promptTokens > 0 ? cachedPromptTokens / promptTokens : null;
+    summary.push(`cached ${numberFormatter.format(cachedPromptTokens)}` +
+      (share === null ? "" : ` (${(share * 100).toFixed(1)}%)`));
+  }
+  const lines = [`Fleet usage ${hours}h: ${summary.join(" · ")}`];
+  const runtimeRows = [...byRuntime.values()].sort((a, b) =>
+    b.totalTokens - a.totalTokens || a.runtimeName.localeCompare(b.runtimeName));
+  for (const row of runtimeRows) {
+    lines.push(`    ${row.runtimeName} · ${numberFormatter.format(row.jobCount)} jobs · ${numberFormatter.format(row.totalTokens)} tokens`);
+  }
+  const modelRows = [...byModel.values()].sort((a, b) =>
+    b.totalTokens - a.totalTokens || a.runtimeName.localeCompare(b.runtimeName)
+    || (a.modelName ?? "").localeCompare(b.modelName ?? ""));
+  for (const row of modelRows) {
+    const model = row.modelName ? `${row.runtimeName}/${row.modelName}` : row.runtimeName;
+    lines.push(`    model ${model} · ${numberFormatter.format(row.jobCount)} jobs · ${numberFormatter.format(row.totalTokens)} tokens`);
+  }
+  return lines;
+}
+
 export function renderStatus(result, now = new Date()) {
   const timestamp = now instanceof Date ? now.toISOString() : new Date(now).toISOString();
   const lines = [`Housekeeper fleet status · ${timestamp}`];
   lines.push("Routing precedence · mriczo → SWAC → Mac Studio → external backups");
   lines.push(fleetTotalsLine(result.hosts));
+  lines.push(...fleetUsageLines(result.hosts));
   for (const host of result.hosts) {
     lines.push(`\n${host.label} (${host.id}) · ${hostState(host)}`);
     lines.push(`  Health: ${formatHealth(host)}`);
