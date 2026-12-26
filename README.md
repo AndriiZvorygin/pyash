@@ -1,3 +1,5 @@
+![Pyash](icon.png)
+
 # Pyash
 
 Pyash is a sentence-based programming language, runtime, intelligence-work framework, and digital content curation and creation ecosystem. It treats grammar as the API surface: programs are made of typed sentences, the runtime dispatches them by signature, and the same program can be interpreted directly or compiled to JavaScript and C. Pyash is also the foundation layer for HelpOS.ca: it supplies the durable language, refinery, agent, artifact, content, and model-orchestration primitives that HelpOS workflows build on.
