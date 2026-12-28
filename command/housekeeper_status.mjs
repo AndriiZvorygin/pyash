@@ -190,6 +190,7 @@ function normalizeQueue(payload, hostId, runtimes) {
         sessionTag: textOrNull(job.sessionTag) ?? "",
         poolFamily: textOrNull(job.poolFamily) ?? "",
         submittedAt: textOrNull(job.submittedAt) ?? "",
+        firstSubmittedAt: textOrNull(job.firstSubmittedAt) ?? textOrNull(job.submittedAt) ?? "",
         startedAt: textOrNull(job.startedAt) ?? "",
         snapshotRestore: isRecord(job.snapshotRestore) ? textOrNull(job.snapshotRestore.outcome) ?? "" : "",
         offload: runtimeName === "commandcode"
@@ -283,11 +284,13 @@ function formatDuration(seconds) {
 }
 
 function jobAgeSuffix(job, now) {
-  // Queued jobs age from submission; running jobs from start (falling
-  // back to submission when a host has not recorded a start yet).
+  // Queue age runs from the first housekeeper arrival, not the current
+  // host's receipt time; running jobs age from their start (falling back
+  // to first submission when a host has not recorded a start yet).
+  const firstSubmitted = job.firstSubmittedAt || job.submittedAt;
   const stamp = job.status === "running"
-    ? (job.startedAt || job.submittedAt)
-    : (job.submittedAt || job.startedAt);
+    ? (job.startedAt || firstSubmitted)
+    : (firstSubmitted || job.startedAt);
   if (!stamp) return "";
   const started = Date.parse(stamp);
   if (!Number.isFinite(started)) return "";
@@ -335,9 +338,11 @@ function renderQueue(host, lines, now = new Date()) {
       }
       const session = job.sessionTag ? ` · session #${job.sessionTag}` : "";
       // Order: job · status/age · session · start · pool/called · runtime model.
-      // The runtime/model pair goes last; the start time is when the call
-      // was made (the 30s/120s forwarding clocks run from first arrival).
-      const start = job.submittedAt ? ` · start ${formatLocalClock(job.submittedAt)}` : "";
+      // The runtime/model pair goes last; the start time is the original
+      // call time across forwarding hops (the 30s/120s forwarding clocks run
+      // from first arrival).
+      const startStamp = job.firstSubmittedAt || job.submittedAt;
+      const start = startStamp ? ` · start ${formatLocalClock(startStamp)}` : "";
       const pool = job.poolFamily ? ` · pool ${job.poolFamily}` : " · direct";
       const model = `${job.runtimeName}${job.model ? ` ${job.model}` : ""}`;
       const restore = job.snapshotRestore && job.snapshotRestore !== "none" ? ` · restore ${job.snapshotRestore}` : "";

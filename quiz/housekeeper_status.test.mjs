@@ -226,6 +226,28 @@ test("job lines show how long each job has been queued or running", async () => 
   assert.match(output, /job-unknown · queued · direct · glimmer glimmer-model/u);
 });
 
+test("forwarded job timer uses first arrival instead of host receipt time", async () => {
+  const fetchImpl = async (url) => {
+    const match = /^http:\/\/([^/]+):18886\/(health|queue|snapshot)$/u.exec(String(url));
+    if (match[2] === "health") return new Response(JSON.stringify({ status: "ok" }), { status: 200 });
+    if (match[2] === "queue") {
+      const jobs = match[1] === "swac" ? [
+        { remoteJobId: "job-rehomed", executionHostId: "swac", status: "queued", runtimeName: "llama.cpp", profileName: "qwen4",
+          submittedAt: "2026-12-24T13:00:40Z", firstSubmittedAt: "2026-12-24T12:59:00Z", startedAt: "" },
+        { remoteJobId: "job-running", executionHostId: "swac", status: "running", runtimeName: "llama.cpp", profileName: "qwen4",
+          submittedAt: "2026-12-24T13:00:00Z", firstSubmittedAt: "2026-12-24T12:59:00Z", startedAt: "2026-12-24T13:00:10Z" },
+      ] : [];
+      return new Response(JSON.stringify({ localQueuedCount: 1, localRunningCount: 1, dispatchPaused: false, jobs }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ devices: [], executionSlots: [], runtimes: [] }), { status: 200 });
+  };
+  const result = await collectHousekeeperStatus({ fetchImpl });
+  const output = renderStatus(result, new Date("2026-12-24T13:01:00.000Z"));
+
+  assert.match(output, /job-rehomed · queued 2m00s · start 07:59:00/u);
+  assert.match(output, /job-running · running 50s · start 07:59:00/u);
+});
+
 test("health line shows the startup phase while not ready", async () => {
   const fetchImpl = async (url) => {
     const match = /^http:\/\/([^/]+):18886\/(health|queue|snapshot)$/u.exec(String(url));
