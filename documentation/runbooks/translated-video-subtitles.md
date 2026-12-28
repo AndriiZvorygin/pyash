@@ -23,7 +23,7 @@ phrases into dead gaps — verified again on this video: 285 "words" with 13 s g
 invented lyrics). Prefer, in order:
 
 1. **YouTube auto-captions** for the source video — word-timed English track, already human-quality for lyrics. This is what worked for KhGN.
-2. Qwen3-ASR through the Pyash GPU Housekeeper (`command/hear_comfyui_runner.mjs`, `PYA_HEAR_GPU_TARGET_HOST=mriczo`, omit `--language`; see project memory / `documentation/agent/troubleshooting.md`). GPU work always goes through the Housekeeper — never bypass it.
+2. Qwen3-ASR through the Pyash GPU Housekeeper (`command/hear_comfyui_runner.mjs`, `PYA_HEAR_GPU_TARGET_HOST=macstudio`, omit `--language`; see project memory / `documentation/agent/troubleshooting.md`). GPU work always goes through the Housekeeper — never bypass it.
 
 YouTube's machine-translated zh-Hans caption track is **not** usable from this machine:
 it consistently returns HTTP 429 (both vtt and json3). Download the English track and

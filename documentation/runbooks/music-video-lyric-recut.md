@@ -48,7 +48,7 @@ Merge cut *A* into cut *B* when **B's lyric already begins with A's tokens** (e.
 
 - Route ASR/draw to **mriczo** (queues). **Never macstudio** (hard-rejects).
 - Never manually unload models or compete with unmanaged inference.
-- Submit: `PYA_HEAR_GPU_TARGET_HOST=mriczo node command/run_pya_program.mjs <program.pya>`.
+- Submit: `PYA_HEAR_GPU_TARGET_HOST=macstudio node command/run_pya_program.mjs <program.pya>`.
 
 ## Key files
 
