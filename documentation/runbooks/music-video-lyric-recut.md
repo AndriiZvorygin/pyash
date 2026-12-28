@@ -46,9 +46,9 @@ Merge cut *A* into cut *B* when **B's lyric already begins with A's tokens** (e.
 
 ## GPU routing
 
-- Route Qwen ASR to **macstudio** (the `hear qwen housekeeper host` default; macstudio has the Qwen3-ASR ComfyUI node and its own GPU).
+- Qwen ASR routes by Housekeeper autodiscovery (no host pin; the Housekeeper picks a host whose ComfyUI is available).
 - Never manually unload models or compete with unmanaged inference.
-- Submit: `PYA_HEAR_GPU_TARGET_HOST=macstudio node command/run_pya_program.mjs <program.pya>`.
+- Submit: `node command/run_pya_program.mjs <program.pya>` (set `PYA_HEAR_GPU_TARGET_HOST=<host>` only to force a specific host).
 
 ## Key files
 
